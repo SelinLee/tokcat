@@ -11,8 +11,8 @@
 </div>
 
 <p align="center">
-  <a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=2">
-    <img src="https://raw.githubusercontent.com/SelinLee/tokcat/main/docs/assets/demos/launcher-chrome.gif?v=2" alt="macOS 演示先展示任务状态点的变化，再逐字输入 chrome，轮盘结果随之收窄至 Google Chrome。" width="800" />
+  <a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3">
+    <img src="https://raw.githubusercontent.com/SelinLee/tokcat/main/docs/assets/demos/launcher-chrome.gif?v=3" alt="macOS 任务状态点与赛博轮盘演示。逐字输入 chrome 时，候选项沿圆弧重排；按 ↑ 回看 ch，按 ↓ 恢复 chrome，再按住 ⌘ 指向 Google Chrome。" width="800" />
   </a>
 </p>
 
@@ -302,4 +302,4 @@ swift run TokcatApp
 [win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.11.18.1/tokcat-windows-2026.11.18.1.zip
 [win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.11.18.1
 
-[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=2
+[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3

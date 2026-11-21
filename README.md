@@ -11,8 +11,8 @@ Track Codex and Claude Code in your menu bar or taskbar. See when a task needs a
 </div>
 
 <p align="center">
-  <a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=2">
-    <img src="https://raw.githubusercontent.com/SelinLee/tokcat/main/docs/assets/demos/launcher-chrome.gif?v=2" alt="macOS demo showing task status dots changing state, then Cyber Wheel narrowing app matches to Google Chrome as chrome is typed." width="800" />
+  <a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3">
+    <img src="https://raw.githubusercontent.com/SelinLee/tokcat/main/docs/assets/demos/launcher-chrome.gif?v=3" alt="macOS task status dots, then Cyber Wheel rearranging matches as chrome is typed, recalling ch, restoring chrome, and aiming at Google Chrome." width="800" />
   </a>
 </p>
 
@@ -302,4 +302,4 @@ Monitoring images use native views with synthetic data and English documentation
 [win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.11.18.1/tokcat-windows-2026.11.18.1.zip
 [win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.11.18.1
 
-[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=2
+[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3
