@@ -3,6 +3,13 @@ import Combine
 import SwiftUI
 import TokcatKit
 
+enum LauncherFileAction: String {
+    case finder, defaultApp
+
+    var title: String { self == .finder ? "在访达中显示" : "用默认应用打开" }
+    var symbol: String { self == .finder ? "folder" : "arrow.up.forward.app" }
+}
+
 @MainActor
 final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowDelegate, NSTextFieldDelegate {
     private struct Preferences: Equatable {
@@ -14,6 +21,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     @Published private(set) var cyberBackdropIsLight: Bool?
     @Published private(set) var query = ""
     @Published private(set) var results: [LauncherApplication] = []
+    @Published private(set) var fileActions: [LauncherFileAction] = []
     @Published private(set) var selectedIndex = 0
     @Published private(set) var isIndexing = false
     @Published private(set) var launchError: String?
@@ -79,6 +87,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     private let translationStore: LauncherTranslationStore
     private let dictionaryLookup: @Sendable (String) -> String?
     private let openURL: (URL) -> Bool
+    private let revealInFinder: (URL) -> Void
     private let dictionaryQueue = DispatchQueue(label: "tokcat.launcher.dictionary", qos: .userInitiated)
     private var dictionaryWork: DispatchWorkItem?
     private var dictionaryGeneration = 0
@@ -110,6 +119,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
          translationStore: LauncherTranslationStore = LauncherTranslationStore(),
          usageStore: LauncherUsageStore = LauncherUsageStore(),
          dictionaryLookup: @escaping @Sendable (String) -> String? = { LauncherSystemDictionary.definition(for: $0) },
+         revealInFinder: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
          openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
         self.historyStore = historyStore
         self.positionStore = positionStore
@@ -126,6 +136,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         self.translationSettings = translationStore.load()
         self.dictionaryLookup = dictionaryLookup
         self.openURL = openURL
+        self.revealInFinder = revealInFinder
         super.init()
         radialMotion.onSettled = { [weak self] in
             guard let self, self.skin == .radial, self.panel?.isVisible == true else { return }
@@ -147,12 +158,19 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     }
     var isTerminalMode: Bool { terminalCommand != nil }
     var isSettingsMode: Bool { LauncherInput(query) == .settings }
+    var fileURL: URL? {
+        if case .file(let url) = LauncherInput(query) { return url }
+        return nil
+    }
     var customCommand: LauncherCustomCommand? {
         guard !isTranslationMode else { return nil }
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return customCommands.first { $0.enabled && $0.keyword.caseInsensitiveCompare(keyword) == .orderedSame }
     }
-    var webRequest: LauncherWebRequest? { isTranslationMode ? nil : LauncherWebSearch.request(for: query, shortcuts: webShortcuts) }
+    var webRequest: LauncherWebRequest? {
+        guard !isTranslationMode, fileURL == nil else { return nil }
+        return LauncherWebSearch.request(for: query, shortcuts: webShortcuts)
+    }
     var searchEngines: [LauncherWebShortcut] { webShortcuts.filter { $0.isSearch && $0.request(for: "test") != nil } }
     var defaultSearchEngine: LauncherWebShortcut? {
         let engines = searchEngines
@@ -164,7 +182,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     var dictionaryInput: LauncherTranslationInput? {
         if let input = translationInput { return input }
         guard skin == .radial, hasQuery, !isTerminalMode, !isSettingsMode,
-              customCommand == nil, webRequest == nil, !isCalculatorMode,
+              fileURL == nil, customCommand == nil, webRequest == nil, !isCalculatorMode,
               let input = LauncherTranslationInput("tran+" + query), input.isDictionaryCandidate else { return nil }
         return input
     }
@@ -191,6 +209,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     }
     var panelHeight: CGFloat {
         guard hasQuery else { return LauncherLayout.inputHeight }
+        if !fileActions.isEmpty { return LauncherLayout.chromeHeight + CGFloat(fileActions.count) * LauncherLayout.actionHeight }
         if isTranslationMode { return LauncherLayout.chromeHeight + translationContentHeight }
         if isTerminalMode || results.isEmpty { return LauncherLayout.singleResultHeight }
         return LauncherLayout.chromeHeight + LauncherLayout.listInset * 2 + CGFloat(results.count) * LauncherLayout.rowHeight
@@ -438,7 +457,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         let recalledApplication = historyCursor.flatMap { cursor in
             history.entries.indices.contains(cursor) ? history.entries[cursor].application : nil
         }
-        let hasAction = isTerminalMode || isSettingsMode || isTranslationMode || customCommand != nil || webRequest != nil
+        fileActions = fileURL.map { isFolder(at: $0) == false ? [.finder, .defaultApp] : [.finder] } ?? []
+        let hasAction = !fileActions.isEmpty || isTerminalMode || isSettingsMode || isTranslationMode || customCommand != nil || webRequest != nil
         calculation = hasAction || recalledApplication != nil ? nil : LauncherCalculator.evaluate(query)
         results = hasQuery && !hasAction && !isCalculatorMode ? index.search(query, usage: usage) : []
         if !hasAction, let historyCursor, history.entries.indices.contains(historyCursor),
@@ -720,6 +740,29 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         return nil
     }
 
+    private func isFolder(at url: URL) -> Bool? {
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) else { return nil }
+        // Finder treats document packages and application bundles as files.
+        return directory.boolValue && !NSWorkspace.shared.isFilePackage(atPath: url.resolvingSymlinksInPath().path)
+    }
+
+    func performFileAction(_ action: LauncherFileAction, at url: URL) {
+        guard let folder = isFolder(at: url) else {
+            launchError = "找不到这个文件或文件夹。"
+            return
+        }
+        let requestID = presentationID
+        dismiss(restoreFocus: true)
+        if action == .finder && !folder {
+            revealInFinder(url)
+        } else if !openURL(url) {
+            reportError("无法打开该路径。", requestID: requestID)
+            return
+        }
+        remember()
+    }
+
     func openWebRequest(_ request: LauncherWebRequest) {
         let requestID = presentationID
         dismiss(restoreFocus: true)
@@ -839,6 +882,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         switch command {
         case #selector(NSResponder.moveDown(_:)):
             if isBrowsingHistory { recallHistory(older: false) }
+            else if !fileActions.isEmpty { selectedIndex = min(selectedIndex + 1, fileActions.count - 1) }
             else if !translationRequests.isEmpty {
                 selectedIndex = min(selectedIndex + 1, translationRequests.count - 1)
             }
@@ -850,7 +894,10 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             }
             else { selectedIndex = max(0, selectedIndex - 1) }
         case #selector(NSResponder.insertNewline(_:)):
-            if isSettingsMode { openSettings() }
+            if let url = fileURL, fileActions.indices.contains(selectedIndex) {
+                performFileAction(fileActions[selectedIndex], at: url)
+            }
+            else if isSettingsMode { openSettings() }
             else if isTerminalMode { executeTerminalCommand() }
             else if isTranslationMode {
                 if showsDictionaryDefinition { copyDictionaryDefinition() }

@@ -2,6 +2,7 @@ import Foundation
 
 public enum LauncherInput: Equatable, Sendable {
     case application(String)
+    case file(URL)
     case terminal(String)
     case settings
     case translation(String)
@@ -14,7 +15,26 @@ public enum LauncherInput: Equatable, Sendable {
             self = .settings
         } else if let translation = LauncherTranslationInput(text) {
             self = .translation(translation.text)
+        } else if let url = Self.localFileURL(text) {
+            self = .file(url)
         } else { self = .application(text) }
+    }
+
+    private static func localFileURL(_ text: String) -> URL? {
+        let path: String
+        if let quote = text.first, quote == "\"" || quote == "'", text.last == quote {
+            path = String(text.dropFirst().dropLast())
+        } else {
+            path = text
+        }
+        if path.hasPrefix("/") || path == "~" || path.hasPrefix("~/") {
+            let expanded = (path as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded, isDirectory: path.hasSuffix("/") || path == "~")
+        }
+        guard path.lowercased().hasPrefix("file://"), let url = URL(string: path),
+              url.host.map({ $0.isEmpty || $0.lowercased() == "localhost" }) ?? true,
+              url.path.hasPrefix("/") else { return nil }
+        return url
     }
 }
 
@@ -53,6 +73,7 @@ public struct LauncherHistory: Equatable, Sendable {
         case .terminal(let command): guard !command.isEmpty, application == nil else { return }
         case .settings: guard application == nil else { return }
         case .translation(let text): guard !text.isEmpty, application == nil else { return }
+        case .file: break
         case .application:
             guard application != nil || LauncherCalculator.evaluate(text)?.formattedResult != nil else { return }
         } }

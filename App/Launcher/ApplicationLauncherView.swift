@@ -69,7 +69,14 @@ struct ApplicationLauncherView: View {
                 if isCyber { cyberSignalLine.frame(height: 1) }
                 else { Rectangle().fill(MonitorTheme.frameStroke).frame(height: 1) }
 
-                if controller.isSettingsMode {
+                if let url = controller.fileURL {
+                    ForEach(Array(controller.fileActions.enumerated()), id: \.element) { index, action in
+                        actionRow(icon: action.symbol, title: action.title, detail: url.path,
+                                  selected: index == controller.selectedIndex) {
+                            controller.performFileAction(action, at: url)
+                        }
+                    }
+                } else if controller.isSettingsMode {
                     actionRow(icon: "gearshape", title: "打开 tokcat 设置", detail: "快捷键、菜单栏、桌边挂件等设置") {
                         controller.openSettings()
                     }
@@ -127,7 +134,7 @@ struct ApplicationLauncherView: View {
                             .foregroundStyle(isCyber ? accent : secondaryText)
                         Spacer()
                         if controller.isBrowsingHistory { Text("↑ ↓ 历史") }
-                        else if !controller.translationRequests.isEmpty || !controller.results.isEmpty { Text("↑ ↓ 选择") }
+                        else if controller.fileActions.count > 1 || !controller.translationRequests.isEmpty || !controller.results.isEmpty { Text("↑ ↓ 选择") }
                         Text(footerAction)
                     }
                 }
@@ -194,6 +201,9 @@ struct ApplicationLauncherView: View {
     }
 
     private var footerAction: String {
+        if controller.fileActions.indices.contains(controller.selectedIndex) {
+            return "   ↩ \(controller.fileActions[controller.selectedIndex].title)    esc 收起"
+        }
         if controller.isSettingsMode { return "   ↩ 打开设置    esc 收起" }
         if controller.isTranslationMode {
             if controller.showsDictionaryDefinition { return "   ↩ 复制释义    esc 收起" }
@@ -289,7 +299,7 @@ struct ApplicationLauncherView: View {
         .accessibilityValue(selected ? "已选中" : "")
     }
 
-    private func actionRow(icon: String, title: String, detail: String, action: @escaping () -> Void) -> some View {
+    private func actionRow(icon: String, title: String, detail: String, selected: Bool? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon).font(.system(size: 22)).foregroundStyle(accent)
@@ -300,9 +310,10 @@ struct ApplicationLauncherView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Image(systemName: "return").font(.system(size: 13))
+                if selected != false { Image(systemName: "return").font(.system(size: 13)) }
             }
             .padding(.horizontal, LauncherLayout.horizontalPadding).frame(height: LauncherLayout.actionHeight).contentShape(Rectangle())
+            .background { selectionBackground(selected == true) }
         }.buttonStyle(.plain)
     }
 

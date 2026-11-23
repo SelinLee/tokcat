@@ -21,6 +21,7 @@ enum LauncherInputCheck {
         let wechat = LauncherApplication(url: URL(fileURLWithPath: "/Applications/WeChat.app"), name: "微信")
         let weibo = LauncherApplication(url: URL(fileURLWithPath: "/Applications/Weibo.app"), name: "微博")
         var openedURLs: [URL] = []
+        var revealedURLs: [URL] = []
         let historyStore = LauncherHistoryStore(defaults: defaults)
         let history = LauncherHistory(entries: [
             LauncherHistoryEntry(text: "微信", application: wechat),
@@ -34,6 +35,7 @@ enum LauncherInputCheck {
             webShortcutStore: LauncherWebShortcutStore(defaults: defaults),
             translationStore: LauncherTranslationStore(defaults: defaults),
             usageStore: usageStore, dictionaryLookup: { _ in nil },
+            revealInFinder: { revealedURLs.append($0) },
             openURL: { openedURLs.append($0); return true })
         controller.configurePreview(applications: [wechat, weibo], query: "", skin: skin)
         let host = NSHostingView(rootView: ApplicationLauncherView(controller: controller))
@@ -122,6 +124,50 @@ enum LauncherInputCheck {
 
         precondition(openedURLs.isEmpty && historyStore.load().entries == (skin == .radial ? history.entries : []) && usageStore.load().isEmpty,
                      "Moving the selection must not execute or record launcher actions")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tokcat path \(UUID())", isDirectory: true)
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("测 试 #100%.txt")
+        try! Data().write(to: file)
+        func enterPath(_ text: String, actions: [LauncherFileAction]) {
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: notFound)
+            settle()
+            precondition(controller.fileURL != nil && controller.results.isEmpty && controller.suggestedSearch == nil)
+            precondition(controller.fileActions == actions)
+            if skin == .radial {
+                precondition(controller.radialInputSelected && controller.radialItems.map(\.title) == actions.map(\.title))
+            } else {
+                precondition(controller.selectedIndex == 0)
+            }
+        }
+        func pressReturn() {
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        }
+        enterPath(file.path, actions: [.finder, .defaultApp])
+        pressReturn()
+        precondition(revealedURLs.map(\.path) == [file.path] && openedURLs.isEmpty)
+        enterPath(file.absoluteString, actions: [.finder, .defaultApp])
+        if skin == .radial {
+            controller.performRadialItem(at: 1)
+        } else {
+            pressArrow(NSDownArrowFunctionKey, code: 125)
+            precondition(controller.selectedIndex == 1)
+            pressReturn()
+        }
+        enterPath("\"\(folder.path)\"", actions: [.finder])
+        pressReturn()
+        enterPath("~/", actions: [.finder])
+        pressReturn()
+        precondition(openedURLs.map(\.path) == [file.path, folder.path, NSHomeDirectory()])
+        precondition(historyStore.load().entries.first?.text == "~/")
+        enterPath(folder.appendingPathComponent("missing").path, actions: [.finder])
+        pressReturn()
+        precondition(openedURLs.count == 3 && revealedURLs.count == 1 && controller.launchError != nil && historyStore.load().entries.first?.text == "~/")
+        openedURLs.removeAll()
+        print("Verified \(skin) Finder reveal and default-app file actions")
+
         if skin == .radial {
             editor.selectAll(nil)
             editor.insertText("https://example.org", replacementRange: notFound)

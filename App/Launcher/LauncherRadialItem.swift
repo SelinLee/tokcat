@@ -3,7 +3,7 @@ import TokcatKit
 
 struct LauncherRadialItem: Identifiable {
     enum Action {
-        case application(LauncherApplication), web(LauncherWebRequest)
+        case application(LauncherApplication), file(LauncherFileAction, URL), web(LauncherWebRequest)
         case settings, terminal, command(LauncherCustomCommand), calculation
         case translate, definition, webTranslations
     }
@@ -26,6 +26,12 @@ extension ApplicationLauncherController {
 
     private var radialPrimaryItems: [LauncherRadialItem] {
         guard hasQuery else { return [] }
+        if let url = fileURL {
+            return fileActions.map { action in
+                .init(id: "file:\(action.rawValue)", title: action.title, detail: url.path,
+                      symbol: action.symbol, action: .file(action, url))
+            }
+        }
         if isSettingsMode {
             return [.init(id: "settings", title: "tokcat 设置", detail: "打开设置", symbol: "gearshape", action: .settings)]
         }
@@ -80,7 +86,7 @@ extension ApplicationLauncherController {
     }
 
     private var radialSearchItem: LauncherRadialItem? {
-        guard hasQuery else { return nil }
+        guard hasQuery, fileURL == nil else { return nil }
         let engine = defaultSearchEngine ?? LauncherWebShortcut.defaults[0]
         let content = (translationInput?.text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let request = engine.request(for: content) else { return nil }
@@ -111,6 +117,7 @@ extension ApplicationLauncherController {
         guard radialItems.indices.contains(index) else { return }
         switch radialItems[index].action {
         case .application(let application): launch(application)
+        case .file(let action, let url): performFileAction(action, at: url)
         case .web(let request): openWebRequest(request)
         case .settings: openSettings()
         case .terminal: executeTerminalCommand()
