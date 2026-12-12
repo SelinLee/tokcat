@@ -127,6 +127,12 @@ public static class TokcatTestDatabase {
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, IntPtr vfs);
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr callback, IntPtr arg, IntPtr error);
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_close(IntPtr db);
+    public static void Execute(string path, string sql) {
+        IntPtr db; if (sqlite3_open_v2(Encoding.UTF8.GetBytes(path + "\0"), out db, 6, IntPtr.Zero) != 0) throw new Exception("open failed");
+        try {
+            if (sqlite3_exec(db, Encoding.UTF8.GetBytes(sql + "\0"), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) != 0) throw new Exception("fixture failed");
+        } finally { sqlite3_close(db); }
+    }
     public static void Create(string path) {
         IntPtr db; if (sqlite3_open_v2(Encoding.UTF8.GetBytes(path + "\0"), out db, 6, IntPtr.Zero) != 0) throw new Exception("open failed");
         try {
@@ -168,6 +174,67 @@ public static class TokcatTestDatabase {
     Assert-Equal $work[0].State 'running' 'Work streaming status'
     Assert-Equal $work[0].Title 'Work test' 'Work title'
     Assert-Equal $work[0].Url 'https://chatgpt.com/c/00000000-0000-0000-0000-000000000001' 'Work link'
+
+    # Native Codex route and per-turn read receipts are independent of the Work catalog.
+    $globalDb = Join-Path $workRoot '.codex-global-state.sqlite'
+    $receiptDb = Join-Path $workRoot 'state_5.sqlite'
+    $threadA = '01900000-0000-7000-8000-00000000000a'
+    $threadB = '01900000-0000-7000-8000-00000000000b'
+    $notRequested = '01900000-0000-7000-8000-00000000000c'
+    $requested = [string[]]@($threadA, $threadB, 'work:other')
+    Assert-Equal ([TokcatWorkCatalog]::ReadCodexRoute($workRoot)) $null 'missing route ignored'
+    Assert-Equal ([TokcatWorkCatalog]::ReadCodexReceipts($workRoot, $requested)).Count 0 'missing receipts ignored'
+    Assert-Equal ([IO.File]::Exists($globalDb) -or [IO.File]::Exists($receiptDb)) $false 'readonly polling creates no database'
+    $navigation = '{"route":"/local/' + $threadA + '","row":{"ignored":true}}'
+    [TokcatTestDatabase]::Execute($globalDb, @"
+CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope, key));
+INSERT INTO settings VALUES('a','desktop-last-route-v1','$navigation');
+INSERT INTO settings VALUES('a','other','ignored');
+"@)
+    Assert-Equal ([TokcatWorkCatalog]::ReadCodexRoute($workRoot)) $navigation 'one native route from all scopes'
+    [TokcatTestDatabase]::Execute($receiptDb, @"
+CREATE TABLE thread_read_receipts(thread_id TEXT COLLATE NOCASE, first_unread_turn TEXT, revision TEXT, last_published_turn TEXT);
+INSERT INTO thread_read_receipts VALUES('$threadA',NULL,'r1','Turn-A');
+INSERT INTO thread_read_receipts VALUES('$threadB','earlier','r1','Turn-A');
+INSERT INTO thread_read_receipts VALUES('$notRequested',NULL,'r1','Turn-A');
+INSERT INTO thread_read_receipts VALUES('work:other',NULL,'r1','Turn-A');
+"@)
+    $receipts = [TokcatWorkCatalog]::ReadCodexReceipts($workRoot, $requested)
+    Assert-Equal $receipts.Count 1 'only requested UUID threads with no unread turn'
+    Assert-Equal ($receipts[$threadA] -ceq 'Turn-A') $true 'published turn spelling preserved'
+    Assert-Equal $receipts.ContainsKey($threadA.ToUpperInvariant()) $false 'ordinal receipt dictionary'
+    Assert-Equal ([TokcatWorkCatalog]::ReadCodexReceipts($workRoot, [string[]]@($threadA.ToUpperInvariant()))).Count 0 'ordinal SQLite lookup'
+    $readWorker = New-AgentSnapshotReader $PSScriptRoot
+    try {
+        $sample = Receive-CodexReadState $readWorker $workRoot $requested 42 ([datetimeoffset]::UtcNow)
+        Assert-Equal $sample $null 'no synchronous database access on the UI thread'
+        Assert-Equal ($readWorker.Handle.AsyncWaitHandle.WaitOne(10000)) $true 'background reader finishes'
+        $sample = Receive-CodexReadState $readWorker $workRoot $requested 42 ([datetimeoffset]::UtcNow)
+        Assert-Equal $sample.Route $threadA 'background worker reads active thread'
+        Assert-Equal $sample.Receipts[$threadA] 'Turn-A' 'background worker reads turn receipt'
+        Assert-Equal ($readWorker.Handle.AsyncWaitHandle.WaitOne(10000)) $true 'background resample finishes'
+        $sample = Receive-CodexReadState $readWorker $workRoot $requested 43 ([datetimeoffset]::UtcNow)
+        Assert-Equal $sample.Route $null 'window change discards an in-flight route'
+        Assert-Equal $sample.Receipts[$threadA] 'Turn-A' 'independent receipt survives a window change'
+        Assert-Equal ($readWorker.Handle.AsyncWaitHandle.WaitOne(10000)) $true 'last sample finishes'
+        $sample = Receive-CodexReadState $readWorker $workRoot @() 0 ([datetimeoffset]::UtcNow.AddSeconds(5))
+        Assert-Equal $sample $null 'discard delayed samples after sleep'
+    } finally { Close-AgentSnapshotReader $readWorker }
+    [TokcatTestDatabase]::Execute($globalDb, "INSERT INTO settings VALUES('b','desktop-last-route-v1','malformed')")
+    Assert-Equal ([TokcatWorkCatalog]::ReadCodexRoute($workRoot)) $null 'multiple scopes have no trusted route'
+    [TokcatTestDatabase]::Execute($receiptDb, "UPDATE thread_read_receipts SET first_unread_turn='' WHERE thread_id='$threadA'; UPDATE thread_read_receipts SET first_unread_turn=NULL, last_published_turn='Turn-B' WHERE thread_id='$threadB'")
+    $receipts = [TokcatWorkCatalog]::ReadCodexReceipts($workRoot, $requested)
+    Assert-Equal $receipts.Count 1 'empty unread marker is not SQL NULL'
+    Assert-Equal $receipts[$threadB] 'Turn-B' 'new receipt available despite ambiguous route'
+    foreach ($invalid in @("revision=NULL", "revision='  '", "last_published_turn=NULL", "last_published_turn='Turn-B'||char(0)||'tail'")) {
+        [TokcatTestDatabase]::Execute($receiptDb, "UPDATE thread_read_receipts SET revision='r2', last_published_turn='Turn-B', $invalid WHERE thread_id='$threadB'")
+        Assert-Equal ([TokcatWorkCatalog]::ReadCodexReceipts($workRoot, $requested)).Count 0 "reject malformed receipt $invalid"
+    }
+    [TokcatTestDatabase]::Execute($receiptDb, "INSERT INTO thread_read_receipts VALUES('$threadA',NULL,'r3','Turn-A')")
+    Assert-Equal ([TokcatWorkCatalog]::ReadCodexReceipts($workRoot, $requested)).Count 0 'ambiguous receipt cannot acknowledge a task'
+    [TokcatTestDatabase]::Execute($receiptDb, 'DROP TABLE thread_read_receipts')
+    Assert-Equal ([TokcatWorkCatalog]::ReadCodexReceipts($workRoot, $requested)).Count 0 'missing schema does not replay old receipts'
+
     $buddyRoot = Join-Path $root 'buddy'
     New-Item -ItemType Directory -Path $buddyRoot | Out-Null
     [TokcatTestDatabase]::CreateBuddy((Join-Path $buddyRoot 'workbuddy.db'))

@@ -75,8 +75,8 @@ function Convert-CodexSession([string]$Path, [bool]$FullScan = $false) {
         if ($type -eq 'event_msg') {
             switch ($kind) {
                 'task_started' { $session.State = 'running'; $session.Phase = '处理请求'; $session.Started = $stamp; $session.TurnId = $turn; $session.OutputTokens = $null; $session.OutputScope = $null; $nativeUsage = $false; $pending.Clear(); $session.Updated = $stamp }
-                'task_complete' { $session.State = 'completed'; $session.Phase = '本轮结束'; $session.Updated = $stamp }
-                'task_failed' { $session.State = 'failed'; $session.Phase = '本轮失败'; $session.Updated = $stamp }
+                'task_complete' { if ($turn) { $session.TurnId = $turn }; $session.State = 'completed'; $session.Phase = '本轮结束'; $session.Updated = $stamp }
+                'task_failed' { if ($turn) { $session.TurnId = $turn }; $session.State = 'failed'; $session.Phase = '本轮失败'; $session.Updated = $stamp }
                 'turn_aborted' { $session.State = 'interrupted'; $session.Phase = '已中断'; $session.Updated = $stamp }
                 'token_count' { $info = Get-Field $payload 'info'; $usage = Get-Field $info 'total_token_usage'; $count = Get-Field $usage 'output_tokens'; if ($null -ne $count -and -not $nativeUsage) { if ($session.State -eq 'running' -and ($session.OutputScope -ne 'session' -or $null -eq $session.OutputTokens -or $count -gt $session.OutputTokens)) { $session.Updated = $stamp }; $session.OutputTokens = $count; $session.OutputScope = 'session' } }
             }
@@ -159,6 +159,40 @@ function Receive-AgentSnapshot($Reader) {
 function Close-AgentSnapshotReader($Reader) {
     if (-not $Reader) { return }
     try { if ($Reader.Handle -and -not $Reader.Handle.IsCompleted) { $Reader.Worker.Stop() } } finally { $Reader.Worker.Dispose(); $Reader.Runspace.Dispose() }
+}
+
+function Get-CodexRouteId([string]$Json) {
+    if (-not $Json -or -not $Json.TrimStart().StartsWith('{')) { return $null }
+    try {
+        $navigation = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
+        $property = $navigation.PSObject.Properties['route']
+        if ($property -and $property.Name -ceq 'route' -and $property.Value -is [string] -and
+            $property.Value -cmatch '\A/local/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\z') {
+            return $Matches[1]
+        }
+    } catch { return $null }
+}
+
+# Runs in a dedicated worker. A slow log scan must not block the short viewing timer.
+function Get-CodexReadState([string]$CodexHome, [string[]]$ThreadIds, [long]$Window) {
+    $sampledAt = [datetimeoffset]::UtcNow
+    $route = $null
+    if ($Window) { $route = Get-CodexRouteId ([TokcatWorkCatalog]::ReadCodexRoute($CodexHome)) }
+    $receipts = [TokcatWorkCatalog]::ReadCodexReceipts($CodexHome, $ThreadIds)
+    return [pscustomobject]@{ Window=$Window; Route=$route; Receipts=$receipts; SampledAt=$sampledAt }
+}
+
+function Receive-CodexReadState($Reader, [string]$CodexHome, [string[]]$ThreadIds, [long]$Window, [datetimeoffset]$Now) {
+    # Never reuse a previous result when a query fails or the UI has been asleep.
+    try { $sample = Receive-AgentSnapshot $Reader } catch { $sample = $null }
+    if (-not $Reader.Handle -and ($Window -or $ThreadIds.Count)) {
+        $Reader.Worker.Commands.Clear(); $Reader.Worker.Streams.Error.Clear()
+        [void]$Reader.Worker.AddCommand('Get-CodexReadState').AddParameter('CodexHome',$CodexHome).AddParameter('ThreadIds',$ThreadIds).AddParameter('Window',$Window)
+        $Reader.Handle = $Reader.Worker.BeginInvoke()
+    }
+    if (-not $sample -or $sample.SampledAt -gt $Now -or ($Now-$sample.SampledAt).TotalSeconds -gt 1) { return $null }
+    if ($sample.Window -ne $Window) { $sample.Window = 0; $sample.Route = $null }
+    return $sample
 }
 
 function Get-AgentSnapshot([string]$CodexHome, [string]$ProfileDirectory, [string]$AppDataDirectory, [string]$LocalDirectory) {
@@ -336,6 +370,15 @@ function Get-OutputRates([object[]]$Sessions, [double]$NowSeconds) {
     return $rates
 }
 
+# A second short turn can end at the same recorded time. Catalog metadata
+# changes alone never announce another result.
+function Test-NewTurnEnd($Session, $Old) {
+    if (-not $Old -or $Session.Source -notin @('Codex','Claude Code') -or $Old.State -ne $Session.State) { return $false }
+    if ($Session.Updated -ne $Old.Updated) { return $Session.Updated -gt $Old.Updated }
+    $turn = Get-Field $Session 'TurnId'
+    return $Session.Source -eq 'Codex' -and $turn -and $Old['TurnId'] -and $turn -cne $Old['TurnId']
+}
+
 function Update-ReminderStates([object[]]$Sessions, [hashtable]$Seen, [hashtable]$Unread, [bool]$Bootstrapped, [datetimeoffset]$LaunchedAt) {
     $present = @{}
     foreach ($session in $Sessions) {
@@ -345,12 +388,10 @@ function Update-ReminderStates([object[]]$Sessions, [hashtable]$Seen, [hashtable
         elseif ($Bootstrapped -and $session.State -in @('completed','failed','interrupted')) {
             $newSession = $null -eq $old -and $session.Updated -ge $LaunchedAt
             $changedState = $null -ne $old -and $old.State -ne $session.State
-            # Codex and Claude report turn-ending events; catalog timestamps for
-            # Work, WorkBuddy and DSH can change for unrelated metadata edits.
-            $newTurnEnd = $null -ne $old -and $session.Source -in @('Codex','Claude Code') -and $old.State -eq $session.State -and $session.Updated -gt $old.Updated
+            $newTurnEnd = Test-NewTurnEnd $session $old
             if ($newSession -or $changedState -or $newTurnEnd) { $Unread[$key] = $true }
         }
-        $Seen[$key] = @{ State=$session.State; Updated=$session.Updated }
+        $Seen[$key] = @{ State=$session.State; Updated=$session.Updated; TurnId=(Get-Field $session 'TurnId') }
     }
     foreach ($key in @($Seen.Keys)) { if (-not $present.ContainsKey($key)) { $Seen.Remove($key); $Unread.Remove($key) } }
 }
@@ -362,7 +403,7 @@ function Get-NewSessionAlerts([object[]]$Sessions, [hashtable]$Seen, [bool]$Boot
         $key = $session.Source + ':' + $session.Id; $old = $Seen[$key]
         $newSession = $null -eq $old -and $session.Updated -ge $LaunchedAt
         $changedState = $null -ne $old -and $old.State -ne $session.State
-        $newTurnEnd = $null -ne $old -and $session.State -in @('completed','failed') -and $session.Source -in @('Codex','Claude Code') -and $old.State -eq $session.State -and $session.Updated -gt $old.Updated
+        $newTurnEnd = $session.State -in @('completed','failed') -and (Test-NewTurnEnd $session $old)
         if ($newSession -or $changedState -or $newTurnEnd) { $session }
     }
 }
@@ -551,7 +592,7 @@ function Read-ReminderStore([string]$Path) {
     foreach ($item in $doc.items) {
         $key = Get-Field $item 'key'; $state = Get-Field $item 'state'; $updated = [datetimeoffset]::MinValue
         if (-not ($key -is [string]) -or -not $key -or $state -notin @('completed','failed','interrupted') -or -not [datetimeoffset]::TryParse([string](Get-Field $item 'updated'), [ref]$updated)) { throw 'Reminder store contains an invalid entry.' }
-        $saved[$key] = [pscustomobject]@{ State=$state; Updated=$updated }
+        $saved[$key] = [pscustomobject]@{ State=$state; Updated=$updated; TurnId=(Get-Field $item 'turnId') }
     }
     return $saved
 }
@@ -563,6 +604,9 @@ function Restore-Reminders([object[]]$Sessions, [hashtable]$Seen, [hashtable]$Un
         # Catalog-backed sources publish session state rather than turn IDs;
         # their metadata timestamp can change while the same result is unread.
         $sameRevision = $previous -and ($previous.Updated -eq $session.Updated -or $session.Source -in @('Codex Work','WorkBuddy','WorkBuddy AI','DeepSeek Harness'))
+        if ($sameRevision -and $session.Source -eq 'Codex' -and (Get-Field $previous 'TurnId')) {
+            $sameRevision = $previous.TurnId -ceq (Get-Field $session 'TurnId')
+        }
         if (-not $Seen.ContainsKey($key) -and $previous -and $previous.State -eq $session.State -and $sameRevision) { $Unread[$key] = $true }
     }
 }
@@ -570,7 +614,9 @@ function Restore-Reminders([object[]]$Sessions, [hashtable]$Seen, [hashtable]$Un
 function Sync-ReminderStore([object[]]$Sessions, [hashtable]$Unread, [hashtable]$Saved, [datetimeoffset]$Now) {
     foreach ($session in $Sessions) {
         $key = $session.Source + ':' + $session.Id
-        if ($Unread.ContainsKey($key) -and $session.State -in @('completed','failed','interrupted')) { $Saved[$key] = [pscustomobject]@{ State=$session.State; Updated=$session.Updated } }
+        if ($Unread.ContainsKey($key) -and $session.State -in @('completed','failed','interrupted')) {
+            $Saved[$key] = [pscustomobject]@{ State=$session.State; Updated=$session.Updated; TurnId=(Get-Field $session 'TurnId') }
+        }
         else { $Saved.Remove($key) }
     }
     # Unavailable sources do not erase unread reminders, but old records expire.
@@ -578,7 +624,9 @@ function Sync-ReminderStore([object[]]$Sessions, [hashtable]$Unread, [hashtable]
 }
 
 function Write-ReminderStore([string]$Path, [hashtable]$Saved) {
-    $items = @($Saved.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ key=$_; state=$Saved[$_].State; updated=$Saved[$_].Updated.ToString('o') } })
+    $items = @($Saved.Keys | Sort-Object | ForEach-Object {
+        [pscustomobject]@{ key=$_; state=$Saved[$_].State; updated=$Saved[$_].Updated.ToString('o'); turnId=(Get-Field $Saved[$_] 'TurnId') }
+    })
     $json = [pscustomobject]@{ version=1; items=$items } | ConvertTo-Json -Depth 5
     if ([IO.File]::Exists($Path) -and [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) -eq $json) { return }
     $directory = [IO.Path]::GetDirectoryName($Path)

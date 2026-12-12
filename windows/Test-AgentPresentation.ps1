@@ -10,49 +10,87 @@ function Session([string]$Id,[string]$Source='Codex',[string]$State='completed',
 }
 function Dots($Sessions,$Unread,[double]$Time,$Flashing=@{},[bool]$ReduceMotion=$false) { return Get-TaskbarDotPresentation @($Sessions) $Unread $Flashing (At $Time) $ReduceMotion }
 
-# Mirror the Mac foreground-viewing tracker: each result gets a fresh three seconds.
-$first=Session 'first'; $second=Session 'second' 'Codex' 'failed' 13
-$unread=@{'Codex:first'=$true;'Codex:second'=$true}; $pending=@{}
-$update=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 12)
-Check $update.FlashingSince['Codex:first'] (At 12) 'countdown begins at observation, not completion'
+function Sample([string]$Route,[long]$Window=10,$Receipts=@{}) {
+    return [pscustomobject]@{ Route=$Route; Window=$Window; Receipts=$Receipts }
+}
+$a='01900000-0000-7000-8000-00000000000a'; $b='01900000-0000-7000-8000-00000000000b'
+$first=Session $a; $second=Session $b 'Codex' 'failed' 13
+$firstKey='Codex:'+$a; $secondKey='Codex:'+$b
+$unread=@{$firstKey=$true; $secondKey=$true}; $pending=@{}
+Check (Get-CodexRouteId ('{"route":"/local/'+$a+'","row":{"value":5}}')) $a 'native route'
+foreach ($path in @('/local/other',"/local/$a/", "/local/$a#tab", "/LOCAL/$a", "/c/$a", "/local/$a/$b")) {
+    Check (Get-CodexRouteId ('{"route":"'+$path+'"}')) $null 'ambiguous or unsupported route'
+}
+Check (Get-CodexRouteId 'invalid') $null 'unreadable JSON'
+Check (Get-CodexRouteId ('[{"route":"/local/'+$a+'"}]')) $null 'unexpected navigation schema'
+Check ([TokcatForegroundAgent]::IsConversationWindow(0x16CF0000,0,$false,900,600)) $true 'normal desktop window'
+Check ([TokcatForegroundAgent]::IsConversationWindow(0x16CF0000,0,$true,900,600)) $false 'owned dialog'
+Check ([TokcatForegroundAgent]::IsConversationWindow(0x16CF0000,0x80,$false,900,600)) $false 'tool window'
+Check ([TokcatForegroundAgent]::IsConversationWindow(0x16CF0000,0,$false,900,30)) $false 'helper strip'
+Check ([TokcatForegroundAgent]::IsConversationWindow([uint32]2415919104,0,$false,900,600)) $false 'popup'
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 1)
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 5) (Sample $b)
+Check $pending.Count 0 'application focus and an unrelated route are insufficient even for one reminder'
+$update=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 12) (Sample $a)
+Check $update.FlashingSince[$firstKey] (At 12) 'countdown begins at observation'
 Check $unread.Count 2 'initial focus keeps reminders'
-$update=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 13)
-Check $update.FlashingSince['Codex:first'] (At 12) 'polling does not reset an existing countdown'
-Check $update.FlashingSince['Codex:second'] (At 13) 'a later result gets its own countdown'
+$update=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 13) (Sample $a)
+Check $update.FlashingSince[$firstKey] (At 12) 'polling does not reset an existing countdown'
+Check $update.FlashingSince.Count 1 'only the visible result flashes'
 Check (Dots @($first) $unread 12.5 $update.FlashingSince).Dimmed[0] $true 'viewed result flashes before disappearing'
 Check (Dots @($first) $unread 12.5 $update.FlashingSince $true).Dimmed[0] $false 'reduced motion keeps the dot steady'
-$null=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 14.99)
-Check $unread.Count 2 'neither result disappears before its deadline'
-$update=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 15)
-Check $update.Changed $true 'first reminder acknowledged at three seconds'
-Check $unread.ContainsKey('Codex:first') $false 'only the elapsed result is read'
-Check $unread.ContainsKey('Codex:second') $true 'newer failure remains visible'
-Check (Dots @($first) $unread 15).States.Count 0 'read completion loses its dot'
-$null=Update-ViewedReminders @($second) $unread $pending 'Codex' (At 16)
-Check $unread.Count 0 'failure follows the same three-second rule'
+$null=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 14.75) (Sample $b)
+$null=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 15) (Sample $b)
+Check $unread.Count 2 'switching within Codex restarts viewing'
+$update=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 17.75) (Sample $b)
+Check $update.Changed $true 'visible failure acknowledged at three seconds'
+Check $unread.ContainsKey($firstKey) $true 'the other conversation remains unread'
+Check $unread.ContainsKey($secondKey) $false 'only the viewed failure was cleared'
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 20) (Sample $a)
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 22) (Sample $a 11)
+Check $pending[$firstKey].SeenAt (At 22) 'a different window restarts viewing'
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 23) (Sample $a 0)
+Check $pending.Count 0 'ambiguous window cancels viewing'
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 24) (Sample $a)
+$null=Update-ViewedReminders @($first) $unread $pending '' (At 26) (Sample $a)
+Check $pending.Count 0 'switching to another app cancels viewing'
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 27) (Sample $a)
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 100) (Sample $a)
+Check $pending[$firstKey].SeenAt (At 100) 'time asleep does not count'
+$first.TurnId='two'
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 102) (Sample $a)
+Check $pending[$firstKey].SeenAt (At 102) 'same timestamp with a new turn starts a new countdown'
+$unread[$secondKey]=$true
+$stale=Sample '' 0 @{$a='one'; $b='one'}
+$null=Update-ViewedReminders @($first,$second) $unread $pending '' (At 103) $stale
+Check $pending.Count 0 'receipts never clear a newer turn or a failed task'
+$receipt=Sample '' 0 @{$a='two'; $b='one'}
+$update=Update-ViewedReminders @($first,$second) $unread $pending '' (At 104) $receipt
+Check $update.FlashingSince.Count 0 'background receipts do not flash'
+$null=Update-ViewedReminders @($first,$second) $unread $pending '' (At 106)
+Check $pending.Count 0 'receipt loss cancels acknowledgement'
+$null=Update-ViewedReminders @($first,$second) $unread $pending '' (At 107) $receipt
+$null=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 109.99) $receipt
+Check $unread.Count 2 'receipt must be stable for three seconds'
+$null=Update-ViewedReminders @($first,$second) $unread $pending '' (At 110) $receipt
+Check $unread.ContainsKey($firstKey) $false 'exact receipt clears only the corresponding completion'
+Check $unread.ContainsKey($secondKey) $true 'failure remains'
+Check (Dots @($first) $unread 110).States.Count 0 'read completion loses its dot'
 
-$task=Session 'task'; $other=Session 'other' 'WorkBuddy'; $unread=@{'Codex:task'=$true;'WorkBuddy:other'=$true}; $pending=@{}
-$null=Update-ViewedReminders @($task,$other) $unread $pending 'Codex' (At 0)
-$null=Update-ViewedReminders @($task,$other) $unread $pending '' (At 2)
-Check $pending.Count 0 'switching to an unrelated app cancels viewing'
-$null=Update-ViewedReminders @($task,$other) $unread $pending 'Codex' (At 20)
-$null=Update-ViewedReminders @($task,$other) $unread $pending 'Codex' (At 22.99)
-Check $unread.Count 2 'returning requires three continuous seconds'
-$null=Update-ViewedReminders @($task,$other) $unread $pending 'Codex' (At 23)
-Check $unread.ContainsKey('WorkBuddy:other') $true 'another source is never acknowledged'
-
-$unread=@{'Codex:task'=$true}; $pending=@{}
-$null=Update-ViewedReminders @($task) $unread $pending 'Codex' (At 0)
-$task.TurnId='two'; $task.Updated=At 2
-$null=Update-ViewedReminders @($task) $unread $pending 'Codex' (At 2)
-$null=Update-ViewedReminders @($task) $unread $pending 'Codex' (At 3)
-Check $unread.Count 1 'an older countdown cannot clear a newer turn'
+$task=Session 'task' 'WorkBuddy'; $other=Session 'other' 'WorkBuddy'
+$unread=@{'WorkBuddy:task'=$true; 'WorkBuddy:other'=$true}; $pending=@{}
+$null=Update-ViewedReminders @($task,$other) $unread $pending 'WorkBuddy' (At 0)
+Check $pending.Count 0 'multiple live tasks cannot be acknowledged together'
+$unread.Remove('WorkBuddy:other')
+$null=Update-ViewedReminders @($task,$other) $unread $pending 'WorkBuddy' (At 1)
 $task.State='failed'
-$null=Update-ViewedReminders @($task) $unread $pending 'Codex' (At 4)
-$null=Update-ViewedReminders @($task) $unread $pending 'Codex' (At 5)
-Check $unread.Count 1 'a changed result state also restarts viewing'
-$task.State='running'
-$update=Update-ViewedReminders @($task) $unread $pending 'Codex' (At 7)
+$null=Update-ViewedReminders @($task,$other) $unread $pending 'WorkBuddy' (At 3)
+$null=Update-ViewedReminders @($task,$other) $unread $pending 'WorkBuddy' (At 4)
+Check $unread.Count 1 'changed state restarts the countdown'
+$null=Update-ViewedReminders @($task,$other) $unread $pending 'WorkBuddy' (At 6)
+Check $unread.Count 0 'retained history does not block a single live result'
+$task.State='running'; $unread['WorkBuddy:task']=$true
+$update=Update-ViewedReminders @($task) $unread $pending 'WorkBuddy' (At 7)
 Check $update.FlashingSince.Count 0 'resuming cancels the countdown'
 Check $unread.Count 1 'viewing never acknowledges a running task'
 
@@ -98,6 +136,19 @@ Check (Dots @($work) @{} 14).States.Count 0 'lost Work status expires once'
 $testRoot=Join-Path ([IO.Path]::GetTempPath()) ('tokcat-dot-test-' + [guid]::NewGuid().ToString('N'))
 try {
     $path=Join-Path $testRoot 'observations.json'; Write-DotObservations $path $observations; $loaded=Read-DotObservations $path
+    $turnFile=Join-Path $testRoot 'turns.json'
+    $turns=@{}; $seen=@{}; $unread=@{}
+    Update-ReminderStates @($first,$second) $seen $unread $true (At 0)
+    Sync-ReminderStore @($first,$second) $unread $turns (At 1)
+    Write-ReminderStore $turnFile $turns
+    $restored=@{}; Restore-Reminders @($first,$second) @{} $restored (Read-ReminderStore $turnFile)
+    Check $restored.Count 2 'native reminders survive restart'
+    $first.TurnId='three'; $restored=@{}
+    Restore-Reminders @($first,$second) @{} $restored (Read-ReminderStore $turnFile)
+    Check $restored.Count 1 'an old reminder does not attach to a new turn with an identical timestamp'
+    $unread.Remove($firstKey)
+    Update-ReminderStates @($first,$second) $seen $unread $true (At 0)
+    Check $unread.ContainsKey($firstKey) $true 'same timestamp with a new turn restores its own dot'
     Update-DotObservations @($work) $loaded (At 15)
     Check (Dots @($work) @{} 15).States.Count 0 'restart cannot revive expired Work dots'
     $work.State='running'; Update-DotObservations @($work) $loaded (At 20)
@@ -107,9 +158,10 @@ try {
     $null=Update-ViewedReminders @($work) $unread $pending 'Codex' (At 21)
     $work.Updated=At 22; Update-DotObservations @($work) $loaded (At 22)
     $null=Update-ViewedReminders @($work) $unread $pending 'Codex' (At 24)
-    Check $unread.Count 0 'catalog metadata cannot postpone a completed Work reminder'
+    Check $unread.Count 1 'native Codex focus cannot identify a separate Work conversation'
+    $unread.Remove('Codex Work:work')
     $saved=@{}; Sync-ReminderStore @($work) $unread $saved (At 24); $reminderPath=Join-Path $testRoot 'reminders.json'; Write-ReminderStore $reminderPath $saved
-    Check (Read-ReminderStore $reminderPath).Count 0 'automatic acknowledgement persists'
+    Check (Read-ReminderStore $reminderPath).Count 0 'manual acknowledgement persists'
     Write-DotObservations $path @{}
     Check (Read-DotObservations $path).Count 0 'empty observation stores remain readable'
 } finally {

@@ -24,6 +24,7 @@ if (-not $SmokeTest) { [void][Tokcat.Native]::FreeConsole() }
 . (Join-Path $PSScriptRoot 'Monitor.ps1')
 . (Join-Path $PSScriptRoot 'AgentPresentation.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'ForegroundAgent.cs')
+Add-Type -Path (Join-Path $PSScriptRoot 'WorkCatalog.cs')
 . (Join-Path $PSScriptRoot 'Conversation.ps1')
 . (Join-Path $PSScriptRoot 'Usage.ps1')
 . (Join-Path $PSScriptRoot 'UsageWindow.ps1')
@@ -89,6 +90,8 @@ $stripMenu.Checked = $script:stripEnabled
 $taskbarWidget = New-Object TokcatTaskbarWidget
 $taskbarWidget.Menu = $menu
 $script:snapshotReader = New-AgentSnapshotReader $PSScriptRoot
+$script:codexReader = $null
+$script:nextCodexRead = [datetimeoffset]::MinValue
 $script:latestMetrics = [TokcatSystemMetrics]::Sample()
 $script:taskbarDots = @('unknown'); $script:taskbarQuota = $null; $script:agentReadError = $false
 $listMenu = New-Object Windows.Forms.ContextMenuStrip
@@ -242,10 +245,27 @@ function Save-CurrentReminders {
 }
 
 function Update-AgentDots {
-    if (-not $script:bootstrapped -or $script:agentReadError) { return }
+    if (-not $script:bootstrapped -or $script:agentReadError) { $script:viewedReminders.Clear(); return }
     $now = [datetimeoffset]::UtcNow
-    $foreground = if ($SmokeTest) { '' } else { [TokcatForegroundAgent]::CurrentSource() }
-    $viewed = Update-ViewedReminders $script:latestSessions $script:unread $script:viewedReminders $foreground $now
+    $foreground = if ($SmokeTest -or -not $script:unread.Count) { '' } else { [TokcatForegroundAgent]::CurrentSource() }
+    $codex = $null
+    if (-not $SmokeTest -and $script:unread.Count -and $now -ge $script:nextCodexRead) {
+        $native = @(foreach ($s in $script:latestSessions) {
+            if ($s.Source -eq 'Codex' -and $s.State -in @('completed','failed') -and $script:unread.ContainsKey('Codex:' + $s.Id)) { $s }
+        })
+        if ($native.Count) {
+            if (-not $script:codexReader) { $script:codexReader = New-AgentSnapshotReader $PSScriptRoot }
+            $window = if ($foreground -eq 'Codex') { [TokcatForegroundAgent]::SingleCodexWindow() } else { 0 }
+            $ids = [string[]]@(foreach ($s in $native) { if ($s.State -eq 'completed' -and $s.TurnId) { $s.Id } })
+            $codex = Receive-CodexReadState $script:codexReader $CodexHome $ids $window $now
+        }
+    }
+    $viewed = Update-ViewedReminders $script:latestSessions $script:unread $script:viewedReminders $foreground $now $codex
+    # Recheck at the animation cadence only during a countdown. Unmatched
+    # reminders may remain in the tray all day.
+    if ($codex -and -not (@($script:viewedReminders.Keys) -like 'Codex:*')) {
+        $script:nextCodexRead = $now.AddSeconds(2)
+    }
     if ($viewed.Changed) { Save-CurrentReminders }
     $dots = Get-TaskbarDotPresentation $script:latestSessions $script:unread $viewed.FlashingSince $now (-not [TokcatForegroundAgent]::AnimationsEnabled)
     $signature = ($dots.States -join ',') + '|' + ($dots.Dimmed -join ',')
@@ -418,7 +438,7 @@ $metricsTimer = New-Object Windows.Forms.Timer; $metricsTimer.Interval = 1000
 $metricsTimer.Add_Tick({ try { Update-SystemDisplay } catch { $note.Text = '指标刷新失败：' + $_.Exception.Message } })
 $snapshotPoll = New-Object Windows.Forms.Timer; $snapshotPoll.Interval = 200
 $snapshotPoll.Add_Tick({
-    try { $snapshot = Receive-AgentSnapshot $script:snapshotReader; if ($null -ne $snapshot) { Update-Sessions $snapshot }; Update-AgentDots }
+    try { $snapshot = Receive-AgentSnapshot $script:snapshotReader; if ($null -ne $snapshot) { Update-Sessions $snapshot } else { Update-AgentDots } }
     catch { $script:agentReadError = $true; $script:taskbarDots = @('unknown'); $note.Text = '任务读取失败：' + $_.Exception.Message; if ($SmokeTest) { $script:smokeError = $_.Exception.Message } }
 })
 $instanceTimer = New-Object Windows.Forms.Timer
@@ -518,5 +538,5 @@ if ($SmokeTest) {
     })
     $form.Add_Shown({ $smokeTimer.Start() })
 }
-try { [Windows.Forms.Application]::Run($form) } finally { $timer.Stop(); $timer.Dispose(); $metricsTimer.Stop(); $metricsTimer.Dispose(); $snapshotPoll.Stop(); $snapshotPoll.Dispose(); Close-AgentSnapshotReader $script:snapshotReader; $instanceTimer.Stop(); $instanceTimer.Dispose(); if ($SmokeTest) { $smokeTimer.Dispose() }; if ($script:gpuSampler) { $script:gpuSampler.Stop() }; $launcher.Dispose(); $taskbarWidget.Dispose(); $tray.Visible = $false; $tray.Dispose(); $form.Dispose(); $applicationIcon.Dispose(); $notificationIcon.Dispose(); Close-TokcatInstance $instance }
+try { [Windows.Forms.Application]::Run($form) } finally { $timer.Stop(); $timer.Dispose(); $metricsTimer.Stop(); $metricsTimer.Dispose(); $snapshotPoll.Stop(); $snapshotPoll.Dispose(); Close-AgentSnapshotReader $script:codexReader; Close-AgentSnapshotReader $script:snapshotReader; $instanceTimer.Stop(); $instanceTimer.Dispose(); if ($SmokeTest) { $smokeTimer.Dispose() }; if ($script:gpuSampler) { $script:gpuSampler.Stop() }; $launcher.Dispose(); $taskbarWidget.Dispose(); $tray.Visible = $false; $tray.Dispose(); $form.Dispose(); $applicationIcon.Dispose(); $notificationIcon.Dispose(); Close-TokcatInstance $instance }
 if ($SmokeTest -and $script:smokeError) { [Console]::Error.WriteLine($script:smokeError); exit 1 }

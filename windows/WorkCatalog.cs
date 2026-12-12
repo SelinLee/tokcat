@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -18,6 +19,8 @@ public static class TokcatWorkCatalog {
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_column_int(IntPtr stmt, int column);
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern long sqlite3_column_int64(IntPtr stmt, int column);
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_bind_int64(IntPtr stmt, int index, long value);
+    [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_bind_text(IntPtr stmt, int index, byte[] text, int size, IntPtr destructor);
+    [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_reset(IntPtr stmt);
     static byte[] Utf8(string s) { return Encoding.UTF8.GetBytes(s + "\0"); }
     static string Text(IntPtr stmt, int column) {
         IntPtr p = sqlite3_column_text(stmt, column); if (p == IntPtr.Zero) return null;
@@ -25,6 +28,66 @@ public static class TokcatWorkCatalog {
     }
     static IntPtr Prepare(IntPtr db, string sql) {
         IntPtr stmt; if (sqlite3_prepare_v2(db, Utf8(sql), -1, out stmt, IntPtr.Zero) != 0) throw new InvalidOperationException("Work catalog query failed"); return stmt;
+    }
+    // Never reuse an old route or receipt if a client database is locked, replaced
+    // or incompatible. Each poll owns and releases its read-only snapshot.
+    static T ReadCodexQuery<T>(string home, string file, string sql, Func<IntPtr,T> read) where T : class {
+        if (String.IsNullOrWhiteSpace(home)) return null;
+        IntPtr db = IntPtr.Zero, stmt = IntPtr.Zero;
+        try {
+            string path = Path.Combine(home, file);
+            if (!File.Exists(path) || sqlite3_open_v2(Utf8(path), out db, 1 | 0x8000, IntPtr.Zero) != 0) return null;
+            if (sqlite3_prepare_v2(db, Utf8(sql), -1, out stmt, IntPtr.Zero) != 0) return null;
+            return read(stmt);
+        } catch (ArgumentException) { return null; }
+        catch (DllNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { return null; }
+        finally {
+            if (stmt != IntPtr.Zero) sqlite3_finalize(stmt);
+            if (db != IntPtr.Zero) sqlite3_close(db);
+        }
+    }
+    static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+    static string CodexText(IntPtr stmt, int column) {
+        if (sqlite3_column_type(stmt, column) != 3) return null;
+        IntPtr ptr = sqlite3_column_text(stmt, column);
+        int size = sqlite3_column_bytes(stmt, column);
+        if (ptr == IntPtr.Zero || size < 1 || size > 4096) return null;
+        byte[] bytes = new byte[size];
+        Marshal.Copy(ptr, bytes, 0, size);
+        return Array.IndexOf(bytes, (byte)0) < 0 ? StrictUtf8.GetString(bytes) : null;
+    }
+    public static string ReadCodexRoute(string home) {
+        const string query = "SELECT value FROM settings WHERE key = 'desktop-last-route-v1' COLLATE BINARY LIMIT 2";
+        return ReadCodexQuery<string>(home, ".codex-global-state.sqlite", query, stmt => {
+            if (sqlite3_step(stmt) != 100) return null;
+            string json = CodexText(stmt, 0);
+            // The key is profile-scoped. More than one row makes the route ambiguous.
+            return sqlite3_step(stmt) == 101 ? json : null;
+        });
+    }
+    public static Dictionary<string,string> ReadCodexReceipts(string home, string[] threadIds) {
+        var empty = new Dictionary<string,string>(StringComparer.Ordinal);
+        if (threadIds == null || threadIds.Length == 0) return empty;
+        const string query = "SELECT first_unread_turn IS NULL, last_published_turn, revision " +
+                             "FROM thread_read_receipts WHERE thread_id = ?1 COLLATE BINARY LIMIT 2";
+        return ReadCodexQuery<Dictionary<string,string>>(home, "state_5.sqlite", query, stmt => {
+            var matches = new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach (string id in threadIds) {
+                Guid guid;
+                if (id == null || id.Length != 36 || !Guid.TryParseExact(id, "D", out guid)) continue;
+                // SQLITE_TRANSIENT copies the managed buffer before the call returns.
+                if (sqlite3_reset(stmt) != 0 || sqlite3_bind_text(stmt, 1, Utf8(id), -1, new IntPtr(-1)) != 0) return null;
+                int result = sqlite3_step(stmt);
+                if (result == 101) continue;
+                if (result != 100) return null;
+                bool read = sqlite3_column_int(stmt, 0) == 1;
+                string turn = CodexText(stmt, 1), revision = CodexText(stmt, 2);
+                if (sqlite3_step(stmt) != 101) return null;
+                if (read && !String.IsNullOrWhiteSpace(turn) && !String.IsNullOrWhiteSpace(revision)) matches[id] = turn;
+            }
+            return matches;
+        }) ?? empty;
     }
     public sealed class Row { public string Host, Id, Title; public double Updated; public int? Status; }
     public sealed class BuddyRow { public string Id, Project, Title, Status, Model; public double Updated; }

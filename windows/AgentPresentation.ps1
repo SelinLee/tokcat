@@ -57,16 +57,42 @@ function Get-ReminderRevision($Session) {
     return $Session.State + '|' + ([datetimeoffset]$stamp).UtcDateTime.Ticks + '|' + [string](Get-Field $Session 'TurnId')
 }
 
-function Update-ViewedReminders([object[]]$Sessions, [hashtable]$Unread, [hashtable]$Pending, [string]$ForegroundSource, [datetimeoffset]$Now) {
+function Update-ViewedReminders([object[]]$Sessions, [hashtable]$Unread, [hashtable]$Pending, [string]$ForegroundSource, [datetimeoffset]$Now, $Codex=$null) {
     $visible=@{}; $flashing=@{}; $changed=$false
+    if ($ForegroundSource -and $ForegroundSource -ne 'Codex') {
+        # Only live dots compete for the foreground. Retained read history cannot block a lone reminder.
+        $count=0
+        foreach ($session in $Sessions) {
+            if ($session.Source -ne $ForegroundSource) { continue }
+            if ($session.State -in @('completed','failed','interrupted') -and -not $Unread.ContainsKey($session.Source + ':' + $session.Id)) { continue }
+            if ($session.State -in @('unknown','interrupted') -and ($Now-$session.Updated).TotalSeconds -ge 13) { continue }
+            if (++$count -gt 1) { $ForegroundSource=''; break }
+        }
+    }
     foreach ($session in $Sessions) {
         $key=$session.Source + ':' + $session.Id
-        $source=if ($session.Source -eq 'Codex Work') { 'Codex' } else { $session.Source }
-        if (-not $ForegroundSource -or $source -ne $ForegroundSource -or $session.State -notin @('completed','failed') -or -not $Unread.ContainsKey($key)) { continue }
+        if ($session.State -notin @('completed','failed') -or -not $Unread.ContainsKey($key)) { continue }
+        $evidence='foreground'
+        if ($session.Source -eq 'Codex') {
+            $guid=[guid]::Empty
+            if (-not $Codex -or $session.Id.Length -ne 36 -or -not [guid]::TryParseExact($session.Id,'D',[ref]$guid)) { continue }
+            if ($ForegroundSource -eq 'Codex' -and $Codex.Window -and $Codex.Route -ceq $session.Id) {
+                $evidence='window:' + $Codex.Window
+            } elseif ($session.State -eq 'completed' -and $Codex.Receipts.ContainsKey($session.Id) -and
+                      [string]::Equals($Codex.Receipts[$session.Id],$session.TurnId,[StringComparison]::Ordinal)) {
+                $evidence='receipt'
+            } else { continue }
+        } elseif ($session.Source -eq 'Codex Work' -or -not $ForegroundSource -or $session.Source -ne $ForegroundSource) {
+            continue
+        }
         $visible[$key]=$true; $revision=Get-ReminderRevision $session; $previous=$Pending[$key]
-        if (-not $previous -or $previous.Revision -ne $revision) { $Pending[$key]=[pscustomobject]@{ Revision=$revision; SeenAt=$Now } }
+        if (-not $previous -or $previous.Revision -cne $revision -or $previous.Evidence -ne $evidence -or
+            $previous.LastSeen -gt $Now -or ($Now-$previous.LastSeen).TotalSeconds -gt 3) {
+            $Pending[$key]=[pscustomobject]@{ Revision=$revision; SeenAt=$Now; LastSeen=$Now; Evidence=$evidence }
+        }
+        $Pending[$key].LastSeen=$Now
         if (($Now-$Pending[$key].SeenAt).TotalSeconds -ge 3) { $Unread.Remove($key); $Pending.Remove($key); $changed=$true }
-        else { $flashing[$key]=$Pending[$key].SeenAt }
+        elseif ($evidence -ne 'receipt') { $flashing[$key]=$Pending[$key].SeenAt }
     }
     foreach ($key in @($Pending.Keys)) { if (-not $visible.ContainsKey($key)) { $Pending.Remove($key) } }
     return [pscustomobject]@{ Changed=$changed; FlashingSince=$flashing }
