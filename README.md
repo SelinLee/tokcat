@@ -44,7 +44,7 @@ Select **Cyber Wheel** in launcher settings. Press **Control + Space** on macOS 
 
 **Windows** · Select **Cyber Wheel** under **Quick launcher → General**, save your choice and press **Alt + Space**. With Everything installed, the launcher can also search local files. The wheel matches apps as you type pinyin, before you choose a Chinese character. As you type or backspace, results move into place across up to three rings. Classic and Cyber Floating are also available in the same settings. [Windows launcher guide](windows/README.md#quick-launcher)
 
-These keys apply to the [`main` branch](#build-from-source). The wheel opens with the input field selected.
+The wheel opens with the input field selected.
 
 | What you want to do | Keys |
 |---|---|
@@ -127,6 +127,8 @@ Get the DMG from the [macOS release][mac], drag `tokcat.app` into Applications, 
 ### Install for Windows
 
 On Windows 10 or 11, [download the preview ZIP][win], extract the entire archive, and double-click `tokcat-windows/Tokcat.cmd`. It uses the Windows PowerShell 5.1 included with the system. [Release notes and SHA-256 checksum][win-notes]
+
+Paste a local file path into the quick launcher and press Enter to select it in File Explorer. Choose the second result to open the file in its default app.
 
 ## Get started
 
@@ -305,7 +307,7 @@ Monitoring images use native views with synthetic data and English documentation
 [MIT](LICENSE). Companion interaction is inspired by [DeepSeek Balance Whale Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget); original toki / biti artwork uses the project's character references.
 
 [mac]: https://github.com/SelinLee/tokcat/releases/latest
-[win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.11.18.1/tokcat-windows-2026.11.18.1.zip
-[win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.11.18.1
+[win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13/tokcat-windows-2026.12.13.zip
+[win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13
 
 [demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3

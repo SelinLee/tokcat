@@ -44,7 +44,7 @@ macOS 演示 · 约 14 秒 · [观看 MP4][demo]
 
 **Windows** · 在「快速启动 → 通用」选择「赛博轮盘」并保存，再按 **Alt + 空格** 唤出。安装 Everything 后，启动器也可搜索本机文件。输入拼音时，轮盘会在选词前匹配应用。继续输入或退格，结果会在最多三层圆弧内连续重排。同一设置页也可选择「经典」和「赛博悬浮」。[Windows 快速启动指南](windows/README.zh-CN.md#快速启动框)
 
-以下按键对应 [`main` 分支](#从源码运行)。打开轮盘时默认选中输入框。
+打开轮盘时默认选中输入框。
 
 | 想做什么 | 按键 |
 |---|---|
@@ -127,6 +127,8 @@ macOS 演示 · 约 14 秒 · [观看 MP4][demo]
 ### 安装 Windows 版
 
 在 Windows 10 或 11 上，[下载预览版 ZIP][win]，完整解压，再双击 `tokcat-windows/Tokcat.cmd`。使用系统自带的 Windows PowerShell 5.1。[发布说明和 SHA-256 校验文件][win-notes]
+
+在快速启动框中粘贴本机文件路径，按回车即可在资源管理器中定位。选择「用默认应用打开」可以直接打开文件。
 
 ## 快速开始
 
@@ -305,7 +307,7 @@ swift run TokcatApp
 [MIT](LICENSE)。桌宠交互参考 [DeepSeek Balance Whale Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)，toki／biti 图集沿用项目的人物参考。
 
 [mac]: https://github.com/SelinLee/tokcat/releases/latest
-[win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.11.18.1/tokcat-windows-2026.11.18.1.zip
-[win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.11.18.1
+[win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13/tokcat-windows-2026.12.13.zip
+[win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13
 
 [demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3
