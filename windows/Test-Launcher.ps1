@@ -431,7 +431,9 @@ try {
             $open=$fileStart.Invoke($null,@($controller.Window.SubmissionResult.Value,$false))
             Assert-Launcher ($open.FileName -ceq $fixture -and $open.UseShellExecute -and -not $open.Arguments) 'The second choice uses the file association.'
             $controller.Window.Query.Text=$testRoot
-            Assert-Launcher ($rows.Count -eq 1 -and $rows[0].Kind -eq 'showPath' -and $fileStart.Invoke($null,@($testRoot,$true)).FileName -ceq $testRoot) 'Enter opens a directory itself.'
+            Assert-Launcher ($rows.Count -eq 1 -and $controller.Window.SubmissionResult.Kind -eq 'showPath') 'A directory has one reveal action.'
+            $folder=$fileStart.Invoke($null,@($controller.Window.SubmissionResult.Value,$true))
+            Assert-Launcher ($folder.FileName -ceq $testRoot) 'Enter opens a directory itself.'
             $controller.Window.Query.Text=Join-Path $testRoot 'missing.txt'
             $controller.SubmitSelection()
             Assert-Launcher ($controller.Window.Visible -and $controller.Window.Hint.Text.Contains('找不到')) 'A missing path leaves the launcher open with an error.'
