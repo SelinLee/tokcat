@@ -221,7 +221,7 @@ The default macOS menu-bar column shows the combined output rate in `tok/s` abov
 
 The strip shows up to six dots, then `+N`. Reduce Motion uses steady colors. CPU, GPU, memory, network, token throughput, spend rate and local Codex quota are optional.
 
-On the macOS `main` branch, reminder protection is on by default. Viewing a local conversation for three seconds in a single Codex window clears that conversation’s completion or failure dot. tokcat also clears a completion when Codex marks that exact turn as read. With multiple windows or an unknown conversation, bringing Codex to the foreground alone leaves the dots in place. For other tools, three seconds in the foreground clears a completion or failure when the tool has just one status dot. You can always mark reminders read in tokcat.
+macOS and Windows protect unread reminders by default. Viewing a local conversation for three seconds in a single Codex window clears that conversation’s completion or failure dot. tokcat also clears a completion when Codex marks that exact turn as read. With multiple windows or an unknown conversation, bringing Codex to the foreground alone leaves the dots in place. For other tools, three seconds in the foreground clears a completion or failure when the tool has just one status dot. You can always mark reminders read in tokcat. Codex Work reminders require manual acknowledgement with protection enabled.
 
 ### Click for context
 
@@ -309,7 +309,7 @@ Monitoring images use native views with synthetic data and English documentation
 [MIT](LICENSE). Companion interaction is inspired by [DeepSeek Balance Whale Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget); original toki / biti artwork uses the project's character references.
 
 [mac]: https://github.com/SelinLee/tokcat/releases/latest
-[win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13/tokcat-windows-2026.12.13.zip
-[win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13
+[win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13.1/tokcat-windows-2026.12.13.1.zip
+[win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13.1
 
 [demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3

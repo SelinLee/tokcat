@@ -221,7 +221,7 @@ macOS 菜单栏默认上排显示所有已启用 Agent 的输出总速率（`tok
 
 最多显示六个状态点，其余显示 `+N`。开启「减少动态效果」后，提示使用静态颜色。CPU、GPU、内存、网络、token 速度、费用速度和本地 Codex 额度均可选择显示。
 
-macOS 的 `main` 分支默认开启「保护未查看的会话提醒」。在 Codex 单窗口中连续查看对应本地对话 3 秒，该对话的完成或失败提醒会消失。Codex 已将同一轮标为已读时，tokcat 也会同步清除其完成提醒。多个窗口或无法确认对话时，仅凭应用在前台不会清除提醒。其他工具只有一个状态点时，切回该工具 3 秒即可清除完成或失败提醒。也可以在 tokcat 中手动标为已读。
+macOS 和 Windows 默认保护未查看的会话提醒。在 Codex 单窗口中连续查看对应本地对话 3 秒，该对话的完成或失败提醒会消失。Codex 已将同一轮标为已读时，tokcat 也会同步清除其完成提醒。多个窗口或无法确认对话时，仅凭应用在前台不会清除提醒。其他工具只有一个状态点时，切回该工具 3 秒即可清除完成或失败提醒。在 tokcat 中也可手动标为已读。保护开启时，Codex Work 提醒需手动标为已读。
 
 ### 点击后，查看具体上下文
 
@@ -309,7 +309,7 @@ swift run TokcatApp
 [MIT](LICENSE)。桌宠交互参考 [DeepSeek Balance Whale Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)，toki／biti 图集沿用项目的人物参考。
 
 [mac]: https://github.com/SelinLee/tokcat/releases/latest
-[win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13/tokcat-windows-2026.12.13.zip
-[win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13
+[win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13.1/tokcat-windows-2026.12.13.1.zip
+[win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13.1
 
 [demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3
