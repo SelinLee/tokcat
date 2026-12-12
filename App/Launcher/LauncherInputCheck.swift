@@ -9,17 +9,18 @@ enum LauncherInputCheck {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
         for skin in [LauncherSkin.classic, .cyber, .radial] {
-            verifyCursorMovement(skin: skin)
+            verifyComposition(skin: skin)
         }
-        print("Verified cursor movement and mid-query editing in all launcher skins")
+        print("Verified live IME matching, cursor movement and mid-query editing in all launcher skins")
     }
 
-    private static func verifyCursorMovement(skin: LauncherSkin) {
+    private static func verifyComposition(skin: LauncherSkin) {
         let suite = "tokcat.verify.launcher-input.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let wechat = LauncherApplication(url: URL(fileURLWithPath: "/Applications/WeChat.app"), name: "微信")
         let weibo = LauncherApplication(url: URL(fileURLWithPath: "/Applications/Weibo.app"), name: "微博")
+        let chrome = LauncherApplication(url: URL(fileURLWithPath: "/Applications/Chrome.app"), name: "Google Chrome")
         var openedURLs: [URL] = []
         var revealedURLs: [URL] = []
         let historyStore = LauncherHistoryStore(defaults: defaults)
@@ -37,7 +38,7 @@ enum LauncherInputCheck {
             usageStore: usageStore, dictionaryLookup: { _ in nil },
             revealInFinder: { revealedURLs.append($0) },
             openURL: { openedURLs.append($0); return true })
-        controller.configurePreview(applications: [wechat, weibo], query: "", skin: skin)
+        controller.configurePreview(applications: [wechat, weibo, chrome], query: "", skin: skin)
         let host = NSHostingView(rootView: ApplicationLauncherView(controller: controller))
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: controller.panelSize),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -57,9 +58,52 @@ enum LauncherInputCheck {
             precondition(controller.searchField === field && field.currentEditor() === editor,
                          "Matching must retain the input field and editor")
         }
-        editor.insertText("📌 微信", replacementRange: notFound)
+        func mark(_ text: Any, length: Int, expected: String, matching application: LauncherApplication?) {
+            editor.setMarkedText(text, selectedRange: NSRange(location: length, length: 0), replacementRange: notFound)
+            precondition(editor.hasMarkedText(), "Matching must preserve composition")
+            precondition(controller.query == expected, "Composition must update the query before confirmation (\(skin))")
+            if let application {
+                precondition(controller.results.contains(application), "Unconfirmed input must match applications (\(skin))")
+            }
+            settle()
+            precondition(editor.string == expected && editor.hasMarkedText(), "Rendering must preserve unconfirmed text")
+            if skin == .radial {
+                precondition(controller.radialMarkedRange == editor.markedRange())
+                precondition(controller.radialInputSelection == editor.selectedRange())
+            }
+        }
+
+        // Exercise the native input client directly, with no synthetic change notifications.
+        mark("w", length: 1, expected: "w", matching: wechat)
+        mark("wei", length: 3, expected: "wei", matching: wechat)
+        mark("wei'xin", length: 7, expected: "wei'xin", matching: wechat)
+        mark(NSAttributedString(string: "微信"), length: 2, expected: "微信", matching: wechat)
+        for selector in [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:)),
+                         #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)),
+                         #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:))] {
+            precondition(!controller.control(field, textView: editor, doCommandBy: selector),
+                         "The input method must retain candidate-selection keys")
+        }
+        if skin == .radial { precondition(!controller.beginRadialAim(capturePointer: false)) }
+        mark("微博", length: 2, expected: "微博", matching: weibo)
+        editor.insertText("微博", replacementRange: notFound)
         settle()
-        precondition(controller.query == "📌 微信")
+        precondition(!editor.hasMarkedText() && controller.query == "微博" && controller.results.first == weibo)
+
+        // Replace a selection, then cancel composition by removing its marked text.
+        editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+        mark("chro", length: 4, expected: "chro", matching: chrome)
+        editor.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: notFound)
+        settle()
+        precondition(controller.query.isEmpty && controller.results.isEmpty && controller.suggestedSearch == nil)
+        editor.unmarkText()
+
+        editor.insertText("📌 ", replacementRange: notFound)
+        mark("wei'xin", length: 7, expected: "📌 wei'xin", matching: wechat)
+        editor.insertText("微信", replacementRange: notFound)
+        settle()
+        precondition(controller.query == "📌 微信" && controller.results.first == wechat)
+        precondition(editor.selectedRange() == NSRange(location: "📌 微信".utf16.count, length: 0))
 
         func pressArrow(_ key: Int, code: UInt16, modifiers: NSEvent.ModifierFlags = []) {
             let character = String(UnicodeScalar(key)!)
@@ -122,8 +166,13 @@ enum LauncherInputCheck {
             precondition(editor.selectedRange() == caret)
         }
 
+        // A normal edit after commitment must still update through AppKit's delegate.
+        editor.selectAll(nil)
+        editor.insertText("chrome", replacementRange: notFound)
+        settle()
+        precondition(controller.query == "chrome" && controller.results.first == chrome)
         precondition(openedURLs.isEmpty && historyStore.load().entries == (skin == .radial ? history.entries : []) && usageStore.load().isEmpty,
-                     "Moving the selection must not execute or record launcher actions")
+                     "Matching and confirming candidates must not execute or record launcher actions")
 
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tokcat path \(UUID())", isDirectory: true)
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -166,7 +215,31 @@ enum LauncherInputCheck {
         pressReturn()
         precondition(openedURLs.count == 3 && revealedURLs.count == 1 && controller.launchError != nil && historyStore.load().entries.first?.text == "~/")
         openedURLs.removeAll()
-        print("Verified \(skin) Finder reveal and default-app file actions")
+        let monitor = TaskMonitorStore()
+        let waiting = AgentSession(event: .init(sessionID: "sample", source: .codexCLI,
+            timestamp: Date(), kind: .waitingForInput, projectPath: "/tmp/Sample Project"))
+        let task = AgentTaskRecord(session: waiting, title: "整理文档")
+        monitor.update(sessions: [waiting], tasks: [task], enabled: [.codexCLI])
+        controller.taskMonitor = monitor
+        var openedTask: String?
+        controller.onOpenTask = { openedTask = $0.id }
+        for text in ["任务 Sample Project", "待处理", "task missing"] {
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: notFound)
+            settle()
+            precondition(controller.suggestedSearch == nil && controller.webRequest == nil &&
+                         controller.dictionaryInput == nil && controller.results.isEmpty)
+            let shouldMatch = text != "task missing"
+            precondition(controller.taskResults.count == (shouldMatch ? 1 : 0))
+            if skin == .radial { precondition(controller.radialItems.count == controller.taskResults.count) }
+            openedTask = nil
+            pressReturn()
+            settle()
+            precondition(openedTask == (shouldMatch ? task.id : nil))
+            precondition(openedURLs.isEmpty && historyStore.load().entries.first?.text == "~/")
+        }
+        print("Verified \(skin) local task search and pending tasks")
+        print("Verified \(skin) input composition and opening local paths")
 
         if skin == .radial {
             editor.selectAll(nil)

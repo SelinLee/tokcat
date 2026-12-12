@@ -10,7 +10,7 @@ final class LiveMetricsStore: ObservableObject {
     @Published private(set) var tokensPerSecond: Double = 0
     @Published private(set) var usdPerSecond: Double = 0
     @Published private(set) var menuBarActivity: MenuBarAgentActivity = .idle
-    /// Local Codex quota. `nil` while disabled or the desktop client is closed.
+    /// Last local Codex quota, including the saved reading when the client is closed.
     @Published private(set) var codexUsage: CodexUsageSnapshot?
 
     @Published private(set) var agentSessions: [AgentSession] = []

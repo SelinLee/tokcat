@@ -40,16 +40,26 @@ public final class ClaudeCodeAdapter: AgentAdapter {
     public func pollNewEvents() -> [TokenEvent] {
         // Full catalog (cached) + size skip: Claude imports history on first sight.
         let candidates = reader.candidateFileInfos(under: projectsDirectory, recursive: true)
-        let logFiles = reader.filesNeedingRead(from: candidates)
         var events: [TokenEvent] = []
-        for fileURL in logFiles {
-            let sessionId = fileURL.deletingPathExtension().lastPathComponent
-            for line in reader.readNewCompleteLines(from: fileURL) {
-                guard let data = line.data(using: .utf8),
-                      let record = try? Self.decoder.decode(ClaudeLogRecord.self, from: data),
-                      let event = process(record: record, sessionId: sessionId)
-                else {
-                    continue
+        var responses: [String: Int] = [:]
+        for info in candidates {
+            let records = reader.readNewCompleteRecords(from: info.url, path: info.path) { data -> ClaudeLogRecord? in
+                guard let record = try? Self.decoder.decode(ClaudeLogRecord.self, from: data),
+                      record.type == "user" || (record.type == "assistant" && record.message?.usage != nil)
+                else { return nil }
+                return record
+            }
+            guard !records.isEmpty else { continue }
+            let sessionId = info.url.deletingPathExtension().lastPathComponent
+            for record in records {
+                guard let event = process(record: record, sessionId: sessionId) else { continue }
+                if let id = event.normalizedRequestId {
+                    let key = event.model + "\u{0}" + id
+                    if let index = responses[key] {
+                        events[index] = events[index].mergingClaudeUsage(event, pricing: pricingTable)
+                        continue
+                    }
+                    responses[key] = events.count
                 }
                 events.append(event)
             }
@@ -77,9 +87,11 @@ public final class ClaudeCodeAdapter: AgentAdapter {
         let outputTokens = usage.output_tokens ?? 0
         let cacheWriteTokens = usage.cache_creation_input_tokens ?? 0
         let cacheReadTokens = usage.cache_read_input_tokens ?? 0
-        guard inputTokens + outputTokens + cacheWriteTokens + cacheReadTokens > 0 else {
-            return nil
-        }
+        guard inputTokens >= 0, outputTokens >= 0, cacheWriteTokens >= 0, cacheReadTokens >= 0,
+              outputTokens <= Int.max - inputTokens,
+              cacheWriteTokens <= Int.max - inputTokens - outputTokens,
+              cacheReadTokens <= Int.max - inputTokens - outputTokens - cacheWriteTokens,
+              inputTokens + outputTokens + cacheWriteTokens + cacheReadTokens > 0 else { return nil }
 
         let costUSD = pricingTable.cost(
             model: model,
@@ -98,7 +110,8 @@ public final class ClaudeCodeAdapter: AgentAdapter {
             timestamp: timestamp,
             source: .claudeCode,
             model: model,
-            requestId: message.id,
+            projectPath: record.cwd,
+            requestId: message.id ?? record.uuid,
             inputTokens: inputTokens,
             outputTokens: outputTokens,
             cacheReadTokens: cacheReadTokens,
@@ -113,7 +126,37 @@ public final class ClaudeCodeAdapter: AgentAdapter {
     private static let decoder = JSONDecoder()
 }
 
+extension TokenEvent {
+    /// Claude repeats cumulative fields across content blocks. A later block
+    /// can omit input/cache or report zero while the response is streaming.
+    func mergingClaudeUsage(_ next: TokenEvent, pricing: PricingTable) -> TokenEvent {
+        var result = self
+        // Anchor a streamed response to its earliest usage report, even when a
+        // copied log or a late block is imported in a later calendar period.
+        result.timestamp = min(timestamp, next.timestamp)
+        result.inputTokens = max(inputTokens, next.inputTokens)
+        result.outputTokens = max(outputTokens, next.outputTokens)
+        result.cacheReadTokens = max(cacheReadTokens, next.cacheReadTokens)
+        result.cacheWriteTokens = max(cacheWriteTokens, next.cacheWriteTokens)
+        result.projectPath = projectPath ?? next.projectPath
+        result.provider = provider ?? next.provider
+        result.providerId = providerId ?? next.providerId
+        result.latencyMs = latencyMs ?? next.latencyMs
+        if !next.costIsEstimated {
+            result.costUSD = next.costUSD
+            result.costIsEstimated = false
+        } else if result.costIsEstimated && (result.inputTokens != inputTokens || result.outputTokens != outputTokens
+                || result.cacheReadTokens != cacheReadTokens || result.cacheWriteTokens != cacheWriteTokens
+                || result.provider != provider || result.providerId != providerId) {
+            result.costUSD = pricing.estimatedCost(for: result)
+        }
+        return result
+    }
+}
+
 private struct ClaudeLogRecord: Decodable {
+    let cwd: String?
+    let uuid: String?
     let type: String?
     let timestamp: String?
     let message: ClaudeLogMessage?

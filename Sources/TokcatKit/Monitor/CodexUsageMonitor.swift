@@ -36,12 +36,12 @@ public enum CodexUsageWindowKind: String, Codable, CaseIterable, Sendable, Ident
 }
 
 /// One rate-limit window recorded by the local Codex client.
-public struct CodexUsageWindow: Equatable, Sendable {
+public struct CodexUsageWindow: Codable, Equatable, Sendable {
     public let kind: CodexUsageWindowKind
     /// Server-reported consumption, clamped to 0...100.
     public let usedPercent: Int
     /// `100 - usedPercent` — what the menu bar actually shows.
-    public let remainingPercent: Int
+    public var remainingPercent: Int { 100 - usedPercent }
     /// Window length in seconds (converted from local `window_minutes`).
     public let windowSeconds: Int
     /// Optional relative countdown for constructed previews; local logs use `resetAt`.
@@ -59,7 +59,6 @@ public struct CodexUsageWindow: Equatable, Sendable {
         let clampedUsed = min(100, max(0, usedPercent))
         self.kind = kind
         self.usedPercent = clampedUsed
-        self.remainingPercent = 100 - clampedUsed
         self.windowSeconds = max(0, windowSeconds)
         self.resetAfterSeconds = max(0, resetAfterSeconds)
         self.resetAtUnixSeconds = resetAtUnixSeconds
@@ -75,14 +74,18 @@ public struct CodexUsageWindow: Equatable, Sendable {
 
 /// Result of one usage probe. An unsuccessful snapshot carries `errorMessage`
 /// so the UI can explain *why* the numbers are missing instead of showing 0%.
-public struct CodexUsageSnapshot: Equatable, Sendable {
+public struct CodexUsageSnapshot: Codable, Equatable, Sendable {
+    public enum Source: String, Codable, Sendable { case appServer, desktopUsagePage }
+
     public var fiveHour: CodexUsageWindow?
     public var weekly: CodexUsageWindow?
     public var planType: String?
     public var email: String?
-    /// Timestamp of the local Codex event, never the time tokcat read the file.
+    /// Timestamp of the Codex event or the successful App Server response.
     public var fetchedAt: Date?
     public var errorMessage: String?
+    /// Older snapshots and rollout events have no source marker.
+    public var source: Source?
 
     public init(
         fiveHour: CodexUsageWindow? = nil,
@@ -90,7 +93,8 @@ public struct CodexUsageSnapshot: Equatable, Sendable {
         planType: String? = nil,
         email: String? = nil,
         fetchedAt: Date? = nil,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        source: Source? = nil
     ) {
         self.fiveHour = fiveHour
         self.weekly = weekly
@@ -98,6 +102,7 @@ public struct CodexUsageSnapshot: Equatable, Sendable {
         self.email = email
         self.fetchedAt = fetchedAt
         self.errorMessage = errorMessage
+        self.source = source
     }
 
     /// Nothing has been attempted yet (or the feature is off).
@@ -107,6 +112,25 @@ public struct CodexUsageSnapshot: Equatable, Sendable {
 
     /// True when at least one window is available to render.
     public var hasUsage: Bool { fiveHour != nil || weekly != nil }
+
+    public func needsRefresh(now: Date, maxAge: TimeInterval) -> Bool {
+        guard hasUsage, let fetchedAt else { return true }
+        if now.timeIntervalSince(fetchedAt) >= maxAge { return true }
+        return CodexUsageWindowKind.allCases.contains { kind in
+            window(kind)?.resetAt.map { $0 <= now } ?? false
+        }
+    }
+
+    /// Keep the observation itself in the cache; filter each window for live display.
+    public func currentWindows(at now: Date) -> Self {
+        var current = self
+        if let reset = fiveHour?.resetAt, reset <= now { current.fiveHour = nil }
+        if let reset = weekly?.resetAt, reset <= now { current.weekly = nil }
+        if hasUsage && !current.hasUsage {
+            current.errorMessage = "额度记录已过重置时间，等待 Codex 客户端更新"
+        }
+        return current
+    }
 
     public func window(_ kind: CodexUsageWindowKind) -> CodexUsageWindow? {
         switch kind {
@@ -141,12 +165,12 @@ public enum CodexUsageError: Error, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .malformedResponse(let reason): return "本地用量记录解析失败：\(reason)"
+        case .malformedResponse(let reason): return "Codex 用量记录解析失败：\(reason)"
         }
     }
 }
 
-/// Parses quota snapshots already written by Codex to rollout JSONL files.
+/// Parses Codex quota snapshots from rollout logs and the App Server.
 public enum CodexUsageParser {
     public static let fiveHourWindowSeconds = 5 * 60 * 60
     public static let weeklyWindowSeconds = 7 * 24 * 60 * 60
@@ -166,18 +190,37 @@ public enum CodexUsageParser {
     }
 
     public static func parse(dictionary: [String: Any], fetchedAt: Date = Date()) throws -> CodexUsageSnapshot {
-        guard let limits = dictionary["rate_limits"] as? [String: Any],
-              limits["limit_id"] == nil || limits["limit_id"] is NSNull || limits["limit_id"] as? String == "codex" else {
+        guard let limits = dictionary["rate_limits"] as? [String: Any] else {
             throw CodexUsageError.malformedResponse(reason: "缺少 Codex rate_limits 字段")
         }
-        var snapshot = CodexUsageSnapshot(planType: limits["plan_type"] as? String, fetchedAt: fetchedAt)
+        return try parseLimits(limits, fetchedAt: fetchedAt, source: nil)
+    }
+
+    static func parseAppServerResult(_ result: [String: Any], fetchedAt: Date) throws -> CodexUsageSnapshot {
+        let buckets = result["rateLimitsByLimitId"] as? [String: Any]
+        guard let limits = (buckets?["codex"] as? [String: Any]) ?? (result["rateLimits"] as? [String: Any]) else {
+            throw CodexUsageError.malformedResponse(reason: "缺少 Codex rateLimits 字段")
+        }
+        return try parseLimits(limits, fetchedAt: fetchedAt, source: .appServer)
+    }
+
+    private static func parseLimits(_ limits: [String: Any], fetchedAt: Date,
+                                    source: CodexUsageSnapshot.Source?) throws -> CodexUsageSnapshot {
+        let appServer = source == .appServer
+        let id = limits[appServer ? "limitId" : "limit_id"]
+        guard id == nil || id is NSNull || id as? String == "codex" else {
+            throw CodexUsageError.malformedResponse(reason: "记录不属于 Codex 额度")
+        }
+        var snapshot = CodexUsageSnapshot(planType: limits[appServer ? "planType" : "plan_type"] as? String,
+                                          fetchedAt: fetchedAt, source: source)
         for key in ["primary", "secondary"] {
             guard let node = limits[key] as? [String: Any],
-                  let used = number(node["used_percent"]),
-                  let minutes = number(node["window_minutes"]),
+                  let used = number(node[appServer ? "usedPercent" : "used_percent"]),
+                  let minutes = number(node[appServer ? "windowDurationMins" : "window_minutes"]),
                   minutes > 0, minutes <= 525_600,
                   let kind = classify(windowSeconds: Int(minutes * 60)) else { continue }
-            let reset = number(node["resets_at"]).flatMap { (0...253_402_300_799).contains($0) ? $0 : nil }
+            let reset = number(node[appServer ? "resetsAt" : "resets_at"])
+                .flatMap { (0...253_402_300_799).contains($0) ? $0 : nil }
             let window = CodexUsageWindow(
                 kind: kind, usedPercent: Int(min(100, max(0, used)).rounded()),
                 windowSeconds: Int(minutes * 60), resetAfterSeconds: 0,
@@ -230,6 +273,7 @@ public actor CodexLocalUsageReader {
         let snapshot: CodexUsageSnapshot?
     }
     private let directories: [URL]
+    private let desktopUsageFile: URL?
     private var cache: [String: CachedFile] = [:]
 
     public static func defaultDirectories(
@@ -242,20 +286,29 @@ public actor CodexLocalUsageReader {
         return ["sessions", "archived_sessions"].map { root.appendingPathComponent($0, isDirectory: true) }
     }
 
-    public init(directories: [URL] = CodexLocalUsageReader.defaultDirectories()) {
-        self.directories = directories
+    public init() {
+        directories = Self.defaultDirectories()
+        let standardRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        desktopUsageFile = directories.first?.deletingLastPathComponent().standardizedFileURL.path == standardRoot.standardizedFileURL.path
+            ? CodexDesktopUsageCacheReader.defaultFile : nil
     }
 
-    public func read(now: Date = Date()) -> CodexUsageSnapshot {
+    public init(directories: [URL], desktopUsageFile: URL? = nil) {
+        self.directories = directories
+        self.desktopUsageFile = desktopUsageFile
+    }
+
+    public func read(now: Date = Date(), includingExpired: Bool = false) -> CodexUsageSnapshot {
         let manager = FileManager.default
         var seen = Set<String>()
-        var latest: CodexUsageSnapshot?
+        var latest = desktopUsageFile.flatMap { CodexDesktopUsageCacheReader.read(file: $0, now: now) }
         var readFailed = false
         for directory in directories {
             guard let files = manager.enumerator(at: directory,
                 includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]) else { continue }
             for case let url as URL in files where url.pathExtension == "jsonl" {
+                if Task.isCancelled { return .idle }
                 guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
                       values.isRegularFile == true, let fileSize = values.fileSize,
                       let modifiedAt = values.contentModificationDate else { continue }
@@ -281,16 +334,12 @@ public actor CodexLocalUsageReader {
             }
         }
         cache = cache.filter { seen.contains($0.key) }
-        guard var latest else {
+        guard let latest else {
             return CodexUsageSnapshot(errorMessage: readFailed
                 ? "无法读取本地 Codex 用量记录，请检查会话目录权限"
                 : "暂无本地 Codex 用量记录，请在客户端使用后等待更新")
         }
-        // Never invent a replenished balance once an old snapshot's reset passes.
-        if let reset = latest.fiveHour?.resetAt, reset <= now { latest.fiveHour = nil }
-        if let reset = latest.weekly?.resetAt, reset <= now { latest.weekly = nil }
-        if !latest.hasUsage { latest.errorMessage = "本地额度记录已过重置时间，等待 Codex 客户端更新" }
-        return latest
+        return includingExpired ? latest : latest.currentWindows(at: now)
     }
 
     /// Scan backward in chunks, retaining at most 1 MiB per record. Large tool
@@ -304,6 +353,7 @@ public actor CodexLocalUsageReader {
         var discardLine = true // EOF may contain an unfinished JSON record.
         let maximumLineBytes = 1_048_576
         while position > 0 {
+            try Task.checkCancellation()
             let count = Int(min(position, 65_536))
             position -= UInt64(count)
             try handle.seek(toOffset: position)
@@ -320,6 +370,36 @@ public actor CodexLocalUsageReader {
             pending = discardLine ? Data() : bytes
         }
         return discardLine ? nil : CodexUsageParser.parseEvent(pending)
+    }
+}
+
+/// The last client observation for one local Codex data root.
+public struct CodexUsageCache {
+    private let defaults: UserDefaults
+    private let key: String
+    public private(set) var snapshot: CodexUsageSnapshot?
+
+    public init(defaults: UserDefaults = .standard,
+                directories: [URL] = CodexLocalUsageReader.defaultDirectories()) {
+        self.defaults = defaults
+        key = "tokcat.codexUsage." + directories.map { $0.standardizedFileURL.path }.joined(separator: "\n")
+        if let data = defaults.data(forKey: key),
+           let saved = try? JSONDecoder().decode(CodexUsageSnapshot.self, from: data),
+           saved.hasUsage, saved.fetchedAt != nil {
+            snapshot = saved
+        }
+    }
+
+    public mutating func record(_ observation: CodexUsageSnapshot) -> CodexUsageSnapshot {
+        guard observation.hasUsage, let date = observation.fetchedAt else { return snapshot ?? observation }
+        if let snapshot, snapshot == observation || date < (snapshot.fetchedAt ?? .distantPast) {
+            return snapshot
+        }
+        snapshot = observation
+        if let data = try? JSONEncoder().encode(observation) {
+            defaults.set(data, forKey: key)
+        }
+        return observation
     }
 }
 
@@ -359,12 +439,18 @@ public enum CodexUsageFormatting {
     }
 
     public static func localRecordLine(_ snapshot: CodexUsageSnapshot, now: Date = Date()) -> String {
-        guard let recordedAt = snapshot.fetchedAt else { return "等待本地 Codex 用量记录" }
+        guard let recordedAt = snapshot.fetchedAt else { return "等待 Codex 用量记录" }
+        let source: String
+        switch snapshot.source {
+        case .appServer: source = "客户端查询"
+        case .desktopUsagePage: source = "客户端用量页"
+        case nil: source = "本地记录"
+        }
         let minutes = max(0, Int(now.timeIntervalSince(recordedAt) / 60))
-        if minutes < 1 { return "本地记录：刚刚更新" }
-        if minutes < 60 { return "本地记录：\(minutes) 分钟前" }
-        if minutes < 1_440 { return "本地记录：\(minutes / 60) 小时前" }
-        return "本地记录：\(minutes / 1_440) 天前"
+        if minutes < 1 { return "\(source)：刚刚更新" }
+        if minutes < 60 { return "\(source)：\(minutes) 分钟前" }
+        if minutes < 1_440 { return "\(source)：\(minutes / 60) 小时前" }
+        return "\(source)：\(minutes / 1_440) 天前"
     }
 
     /// Compact countdown matching the reference plugin: `3d 4h` / `4h 33m` / `12m`.
@@ -383,7 +469,7 @@ public enum CodexUsageFormatting {
         guard let window = snapshot.window(kind),
               window.resetAt != nil || window.resetAfterSeconds > 0,
               let seconds = snapshot.secondsUntilReset(kind, now: now) else { return "重置时间未知" }
-        return resetCountdown(seconds) + " 后重置"
+        return seconds > 0 ? resetCountdown(seconds) + " 后重置" : "已到重置时间，等待新记录"
     }
 
     /// Dual-row menu bar cell: 5-hour window on top, weekly below.

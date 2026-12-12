@@ -69,7 +69,19 @@ struct ApplicationLauncherView: View {
                 if isCyber { cyberSignalLine.frame(height: 1) }
                 else { Rectangle().fill(MonitorTheme.frameStroke).frame(height: 1) }
 
-                if let url = controller.fileURL {
+                if let search = controller.taskSearch {
+                    if controller.taskResults.isEmpty {
+                        Text(search.pendingOnly ? "暂无匹配的待处理任务" : "没有匹配的本机任务")
+                            .font(.callout).foregroundStyle(secondaryText)
+                            .frame(maxWidth: .infinity).frame(height: LauncherLayout.actionHeight)
+                    }
+                    ForEach(Array(controller.taskResults.enumerated()), id: \.element.id) { index, task in
+                        actionRow(icon: task.session.needsAttention ? "tray.full" : "bubble.left",
+                                  title: task.displayTitle,
+                                  detail: [task.session.source.displayName, task.session.projectName, task.statusTitle].joined(separator: " · "),
+                                  selected: index == controller.selectedIndex) { controller.openTask(task) }
+                    }
+                } else if let url = controller.fileURL {
                     ForEach(Array(controller.fileActions.enumerated()), id: \.element) { index, action in
                         actionRow(icon: action.symbol, title: action.title, detail: url.path,
                                   selected: index == controller.selectedIndex) {
@@ -134,7 +146,7 @@ struct ApplicationLauncherView: View {
                             .foregroundStyle(isCyber ? accent : secondaryText)
                         Spacer()
                         if controller.isBrowsingHistory { Text("↑ ↓ 历史") }
-                        else if controller.fileActions.count > 1 || !controller.translationRequests.isEmpty || !controller.results.isEmpty { Text("↑ ↓ 选择") }
+                        else if controller.taskResults.count > 1 || controller.fileActions.count > 1 || !controller.translationRequests.isEmpty || !controller.results.isEmpty { Text("↑ ↓ 选择") }
                         Text(footerAction)
                     }
                 }
@@ -201,6 +213,9 @@ struct ApplicationLauncherView: View {
     }
 
     private var footerAction: String {
+        if controller.taskSearch != nil {
+            return controller.taskResults.isEmpty ? "esc 收起" : "   ↩ 打开任务    esc 收起"
+        }
         if controller.fileActions.indices.contains(controller.selectedIndex) {
             return "   ↩ \(controller.fileActions[controller.selectedIndex].title)    esc 收起"
         }
@@ -431,6 +446,14 @@ struct LauncherSearchField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSTextField {
         let field = NSTextField()
+        let cell = LauncherSearchFieldCell(textCell: "")
+        cell.onTextChange = { [weak controller, weak field] editor in
+            guard let field, field.currentEditor() === editor else { return }
+            controller?.searchTextDidChange(in: field)
+        }
+        field.cell = cell
+        field.isEditable = true
+        field.isSelectable = true
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none

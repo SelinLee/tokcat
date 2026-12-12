@@ -116,6 +116,35 @@ final class ApplicationLauncherTests: XCTestCase {
         XCTAssertEqual(history.entries.last?.text, "> echo 10")
     }
 
+    func testTaskSearchUsesLiveStateAndFiltersBySource() throws {
+        let now = Date()
+        func session(_ id: String, _ kind: AgentSessionEvent.Kind) -> AgentSession {
+            AgentSession(event: .init(sessionID: id, source: .codexCLI, timestamp: now, kind: kind,
+                                      projectPath: "/work/Example Project"))
+        }
+        let wait = session("waiting", .waitingForApproval)
+        var failed = session("failure", .failed)
+        failed.unread = true
+        var read = failed
+        read.sessionID = "read"
+        read.unread = false
+        let running = session("active", .started)
+        let desktop = session(CodexDesktopActivityReader.sessionID, .started)
+        let sessions = [running, read, wait, failed, desktop]
+        let history = [AgentTaskRecord(session: wait, title: "review"), AgentTaskRecord(session: read)]
+        let pending = try XCTUnwrap(LauncherTaskSearch("待处理"))
+        let matches = pending.matches(sessions: sessions, tasks: history, enabled: [.codexCLI])
+        XCTAssertEqual(Set(matches.map(\.session.id)), [wait.id,failed.id])
+        XCTAssertTrue(pending.matches(sessions: [], tasks: history, enabled: [.codexCLI]).isEmpty)
+        XCTAssertTrue(pending.matches(sessions: sessions, tasks: history, enabled: [.claudeCode]).isEmpty)
+        let query = try XCTUnwrap(LauncherTaskSearch("TaSk example project"))
+        XCTAssertEqual(query.matches(sessions:sessions,tasks:history,enabled:[.codexCLI]).count, 4)
+        XCTAssertEqual(LauncherTaskSearch("任务 review")?.matches(sessions:sessions,tasks:history,
+                        enabled:[.codexCLI]).first?.session.id, wait.id)
+        XCTAssertNil(LauncherTaskSearch("taskbar"))
+        XCTAssertNil(LauncherTaskSearch("> task"))
+    }
+
     func testTerminalPrefixAndCommandTransportPreserveShellSyntax() throws {
         XCTAssertEqual(LauncherInput(" >  pwd "), .terminal("pwd"))
         XCTAssertEqual(LauncherInput(">"), .terminal(""))

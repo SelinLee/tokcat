@@ -14,15 +14,37 @@ public final class CCSwitchAdapter: AgentAdapter {
     private let databaseURL: URL
     private var pricingTable: PricingTable
     private let fileManager: FileManager
-    /// Synthetic offset key → last ingested `created_at` (unix seconds).
+    /// Live insertion cursor and a compatible time watermark for upgrades.
     private var offsets: [String: UInt64]
     private var dirtyOffsets: [String: UInt64] = [:]
     private var providerCache: [ProviderKey: ProviderRow] = [:]
     private var modelPricingCache: [String: ModelPricing] = [:]
     private var inferredPricingByProviderModel: [String: ModelPricing] = [:]
     private var costResolver = ProviderCostResolver()
-    private var cacheLoaded = false
+    private struct FileVersion: Equatable {
+        let inode: UInt64
+        let size: UInt64
+        let modified: Date
 
+        init?(_ path: String, fileManager: FileManager) {
+            guard let attributes = try? fileManager.attributesOfItem(atPath: path),
+                  let number = attributes[.systemFileNumber] as? NSNumber,
+                  let bytes = attributes[.size] as? NSNumber,
+                  let stamp = attributes[.modificationDate] as? Date else { return nil }
+            inode = number.uint64Value
+            size = bytes.uint64Value
+            modified = stamp
+        }
+    }
+    private struct DatabaseVersion: Equatable {
+        let database: FileVersion
+        let wal: FileVersion?
+    }
+    private var cachedVersion: DatabaseVersion?
+
+
+    private static let legacyFloorKey = "cc-switch:proxy_request_logs:legacy_floor"
+    private static let rowKey = "cc-switch:proxy_request_logs:rowid"
     private static let watermarkKey = "cc-switch:proxy_request_logs:created_at"
 
     public init(
@@ -34,7 +56,9 @@ public final class CCSwitchAdapter: AgentAdapter {
         self.databaseURL = databaseURL
         self.pricingTable = pricingTable
         self.fileManager = fileManager
-        self.offsets = initialOffsets
+        self.offsets = initialOffsets.filter {
+            $0.key == Self.rowKey || $0.key == Self.watermarkKey || $0.key == Self.legacyFloorKey
+        }
     }
 
     public static var defaultDatabaseURL: URL {
@@ -52,40 +76,75 @@ public final class CCSwitchAdapter: AgentAdapter {
 
     public func updatePricingTable(_ table: PricingTable) {
         pricingTable = table
+        cachedVersion = nil
     }
 
     public func pollNewEvents() -> [TokenEvent] {
         guard fileManager.fileExists(atPath: databaseURL.path) else { return [] }
-        refreshCaches()
 
-        let after = Int64(bitPattern: offsets[Self.watermarkKey] ?? 0)
-        let rows: [ProxyLogRow]
         do {
-            rows = try readProxyRows(afterCreatedAt: after, limit: 500)
-        } catch {
-            return []
-        }
-        guard !rows.isEmpty else { return [] }
+            // A long request can finish after a newer request, even in a different
+            // second. Tail in SQLite insertion order and sort only the emitted events.
+            let db = try openDB()
+            defer { sqlite3_close(db) }
+            let watermark = Int64(bitPattern: offsets[Self.watermarkKey] ?? 0)
+            let cursor = offsets[Self.rowKey].map { Int64(bitPattern: $0) }
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            let sql = "SELECT COALESCE(MAX(rowid),0) FROM proxy_request_logs"
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_ROW else { return [] }
+            let end = sqlite3_column_int64(statement, 0)
+            if cursor == end { return [] }
+            sqlite3_reset(statement)
 
-        var events: [TokenEvent] = []
-        var maxCreated: UInt64 = offsets[Self.watermarkKey] ?? 0
-        for row in rows {
-            if let event = makeEvent(from: row) {
-                events.append(event)
+            // Old versions saved only a second. Keep that lower bound fixed
+            // during pagination, then release it after reaching this snapshot.
+            // If the external log was cleared, resume from the time watermark.
+            let resuming = cursor.map { $0 < end } ?? false
+            let after = resuming ? (cursor ?? 0) : 0
+            let floor = resuming ? Int64(bitPattern: offsets[Self.legacyFloorKey] ?? 0) : watermark
+            let rows = try readProxyRows(fromCreatedAt: floor, toCreatedAt: nil, limit: 500,
+                                         liveRange: (after, end), connection: db)
+            if !rows.isEmpty { refreshCaches(connection: db) }
+            let next = rows.count == 500 ? (rows.last?.rowID ?? end) : end
+            let time = max(watermark, rows.map(\.createdAt).max() ?? 0)
+            for (key, value) in [(Self.watermarkKey, time), (Self.rowKey, next),
+                                 (Self.legacyFloorKey, next < end ? floor : 0)] {
+                let bits = UInt64(bitPattern: value)
+                if offsets[key] != bits {
+                    offsets[key] = bits
+                    dirtyOffsets[key] = bits
+                }
             }
-            maxCreated = max(maxCreated, UInt64(max(0, row.createdAt)))
-        }
-        if maxCreated > (offsets[Self.watermarkKey] ?? 0) {
-            offsets[Self.watermarkKey] = maxCreated
-            dirtyOffsets[Self.watermarkKey] = maxCreated
-        }
-        return events.sorted { $0.timestamp < $1.timestamp }
+            return rows.compactMap(makeEvent).sorted { $0.timestamp < $1.timestamp }
+        } catch { return [] }
     }
 
     public func pollHistoricalBatch(maxFiles: Int) -> [TokenEvent] {
-        // Live path already tails by created_at watermark; historical resume is a no-op.
+        // The live cursor also handles historical pages.
         _ = maxFiles
         return []
+    }
+
+    /// Proxy-only batches already have their metadata. Stable Codex records
+    /// without request IDs join against committed rows in the usage store.
+    func resolveLive(_ events: [TokenEvent]) -> [TokenEvent] {
+        var needsProvider = false
+        var needsRequests = false
+        for event in events where event.dataOrigin == .agent {
+            if event.source != .codexCLI || event.logEventID == nil || event.normalizedRequestId != nil {
+                needsRequests = true
+                break
+            }
+            if event.provider?.isEmpty != false { needsProvider = true }
+        }
+        if needsRequests {
+            return makeAttribution(around: events).resolve(events, deferCodexMatching: true)
+        }
+        guard needsProvider else { return events }
+        let now = Date()
+        return makeAttribution(from: now, to: now, limit: 0).resolve(events, deferCodexMatching: true)
     }
 
     /// Snapshot used to attribute agent-native events to origin providers.
@@ -107,12 +166,20 @@ public final class CCSwitchAdapter: AgentAdapter {
         to: Date,
         limit: Int = 20_000
     ) -> ProviderAttribution {
-        refreshCaches()
-        let rows = (try? readProxyRows(
+        (try? readAttribution(from: from, to: to, limit: limit)) ?? ProviderAttribution(pricingTable: pricingTable)
+    }
+
+    /// Live native ingestion can continue without the relay. Historical work
+    /// needs to distinguish a failed read from a genuinely empty match set.
+    func readAttribution(from: Date, to: Date, limit: Int) throws -> ProviderAttribution {
+        let db = try openDB()
+        defer { sqlite3_close(db) }
+        refreshCaches(connection: db)
+        let rows = limit > 0 ? try readProxyRows(
             fromCreatedAt: Int64(from.timeIntervalSince1970) - 1,
             toCreatedAt: Int64(to.timeIntervalSince1970) + 1,
-            limit: limit
-        )) ?? []
+            limit: limit, connection: db
+        ) : []
         let observations = rows.compactMap { observation(from: $0) }
 
         var byApp: [String: [ProviderAttribution.ProviderInfo]] = [:]
@@ -267,18 +334,26 @@ public final class CCSwitchAdapter: AgentAdapter {
 
     // MARK: - SQLite
 
-    private func refreshCaches() {
-        providerCache = (try? readProviders()) ?? providerCache
-        modelPricingCache = (try? readModelPricing()) ?? modelPricingCache
-        if let inferred = try? readInferredPricing() {
-            inferredPricingByProviderModel = inferred
+    private func refreshCaches(connection db: OpaquePointer) {
+        // A live batch and attribution typically read the same database revision.
+        // Include uncheckpointed WAL writes and atomic database replacement.
+        let path = databaseURL.path
+        let version = FileVersion(path, fileManager: fileManager).map {
+            DatabaseVersion(database: $0, wal: FileVersion(path + "-wal", fileManager: fileManager))
         }
+        if let version, version == cachedVersion { return }
+        let providers = try? readProviders(db)
+        let pricing = try? readModelPricing(db)
+        let inferred = try? readInferredPricing(db)
+        if let providers { providerCache = providers }
+        if let pricing { modelPricingCache = pricing }
+        if let inferred { inferredPricingByProviderModel = inferred }
         costResolver = ProviderCostResolver(
             ccSwitchPricingByModel: modelPricingCache,
             inferredPricingByProviderModel: inferredPricingByProviderModel,
             localCatalog: pricingTable
         )
-        cacheLoaded = true
+        cachedVersion = providers != nil && pricing != nil && inferred != nil ? version : nil
     }
 
     private func openDB() throws -> OpaquePointer {
@@ -294,29 +369,26 @@ public final class CCSwitchAdapter: AgentAdapter {
         return handle
     }
 
-    private func readProxyRows(afterCreatedAt: Int64, limit: Int) throws -> [ProxyLogRow] {
-        try readProxyRows(fromCreatedAt: afterCreatedAt, toCreatedAt: nil, limit: limit)
-    }
-
     private func readProxyRows(
         fromCreatedAt: Int64,
         toCreatedAt: Int64?,
-        limit: Int
+        limit: Int,
+        liveRange: (after: Int64, end: Int64)? = nil,
+        connection db: OpaquePointer
     ) throws -> [ProxyLogRow] {
-        let db = try openDB()
-        defer { sqlite3_close(db) }
-
-        let upper = toCreatedAt.map { _ in "AND created_at <= ?" } ?? ""
+        let bounds = liveRange == nil ? "AND created_at <= ?" : "AND rowid > ? AND rowid <= ?"
+        let order = liveRange == nil ? "created_at, rowid" : "rowid"
         let sql = """
             SELECT request_id, provider_id, app_type, model, request_model, pricing_model,
                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd,
-                   total_cost_usd, latency_ms, provider_type, cost_multiplier, created_at
+                   total_cost_usd, latency_ms, provider_type, cost_multiplier, created_at, rowid
             FROM proxy_request_logs
             WHERE data_source = 'proxy'
+              AND provider_id IS NOT NULL AND app_type IS NOT NULL AND model IS NOT NULL
               AND created_at > ?
-              \(upper)
-            ORDER BY created_at ASC
+              \(bounds)
+            ORDER BY \(order)
             LIMIT ?;
             """
         var statement: OpaquePointer?
@@ -325,15 +397,20 @@ public final class CCSwitchAdapter: AgentAdapter {
             throw CCSwitchError.queryFailed(String(cString: sqlite3_errmsg(db)))
         }
         sqlite3_bind_int64(statement, 1, fromCreatedAt)
-        var bind: Int32 = 2
-        if let toCreatedAt {
-            sqlite3_bind_int64(statement, bind, toCreatedAt)
-            bind += 1
+        if let liveRange {
+            sqlite3_bind_int64(statement, 2, liveRange.after)
+            sqlite3_bind_int64(statement, 3, liveRange.end)
+            sqlite3_bind_int(statement, 4, Int32(max(1, limit)))
+        } else {
+            sqlite3_bind_int64(statement, 2, toCreatedAt ?? .max)
+            sqlite3_bind_int(statement, 3, Int32(max(1, limit)))
         }
-        sqlite3_bind_int(statement, bind, Int32(max(1, limit)))
 
         var rows: [ProxyLogRow] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while true {
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW else { throw CCSwitchError.queryFailed(String(cString: sqlite3_errmsg(db))) }
             guard let providerId = text(statement, 1),
                   let appType = text(statement, 2),
                   let model = text(statement, 3)
@@ -358,16 +435,15 @@ public final class CCSwitchAdapter: AgentAdapter {
                     latencyMs: Int(sqlite3_column_int(statement, 15)),
                     providerType: text(statement, 16),
                     costMultiplier: max(0, doubleText(statement, 17, default: 1)),
-                    createdAt: sqlite3_column_int64(statement, 18)
+                    createdAt: sqlite3_column_int64(statement, 18),
+                    rowID: sqlite3_column_int64(statement, 19)
                 )
             )
         }
         return rows
     }
 
-    private func readProviders() throws -> [ProviderKey: ProviderRow] {
-        let db = try openDB()
-        defer { sqlite3_close(db) }
+    private func readProviders(_ db: OpaquePointer) throws -> [ProviderKey: ProviderRow] {
         let sql = """
             SELECT id, app_type, name, cost_multiplier, provider_type, category, is_current
             FROM providers;
@@ -378,7 +454,10 @@ public final class CCSwitchAdapter: AgentAdapter {
             throw CCSwitchError.queryFailed(String(cString: sqlite3_errmsg(db)))
         }
         var result: [ProviderKey: ProviderRow] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while true {
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW else { throw CCSwitchError.queryFailed(String(cString: sqlite3_errmsg(db))) }
             guard let id = text(statement, 0), let appType = text(statement, 1) else { continue }
             let row = ProviderRow(
                 id: id,
@@ -394,9 +473,7 @@ public final class CCSwitchAdapter: AgentAdapter {
         return result
     }
 
-    private func readModelPricing() throws -> [String: ModelPricing] {
-        let db = try openDB()
-        defer { sqlite3_close(db) }
+    private func readModelPricing(_ db: OpaquePointer) throws -> [String: ModelPricing] {
         let sql = """
             SELECT model_id, input_cost_per_million, output_cost_per_million,
                    cache_read_cost_per_million, cache_creation_cost_per_million
@@ -408,7 +485,10 @@ public final class CCSwitchAdapter: AgentAdapter {
             return [:]
         }
         var result: [String: ModelPricing] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while true {
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW else { throw CCSwitchError.queryFailed(String(cString: sqlite3_errmsg(db))) }
             guard let modelId = text(statement, 0)?.lowercased() else { continue }
             result[modelId] = ModelPricing(
                 inputPerMillion: doubleText(statement, 1),
@@ -420,9 +500,7 @@ public final class CCSwitchAdapter: AgentAdapter {
         return result
     }
 
-    private func readInferredPricing() throws -> [String: ModelPricing] {
-        let db = try openDB()
-        defer { sqlite3_close(db) }
+    private func readInferredPricing(_ db: OpaquePointer) throws -> [String: ModelPricing] {
         let sql = """
             SELECT provider_id,
                    COALESCE(NULLIF(pricing_model, ''), NULLIF(model, ''), request_model),
@@ -440,7 +518,10 @@ public final class CCSwitchAdapter: AgentAdapter {
             return [:]
         }
         var samples: [ProviderCostResolver.InferredCostSample] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while true {
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW else { throw CCSwitchError.queryFailed(String(cString: sqlite3_errmsg(db))) }
             guard let model = text(statement, 1), !model.isEmpty else { continue }
             samples.append(
                 ProviderCostResolver.InferredCostSample(
@@ -532,5 +613,6 @@ private struct ProxyLogRow {
     var providerType: String?
     var costMultiplier: Double
     var createdAt: Int64
+    var rowID: Int64
 }
 

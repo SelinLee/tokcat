@@ -214,7 +214,7 @@ struct SettingsView: View {
             } header: {
                 Text("图标旁指标")
             } footer: {
-                Text("各列从左到右排列；上下行可独立选择或留空。Codex 限额仅在客户端运行且有本地记录时显示。")
+                Text("各列从左到右排列，上下行可独立选择或留空。Codex 限额显示最近一次本地记录。")
             }
 
             Section {
@@ -286,12 +286,12 @@ struct SettingsView: View {
         .padding(8)
     }
 
-    /// Local client quota, with the source timestamp visible.
+    /// Codex quota, with the reading source and timestamp visible.
     private var codexUsageSection: some View {
         Section {
             Toggle("显示 Codex 剩余用量（5 小时 / 周）", isOn: binding(\.showCodexUsageSummary))
 
-            if isCodexClientRunning, let usage = codexUsage {
+            if let usage = codexUsage {
                 if usage.hasUsage {
                     ForEach([CodexUsageWindowKind.fiveHour, .weekly], id: \.rawValue) { kind in
                         LabeledContent("\(kind.title)剩余") {
@@ -312,8 +312,8 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else {
-                Text(isCodexClientRunning ? "等待本地 Codex 用量记录" : "Codex 客户端未运行，额度已隐藏")
+            } else if settings.showsMenuBarCodexUsage || settings.showCodexUsageSummary {
+                Text("等待本地 Codex 用量记录")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -325,7 +325,7 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Button("读取本地记录") {
+                    Button("刷新用量") {
                         model.refreshCodexUsageNow()
                     }
                     .disabled(!isCodexClientRunning || !(settings.showsMenuBarCodexUsage || settings.showCodexUsageSummary))
@@ -335,15 +335,19 @@ struct SettingsView: View {
         } header: {
             Text("Codex 用量")
         } footer: {
-            Text("仅在 Codex 客户端运行时，每 15 秒读取 ~/.codex（或 $CODEX_HOME）中的本地会话额度记录。无需登录令牌，不发送网络请求。数值随客户端写入日志更新；客户端退出后隐藏。")
+            Text("客户端运行时每 15 秒检查用量页缓存和会话记录，显示较新的读数。也可在客户端打开用量页刷新缓存。记录缺失或过期时，会尝试通过 Codex 服务查询。")
         }
     }
 
     private var codexUsageStatusLine: String {
         guard settings.showsMenuBarCodexUsage || settings.showCodexUsageSummary else { return "已关闭" }
+        if !isCodexClientRunning, let usage = codexUsage, usage.hasUsage {
+            return "已暂停更新 · " + CodexUsageFormatting.localRecordLine(usage)
+        }
         guard isCodexClientRunning else { return "客户端未运行" }
         guard let usage = codexUsage else { return "等待首次读取" }
-        guard usage.hasUsage else { return usage.errorMessage ?? "等待客户端写入记录" }
+        if let message = usage.errorMessage { return message }
+        guard usage.hasUsage else { return "等待客户端写入记录" }
         return CodexUsageFormatting.localRecordLine(usage)
     }
 
@@ -418,6 +422,11 @@ struct SettingsView: View {
         Form {
             AgentMonitoringSettings(model: model, notifications: binding(\.notifyAgentEvents))
             Section {
+                Toggle("同一工具有多个会话时保留未读提醒", isOn: binding(\.protectConcurrentReminders))
+            } footer: {
+                Text("切换到应用无法确定你正在查看哪个会话。开启后请逐条标为已读，单会话仍在前台停留 3 秒后自动清除。")
+            }
+            Section {
                 ForEach(AgentSource.allCases) { source in
                     Toggle(isOn: Binding(
                         get: { settings.enabledAgents.contains(source) },
@@ -455,7 +464,7 @@ struct SettingsView: View {
                         .monospacedDigit()
                 }
                 LabeledContent("今日用量") {
-                    Text("\(model.todayInputTokens + model.todayOutputTokens) tok · \(formatUSD(model.todayCostUSD))")
+                    Text("\(model.todayTokens) tok · \(formatUSD(model.todayCostUSD))")
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
@@ -668,6 +677,8 @@ private struct LauncherHistorySettings: View {
                 Button("清空历史与频次") { launcher.clearHistory() }
                     .disabled(!launcher.hasHistory)
             }
+            Text("输入「待处理」查看等待回答、等待授权和未读失败。输入「任务 项目名」搜索本机任务，按回车打开。")
+                .font(.caption).foregroundStyle(.secondary)
             Text("常用应用会提高排序权重，精确名称优先；清空历史也会重置使用频次。")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -1086,9 +1097,13 @@ private struct ProviderBackfillSettingsRow: View {
                 Text("回填历史中转站")
             }
         }
-        .disabled(model.isProviderBackfilling)
+        .disabled(model.isProviderBackfilling || !model.settings.enabledAgents.contains(.ccSwitch))
 
-        if let finished = model.providerBackfillFinishedAt, !model.isProviderBackfilling {
+        if !model.settings.enabledAgents.contains(.ccSwitch) {
+            Text("启用 CC Switch 后可回填历史中转站。").font(.caption).foregroundStyle(.secondary)
+        } else if let message = model.providerBackfillError, !model.isProviderBackfilling {
+            Text(message).font(.caption).foregroundStyle(.secondary)
+        } else if let finished = model.providerBackfillFinishedAt, !model.isProviderBackfilling {
             Text("上次回填：更新 \(model.providerBackfillUpdatedCount) 条，去重 proxy \(model.providerBackfillDeletedProxyCount) 条 · \(finished.formatted(date: .omitted, time: .shortened))")
                 .font(.caption)
                 .foregroundStyle(.secondary)

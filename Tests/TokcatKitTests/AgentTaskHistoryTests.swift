@@ -4,6 +4,38 @@ import XCTest
 final class AgentTaskHistoryTests: XCTestCase {
     private let epoch = Date(timeIntervalSince1970: 10_000)
 
+    func testArchiveRetriesFailedWritesAndRemovesDeletedRecords() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("tasks.json")
+        var archive = SessionArchive<AgentTaskRecord>(url: url, session: \.session)
+        var first = AgentTaskRecord(session: AgentSession(event: .init(sessionID: "one", source: .codexCLI,
+                                                                      timestamp: epoch, kind: .started)))
+        let second = AgentTaskRecord(session: AgentSession(event: .init(sessionID: "two", source: .claudeCode,
+                                                                       timestamp: epoch, kind: .completed)))
+        let original = [first.id: first, second.id: second]
+        // A file where the parent directory belongs makes the first write fail
+        // deterministically, even on systems with elevated filesystem access.
+        try Data([1]).write(to: root)
+        XCTAssertThrowsError(try archive.save(original))
+        try FileManager.default.removeItem(at: root)
+        try archive.save(original)
+        let initial = try Data(contentsOf: url)
+        XCTAssertEqual(try JSONDecoder().decode([AgentTaskRecord].self, from: initial).count, 2)
+        first.title = "new title"
+        first.session.stateObservedAt = Date(timeIntervalSince1970: .nan)
+        first.session.startedAt = Date(timeIntervalSince1970: .nan)
+        XCTAssertThrowsError(try archive.save([first.id: first]))
+        XCTAssertEqual(try Data(contentsOf: url), initial)
+        first.session.stateObservedAt = epoch
+        first.session.startedAt = epoch
+        try archive.save([first.id: first])
+        var reopened = SessionArchive<AgentTaskRecord>(url: url, session: \.session)
+        XCTAssertEqual(reopened.load(), [first])
+        try reopened.save([:])
+        XCTAssertEqual(try JSONDecoder().decode([AgentTaskRecord].self, from: Data(contentsOf: url)), [])
+    }
+
     func testTurnsAreRetainedAndRepeatedObservationsDoNotInflateToolCount() {
         var history = AgentTaskHistory()
         let first = AgentSessionEvent(sessionID: "same", source: .codexCLI, timestamp: epoch, kind: .started, turnID: "one")

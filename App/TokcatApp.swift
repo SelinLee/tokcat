@@ -131,6 +131,9 @@ private struct MenuBarLabelView: View {
     /// Hover text: activity mode, plus Codex remaining + reset countdown when shown.
     private var menuBarTooltip: String {
         var lines = ["tokcat · AI 工作监控", live.menuBarActivity.mode.title]
+        if model.settings.showsMenuBarMetric(.tokenRate) {
+            lines.append("总输出速率 " + MetricsFormatting.tokenRateLine(live.tokensPerSecond))
+        }
         lines += SessionPresentation.visibleTasks(live.agentSessions).filter { $0.showsMenuBarDot(at: Date()) }.map {
             "\($0.source.displayName) · \($0.projectName) · \($0.displayState(at: Date()).title)"
         }

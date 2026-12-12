@@ -69,13 +69,20 @@ enum AgentTaskPreview {
             if let selected = tasks.first(where: { $0.session.id == waiting.id }) {
                 let detail = TaskDetailView(task: selected, current: waiting, now: now,
                                            initialTab: "monitor", markRead: { _ in })
-                    .frame(width: 650, height: 900)
+                    .frame(width: 650, height: 820)
                     .background(Color(nsColor: .windowBackgroundColor))
                     .environment(\.colorScheme, dark ? .dark : .light)
                 try snapshot(detail, to: directory.appendingPathComponent("task-monitor-\(dark ? "dark" : "light").png"))
             }
 
         }
+        NSApp.appearance = NSAppearance(named: .aqua)
+        let pending = TaskDashboardContent(sessions: sessions, tasks: tasks,
+            enabled: Set(AgentSource.allCases), now: now, selectedID: AgentTaskRecord.key(for: waiting),
+            pendingOnly: true, markRead: { _ in })
+            .frame(width: 900, height: 640).environment(\.colorScheme, .light)
+        try snapshot(pending, to: directory.appendingPathComponent("task-pending.png"))
+
         // The narrow layout still keeps the conversation as the main pane.
         NSApp.appearance = NSAppearance(named: .aqua)
         let narrow = HStack(spacing: 0) {
@@ -93,7 +100,7 @@ enum AgentTaskPreview {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = hosting
         window.isReleasedWhenClosed = false
-        window.orderBack(nil)
+        window.display()
         hosting.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         hosting.displayIfNeeded()

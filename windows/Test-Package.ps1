@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$UsageOnly)
+$ErrorActionPreference = 'Stop'
 $tempParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
 $testRoot = Join-Path $tempParent ('tokcat-package-test-' + [guid]::NewGuid().ToString('N'))
 try {
@@ -10,8 +11,14 @@ try {
     if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'Package was not created.' }
     Expand-Archive -LiteralPath $archive -DestinationPath $extract
     $package = Join-Path $extract 'tokcat-windows'
-    foreach ($file in @('Tokcat.cmd','Tokcat.ico','Tokcat.ps1','Instance.ps1','Monitor.ps1','AgentPresentation.ps1','ForegroundAgent.cs','Test-AgentPresentation.ps1','DesktopUi.cs','LauncherCore.cs','LauncherUi.cs','LauncherTranslation.cs','LauncherAppearance.cs','LauncherRadial.cs','LauncherPointerFollower.cs','Test-LauncherPointerFollower.ps1','LauncherBackdropCapture.cs','Test-LauncherBackdropCapture.ps1','Test-LauncherRadial.ps1','Test-LauncherInput.ps1','Test-LauncherAnimation.ps1','LauncherSettingsPage.cs','Preview-Launcher.ps1','EverythingSearch.cs','LauncherRanking.cs','Load-Launcher.ps1','Test-Launcher.ps1','DesktopPresentation.ps1','Test-DesktopPresentation.ps1','Test-DesktopUi.ps1','Preview-DesktopUi.ps1','Conversation.ps1','Usage.ps1','UsageWindow.ps1','UsagePricing.json','ClaudeHook.ps1','Configure-ClaudeHooks.ps1','CodexLogReader.cs','WorkCatalog.cs','SystemMetrics.cs','GpuMetrics.cs','TaskbarWidget.cs','Load-TaskbarWidget.ps1','Test-Taskbar.ps1','README.md','README.zh-CN.md','docs/ui-light.png','docs/ui-dark.png','docs/taskbar-light.png','docs/taskbar-dark.png','Test-Monitor.ps1','LICENSE')) {
+    foreach ($file in @('Tokcat.cmd','Tokcat.ico','Tokcat.ps1','Instance.ps1','Monitor.ps1','AgentPresentation.ps1','ForegroundAgent.cs','Test-AgentPresentation.ps1','DesktopUi.cs','LauncherCore.cs','LauncherUi.cs','LauncherTranslation.cs','LauncherAppearance.cs','LauncherRadial.cs','LauncherPointerFollower.cs','Test-LauncherPointerFollower.ps1','LauncherBackdropCapture.cs','Test-LauncherBackdropCapture.ps1','Test-LauncherRadial.ps1','Test-LauncherInput.ps1','Test-LauncherAnimation.ps1','LauncherSettingsPage.cs','Preview-Launcher.ps1','EverythingSearch.cs','LauncherRanking.cs','Load-Launcher.ps1','Test-Launcher.ps1','DesktopPresentation.ps1','Test-DesktopPresentation.ps1','Test-DesktopUi.ps1','Preview-DesktopUi.ps1','Conversation.ps1','Usage.ps1','Test-Usage.ps1','UsageWindow.ps1','UsagePricing.json','ClaudeHook.ps1','Configure-ClaudeHooks.ps1','CodexLogReader.cs','WorkCatalog.cs','SystemMetrics.cs','GpuMetrics.cs','TaskbarWidget.cs','Load-TaskbarWidget.ps1','Test-Taskbar.ps1','README.md','README.zh-CN.md','docs/ui-light.png','docs/ui-dark.png','docs/taskbar-light.png','docs/taskbar-dark.png','Test-Monitor.ps1','LICENSE')) {
         if (-not (Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) { throw "Package is missing $file" }
+    }
+    # This path also runs in PowerShell 7 on build hosts without a Windows desktop.
+    if ($UsageOnly) {
+        & (Join-Path $package 'Test-Usage.ps1')
+        Write-Output 'Windows archive and extracted usage checks passed.'
+        return
     }
     $settingsPath = Join-Path $testRoot 'claude-fixture\settings.json'
     & powershell.exe -NoProfile -File (Join-Path $package 'Configure-ClaudeHooks.ps1') -SettingsPath $settingsPath | Out-Null

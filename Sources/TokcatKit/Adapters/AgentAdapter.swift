@@ -14,9 +14,13 @@ public protocol AgentAdapter: AnyObject {
     /// Offsets changed since the previous drain. Used for cheap SQLite checkpoints.
     func drainDirtyOffsets() -> [String: UInt64]
     func updatePricingTable(_ table: PricingTable)
+    /// Called on a settings transition, never during normal startup.
+    func monitoringDidResume()
 }
 
 public extension AgentAdapter {
+    func monitoringDidResume() {}
+
     func updatePricingTable(_ table: PricingTable) {
         // Optional for adapters that don't price locally.
     }
@@ -46,6 +50,9 @@ public final class CompositeAgentAdapter {
     }
 
     public func setEnabled(_ sources: Set<AgentSource>) {
+        for adapter in adapters where sources.contains(adapter.source) && !enabled.contains(adapter.source) {
+            adapter.monitoringDidResume()
+        }
         enabled = sources
     }
 

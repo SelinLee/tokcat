@@ -15,10 +15,12 @@ public final class AgentSessionMonitor {
     private var firstPoll = true
     private var previousEnabled: Set<AgentSource> = []
     private let launchedAt: Date
-    private var lastSaved: [AgentSession] = []
+    private var sessionArchive: SessionArchive<AgentSession>
     private var history = AgentTaskHistory()
-    private var lastSavedTasks: [AgentTaskRecord] = []
+    private var taskArchive: SessionArchive<AgentTaskRecord>
     private let codexTitles: CodexSessionTitleReader
+    private let desktopActivity = CodexDesktopActivityReader()
+    private var unattributedCodexActivity: AgentSession?
     private let recentReader: RecentAgentTaskReader
     private let claudeOutputReader = ClaudeOutputReader()
     /// Sources that publish their own state instead of being inferred from logs.
@@ -43,6 +45,8 @@ public final class AgentSessionMonitor {
         self.codexDirectory = codexDirectory
         self.codexTitles = CodexSessionTitleReader(url: codexDirectory.deletingLastPathComponent().appendingPathComponent("session_index.jsonl"))
         self.supportDirectory = supportDirectory
+        sessionArchive = SessionArchive(url: supportDirectory.appendingPathComponent("agent-sessions.json"), session: \.self)
+        taskArchive = SessionArchive(url: supportDirectory.appendingPathComponent("agent-task-history.json"), session: \.session)
         self.launchedAt = now
         self.claudeRegistryReader = claudeSessionsDirectory.map {
             ClaudeSessionRegistryReader(directory: $0, projectsDirectory: claudeProjectsDirectory)
@@ -51,8 +55,8 @@ public final class AgentSessionMonitor {
         var externalReaders: [(source: AgentSource, reader: ExternalTaskReader)] = []
         // Derive from the same Codex root so custom directories and test fixtures
         // never accidentally import the user's real Work catalog.
-        externalReaders.append((.codexCLI, CodexWorkTaskReader(databaseURL: codexWorkDatabase
-            ?? codexDirectory.deletingLastPathComponent().appendingPathComponent("sqlite/codex-dev.db"))))
+        externalReaders.append((.codexCLI, CodexWorkTaskReader(databaseURL: codexWorkDatabase,
+            codexRoot: codexDirectory.deletingLastPathComponent())))
         if let workBuddyDatabase {
             externalReaders.append((.workBuddy, WorkBuddyTaskReader(databaseURL: workBuddyDatabase,
                 projectsDirectory: workBuddyProjects, source: .workBuddy)))
@@ -67,16 +71,10 @@ public final class AgentSessionMonitor {
         }
         self.externalReaders = externalReaders
         reader.fileListCacheTTL = 5
-        if let data = try? Data(contentsOf: supportDirectory.appendingPathComponent("agent-sessions.json")),
-           let saved = try? JSONDecoder().decode([AgentSession].self, from: data) {
-            for session in saved where now.timeIntervalSince(session.lastActivityAt) < 7 * 86_400 {
-                sessions[session.id] = session
-            }
+        for session in sessionArchive.load() where now.timeIntervalSince(session.lastActivityAt) < 7 * 86_400 {
+            sessions[session.id] = session
         }
-        if let data = try? Data(contentsOf: supportDirectory.appendingPathComponent("agent-task-history.json")),
-           let records = try? JSONDecoder().decode([AgentTaskRecord].self, from: data) {
-            history = AgentTaskHistory(records: records)
-        }
+        history = AgentTaskHistory(records: taskArchive.load())
         for session in sessions.values { history.observe(session, event: nil) }
         // DSH publishes its own state now, so activity-only records left behind by
         // the earlier passive-only scan can never be superseded — they are clutter.
@@ -89,15 +87,15 @@ public final class AgentSessionMonitor {
         public var tasks: [AgentTaskRecord]
     }
 
-    public func poll(enabled: Set<AgentSource>, now: Date = Date()) -> PollResult {
+    public func poll(enabled: Set<AgentSource>, now: Date = Date(), codexDesktopLaunchedAt: Date? = nil) -> PollResult {
         var alerts: [String: AgentSession] = [:]
         if enabled.contains(.codexCLI) {
             let candidates = reader.candidateFileInfos(under: codexDirectory, recursive: true)
                 .filter { now.timeIntervalSince($0.modifiedAt) < 7 * 86_400 }
                 .sorted { $0.modifiedAt > $1.modifiedAt }
             for info in candidates {
-                let path = info.url.path
-                guard let size = reader.fileSize(of: info.url),
+                let path = info.path
+                guard let size = reader.fileSize(at: path),
                       offsets[path] != size else { continue }
                 let bootstrap = offsets[path] == nil || size < (offsets[path] ?? 0)
                 guard let handle = try? FileHandle(forReadingFrom: info.url) else { continue }
@@ -136,17 +134,8 @@ public final class AgentSessionMonitor {
                 guard let newline = data.lastIndex(of: 10) else { continue }
                 var lines = data.prefix(through: newline).split(separator: 10)
                 if (skipped > 0 || (bootstrap && start > 0)) && !lines.isEmpty { lines.removeFirst() }
-                var historicalSession: AgentSession?
                 for line in lines {
                     guard let event = parser.parse(Data(line)) else { continue }
-                    if bootstrap {
-                        if historicalSession == nil {
-                            if event.kind != .metadata { historicalSession = AgentSession(event: event, historical: true) }
-                        } else { historicalSession?.apply(event, historical: true) }
-                        if let snapshot = historicalSession {
-                            history.observe(snapshot, event: event, logPath: path)
-                        }
-                    }
                     let historical = firstPoll || !previousEnabled.contains(.codexCLI)
                         || event.timestamp < launchedAt
                     ingest(event, historical: historical, replay: bootstrap, alerts: &alerts, logPath: path)
@@ -163,7 +152,12 @@ public final class AgentSessionMonitor {
             guard let data = try? Data(contentsOf: url),
                   let event = try? JSONDecoder().decode(AgentSessionEvent.self, from: data) else { return nil }
             return (url, event)
-        }.sorted { $0.1.timestamp < $1.1.timestamp }
+        }.sorted { lhs, rhs in
+            let a = lhs.1, b = rhs.1
+            if a.timestamp != b.timestamp { return a.timestamp < b.timestamp }
+            if a.kind != b.kind { return a.kind.hookOrder < b.kind.hookOrder }
+            return lhs.0.lastPathComponent < rhs.0.lastPathComponent
+        }
         for (url, event) in events {
             if enabled.contains(event.source) {
                 ingest(event, historical: firstPoll || !previousEnabled.contains(event.source)
@@ -172,6 +166,7 @@ public final class AgentSessionMonitor {
             try? FileManager.default.removeItem(at: url)
         }
         for (source, externalReader) in externalReaders where enabled.contains(source) {
+            (externalReader as? CodexWorkTaskReader)?.desktopLaunchDate = codexDesktopLaunchedAt
             let records = externalReader.poll(now: now)
             if externalReader is CodexWorkTaskReader {
                 if externalReader.isAvailable { codexWorkLastAvailableAt = now }
@@ -201,6 +196,9 @@ public final class AgentSessionMonitor {
             }
             for var record in records where externalReader.isAvailable {
                 let old = sessions[record.session.id]
+                // Cached external snapshots may arrive out of order. Keep equal
+                // timestamps eligible: Work changes status without changing time.
+                if let old, record.lastActivityAt < old.lastActivityAt { continue }
                 // Work has no turn IDs. Keep a stable observation revision until
                 // its explicit state changes, so an older read acknowledgement
                 // cannot clear a newer result with the same catalog timestamp.
@@ -237,13 +235,21 @@ public final class AgentSessionMonitor {
         if enabled.contains(.claudeCode) {
             pollClaudeRegistry(now: now)
         }
-        sessions = sessions.filter { now.timeIntervalSince($0.value.lastActivityAt) < 7 * 86_400 }
+        for (id, session) in sessions where now.timeIntervalSince(session.lastActivityAt) >= 7 * 86_400 {
+            sessions.removeValue(forKey: id)
+        }
         for record in recentReader.poll(enabled: enabled, now: now) { history.observeActivity(record) }
         if enabled.contains(.claudeCode) { updateClaudeOutput() }
         if enabled.contains(.codexCLI) { history.updateTitles(codexTitles.read(), source: .codexCLI) }
         history.prune(now: now)
         firstPoll = false
         previousEnabled = enabled
+        unattributedCodexActivity = nil
+        if enabled.contains(.codexCLI), let launch = codexDesktopLaunchedAt,
+           !sessions.values.contains(where: { $0.source == .codexCLI &&
+               ($0.displayState(at: now) == .running || $0.state.isWaiting) }) {
+            unattributedCodexActivity = desktopActivity.read(now: now, launchedAt: launch)
+        }
         save()
         let visible = snapshot(enabled: enabled)
         return PollResult(sessions: visible, alerts: alerts.values.filter {
@@ -258,7 +264,7 @@ public final class AgentSessionMonitor {
             guard let path = history.records[AgentTaskRecord.key(for: session)]?.logPath else { continue }
             paths.insert(path)
             if let rate = claudeOutputReader.read(url: URL(fileURLWithPath: path), sessionID: session.sessionID,
-                since: session.startedAt, through: session.endedAt) {
+                since: session.startedAt, through: session.endedAt), rate != session.outputRate {
                 session.outputRate = rate
                 sessions[id] = session
                 history.observe(session, event: nil)
@@ -296,6 +302,9 @@ public final class AgentSessionMonitor {
             let isNewer = revision == nil || registration.statusAt > revision!
             if old == nil || (isNewer && registration.statusAt > session.lastActivityAt) {
                 if registration.status == "busy" {
+                    if session.state.isWaiting, let since = session.waitingSince {
+                        session.accumulatedWait += max(0, registration.statusAt.timeIntervalSince(since))
+                    }
                     if session.state.isTerminal || session.state == .unknown {
                         session.startedAt = nil
                         session.endedAt = nil
@@ -334,17 +343,49 @@ public final class AgentSessionMonitor {
         let old = sessions[id]
         if old == nil && event.kind == .metadata { return }
         let hookEvent = event.source == .claudeCode && event.kind != .metadata
-        let watermark = hookEvent ? old.flatMap {
-            $0.claudeHookActivityAt ?? ($0.claudeRegistryStatusAt == nil ? $0.lastActivityAt : nil)
-        } : old?.lastActivityAt
-        if replay, let watermark, event.timestamp <= watermark { return }
-        var next = old ?? AgentSession(event: event, historical: historical)
-        if old != nil {
-            // Registry revisions must not consume hooks written after inbox enumeration.
-            if hookEvent { next.lastActivityAt = min(next.lastActivityAt, event.timestamp) }
-            next.apply(event, historical: historical)
+        if hookEvent, let old,
+           let watermark = old.claudeHookActivityAt ?? (old.claudeRegistryStatusAt == nil ? old.lastActivityAt : nil) {
+            guard event.timestamp >= watermark else { return }
+            if event.timestamp == watermark, event.kind.hookOrder < (old.lastHookKind?.hookOrder ?? 0) { return }
         }
-        if hookEvent { next.claudeHookActivityAt = event.timestamp }
+        if let old, event.source == .codexCLI, let turn = event.turnID, turn != old.turnID {
+            let key = id + ":" + turn
+            // A replay can walk several older turns. Restore those records in
+            // isolation; a delayed end must never terminate the current turn.
+            if let archived = history.records[key] {
+                guard !archived.alreadyObserved(event) else { return }
+                // Superseded turns can acquire a late end or usage, but an old
+                // tool callback cannot turn them back into active tasks.
+                if !replay && !event.kind.isEnding && event.kind != .metadata { return }
+                var past = archived.session
+                if past.apply(event, historical: true) {
+                    history.observe(past, event: event, logPath: logPath)
+                }
+                return
+            }
+            if event.timestamp < old.lifecycleTime || event.kind != .started {
+                if replay, event.kind != .metadata {
+                    let past = AgentSession(event: event, historical: true)
+                    history.observe(past, event: event, logPath: logPath)
+                }
+                return
+            }
+        }
+        var next: AgentSession
+        if var previous = old {
+            if (event.kind != .started || event.turnID == previous.turnID),
+               history.records[AgentTaskRecord.key(for: previous)]?.alreadyObserved(event) == true { return }
+            // Registry revisions must not consume hooks written after inbox enumeration.
+            if hookEvent { previous.lastActivityAt = min(previous.lastActivityAt, event.timestamp) }
+            guard previous.apply(event, historical: historical) else { return }
+            next = previous
+        } else {
+            next = AgentSession(event: event, historical: historical)
+        }
+        if hookEvent {
+            next.claudeHookActivityAt = event.timestamp
+            next.lastHookKind = event.kind
+        }
         sessions[id] = next
         history.observe(next, event: event, logPath: logPath ?? event.transcriptPath)
         if !historical, old?.state != next.state,
@@ -383,7 +424,9 @@ public final class AgentSessionMonitor {
     }
 
     public func snapshot(enabled: Set<AgentSource>) -> [AgentSession] {
-        sessions.values.filter { enabled.contains($0.source) }.sorted {
+        var visible = sessions.values.filter { enabled.contains($0.source) }
+        if enabled.contains(.codexCLI), let unattributedCodexActivity { visible.append(unattributedCodexActivity) }
+        return visible.sorted {
             if $0.lastActivityAt != $1.lastActivityAt { return $0.lastActivityAt > $1.lastActivityAt }
             return $0.id < $1.id
         }
@@ -392,20 +435,8 @@ public final class AgentSessionMonitor {
     public func taskSnapshot(enabled: Set<AgentSource>) -> [AgentTaskRecord] { history.snapshot(enabled: enabled) }
 
     private func save() {
-        let tasks = history.records.values.sorted { $0.id < $1.id }
-        if tasks != lastSavedTasks, let data = try? JSONEncoder().encode(tasks) {
-            do {
-                try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
-                try data.write(to: supportDirectory.appendingPathComponent("agent-task-history.json"), options: .atomic)
-                lastSavedTasks = tasks
-            } catch { /* Keep the in-memory task monitor available. */ }
-        }
-        let values = sessions.values.sorted { $0.id < $1.id }
-        guard values != lastSaved, let data = try? JSONEncoder().encode(values) else { return }
-        do {
-            try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
-            try data.write(to: supportDirectory.appendingPathComponent("agent-sessions.json"), options: .atomic)
-            lastSaved = values
-        } catch { /* Monitoring remains available in memory if persistence is unavailable. */ }
+        // Keep monitoring if either archive is temporarily unavailable.
+        try? taskArchive.save(history.records)
+        try? sessionArchive.save(sessions)
     }
 }

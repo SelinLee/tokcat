@@ -12,6 +12,28 @@ final class AgentViewingTrackerTests: XCTestCase {
         return session
     }
 
+    func testConcurrentModeKeepsOtherSessionsUnreadAndRestartsSingleTimer() {
+        let done = completed("done", at: 0)
+        let failure = completed("failed", at: 0, kind: .failed)
+        var tracker = AgentViewingTracker()
+        let bundle = "com.openai.codex"
+        _ = tracker.update(sessions: [done], bundleIdentifier: bundle, now: time(0), protectConcurrent: true)
+        let multi = tracker.update(sessions: [done, failure], bundleIdentifier: bundle, now: time(4), protectConcurrent: true)
+        XCTAssertTrue(multi.acknowledgements.isEmpty)
+        XCTAssertTrue(multi.flashingSince.isEmpty)
+        XCTAssertNil(multi.nextDeadline)
+        let single = tracker.update(sessions: [done], bundleIdentifier: bundle, now: time(6), protectConcurrent: true)
+        XCTAssertEqual(single.nextDeadline, time(9))
+    }
+
+    func testConcurrentPreferenceSurvivesUpgradeAndRoundTrip() throws {
+        var settings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertTrue(settings.protectConcurrentReminders)
+        settings.protectConcurrentReminders = false
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertFalse(decoded.protectConcurrentReminders)
+    }
+
     func testCompletionWhileAgentStaysForegroundGetsFullThreeSecondsFromObservation() {
         var tracker = AgentViewingTracker()
         _ = tracker.update(sessions: [], bundleIdentifier: "com.openai.codex", now: time(0))

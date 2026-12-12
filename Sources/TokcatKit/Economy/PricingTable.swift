@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Looks up `ModelPricing` for a model (+ optional provider) as it appears in
 /// agent / CC Switch logs. Matching prefers provider-scoped rows over global
@@ -6,6 +7,13 @@ import Foundation
 public struct PricingTable: Sendable {
     public let entries: [PricingEntry]
     public let fallback: ModelPricing
+    // The table is immutable. A pricing edit creates a new table and cache.
+    // Store only indices and bound the number of keys received from log files.
+    private struct Key: Hashable, Sendable {
+        let model: String
+        let provider: String?
+    }
+    private let matches = OSAllocatedUnfairLock(initialState: [Key: Int]())
 
     public init(entries: [PricingEntry], fallback: ModelPricing = .sonnetLike) {
         self.entries = entries
@@ -24,13 +32,28 @@ public struct PricingTable: Sendable {
     }
 
     public func matchedEntry(forModel model: String, provider: String? = nil) -> PricingEntry? {
+        let key = Key(model: model, provider: provider)
+        if let index = matches.withLock({ $0[key] }) {
+            return index == entries.endIndex ? nil : entries[index]
+        }
+        let index = findEntry(forModel: model, provider: provider)
+        if model.utf8.count <= 512, (provider?.utf8.count ?? 0) <= 512 {
+            matches.withLock {
+                if $0.count >= 512 { $0.removeAll(keepingCapacity: true) }
+                $0[key] = index ?? entries.endIndex
+            }
+        }
+        return index.map { entries[$0] }
+    }
+
+    private func findEntry(forModel model: String, provider: String?) -> Int? {
         let normalizedModel = model.lowercased()
         let normalizedProvider = provider?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
 
-        var best: (score: Int, entry: PricingEntry)?
-        for entry in entries {
+        var best: (score: Int, index: Int)?
+        for (index, entry) in entries.enumerated() {
             let modelKey = entry.modelKey.lowercased()
             guard !modelKey.isEmpty, normalizedModel.contains(modelKey) else { continue }
 
@@ -56,10 +79,10 @@ public struct PricingTable: Sendable {
             }
 
             if best == nil || score > best!.score {
-                best = (score, entry)
+                best = (score, index)
             }
         }
-        return best?.entry
+        return best?.index
     }
 
     /// Whether a catalog `providerKey` (e.g. `botcf`) matches a live provider name/id
@@ -153,9 +176,7 @@ public struct PricingTable: Sendable {
         if let entry = matchedEntry(forModel: model, provider: provider) {
             return formatRate(entry)
         }
-        return formatRate(
-            PricingEntry(modelKey: model, displayName: model, pricing: fallback)
-        )
+        return formatRate(fallback, scope: "默认估算")
     }
 
     public func formatRate(_ entry: PricingEntry) -> String {
@@ -165,19 +186,17 @@ public struct PricingTable: Sendable {
         } else {
             scope = "官方"
         }
-        let inn = formatUSDPerMillion(entry.pricing.inputPerMillion)
-        let out = formatUSDPerMillion(entry.pricing.outputPerMillion)
+        return formatRate(entry.pricing, scope: scope)
+    }
+
+    private func formatRate(_ pricing: ModelPricing, scope: String) -> String {
+        let inn = formatUSDPerMillion(pricing.inputPerMillion)
+        let out = formatUSDPerMillion(pricing.outputPerMillion)
         return "\(inn)/\(out) · \(scope)"
     }
 
     private func formatUSDPerMillion(_ value: Double) -> String {
         if value == 0 { return "$0" }
-        if value >= 10 {
-            return String(format: "$%.2f", value)
-        }
-        if value >= 1 {
-            return String(format: "$%.2f", value)
-        }
         if value >= 0.1 {
             return String(format: "$%.2f", value)
         }

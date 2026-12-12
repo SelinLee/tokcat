@@ -395,6 +395,25 @@ public static class TokcatLauncherCalculator
 
 public static class TokcatLauncherResolver
 {
+    public static string FilePath(string input)
+    {
+        string text = (input ?? "").Trim();
+        if (text.Length >= 2 && (text[0] == '"' || text[0] == '\'') && text[text.Length - 1] == text[0])
+            text = text.Substring(1, text.Length - 2);
+        if (text.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            Uri uri;
+            if (!Uri.TryCreate(text, UriKind.Absolute, out uri) || !uri.IsFile) return null;
+            text = uri.LocalPath;
+        }
+        text = text.Replace('/', '\\');
+        if (text == "~" || text.StartsWith(@"~\"))
+            text = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + text.Substring(1);
+        if (text.StartsWith(@"\\.\") || text.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
+            text.IndexOf('*') >= 0 || text.IndexOf('?') >= 0) return null;
+        return Regex.IsMatch(text, @"^[A-Za-z]:\\") || text.StartsWith(@"\\") ? text : null;
+    }
+
     public static Uri HttpUrl(string input, bool allowBareDomain)
     {
         if (string.IsNullOrWhiteSpace(input) || input.Any(char.IsWhiteSpace)) return null;

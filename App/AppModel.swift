@@ -5,28 +5,17 @@ import UserNotifications
 import AppKit
 
 /// Ties together local agent monitoring, usage history, and the desktop companion.
-/// Codex quota is read from client-written logs only while its desktop app runs.
+/// Codex quota stays visible between client launches.
 @MainActor
 final class AppModel: ObservableObject {
     let applicationLauncher = ApplicationLauncherController()
     @Published private(set) var recentEvents: [TokenEvent] = []
     @Published private(set) var totalCostUSD: Double = 0
-    @Published private(set) var todayInputTokens: Int = 0
-    @Published private(set) var todayOutputTokens: Int = 0
-    @Published private(set) var todayCostUSD: Double = 0
-    /// Active dashboard selection / snapshot (events stay off the main-thread publish surface).
-    @Published private(set) var usagePeriod: UsagePeriod = .day
-    @Published private(set) var usageGroupBy: UsageGroupBy = .provider
-    @Published private(set) var usageSnapshotCache: UsageSnapshot = .empty(period: .day, groupBy: .provider)
-    @Published private(set) var isUsageStatsLoading = false
-    /// In-memory raw events for the last loaded range (not @Published — large arrays).
-    @Published private(set) var usageDate: Date = Date()
-    private var usageFollowsToday = true
-    private var usageEvents: [TokenEvent] = []
-    private var usageEventsRange: DateInterval?
-    private var usageSnapshotMemo: [String: UsageSnapshot] = [:]
-    private var usageRefreshGeneration: UInt64 = 0
-    private let usageWorkQueue = DispatchQueue(label: "com.tokcat.usage-stats", qos: .userInitiated)
+    @Published private(set) var todayTotals: UsageStore.Totals?
+    @Published private(set) var usageWriteError: String?
+    var todayTokens: Int { todayTotals?.tokens ?? 0 }
+    var todayCostUSD: Double { todayTotals?.cost ?? 0 }
+    let usageDashboard: UsageDashboardStore
     /// High-frequency rates / system / menu-bar activity live here so the main
     /// window is not rebuilt on every menu-bar animation tick.
     let liveMetrics = LiveMetricsStore()
@@ -36,7 +25,7 @@ final class AppModel: ObservableObject {
     var tokensPerSecond: Double { liveMetrics.tokensPerSecond }
     var usdPerSecond: Double { liveMetrics.usdPerSecond }
     var menuBarActivity: MenuBarAgentActivity { liveMetrics.menuBarActivity }
-    /// Local Codex quota, hidden when disabled or the desktop client is closed.
+    /// Last local Codex quota observation, shared by all quota readouts.
     var codexUsage: CodexUsageSnapshot? { liveMetrics.codexUsage }
     @Published private(set) var isCodexClientRunning = false
     @Published private(set) var latestModel: String?
@@ -46,6 +35,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var providerBackfillDeletedProxyCount = 0
     @Published private(set) var providerBackfillScannedCount = 0
     @Published private(set) var providerBackfillFinishedAt: Date?
+    @Published private(set) var providerBackfillError: String?
     @Published var settings: AppSettings {
         didSet {
             // Never block the UI on UserDefaults encode/write or pricing rebuilds.
@@ -55,9 +45,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Shared across main + serial adapter queue; all mutations stay on `adapterQueue`.
-    nonisolated(unsafe) private let adapterHub: CompositeAgentAdapter
-    /// Retained for provider attribution snapshots (same instance as in adapterHub).
-    nonisolated(unsafe) private let ccSwitchAdapter: CCSwitchAdapter
+    nonisolated(unsafe) private let ingestion: UsageIngestion?
     private let systemMetricsMonitor: SystemMetricsMonitor
     private let store: UsageStore?
     private let settingsStore: AppSettingsStore
@@ -77,21 +65,20 @@ final class AppModel: ObservableObject {
     private var networkTimer: Timer?
     private var codexUsageTimer: Timer?
     private let codexUsageReader = CodexLocalUsageReader()
-    private var isCodexUsageReading = false
-    private var codexUsageGeneration: UInt64 = 0
+    private var codexUsageCache = CodexUsageCache()
+    private var codexUsageRead: Task<Void, Never>?
+    private var nextCodexAppServerQuery = Date.distantPast
+    private var codexQueryError: String?
     private var codexClientObservers: [NSObjectProtocol] = []
     static let codexUsageRefreshInterval: TimeInterval = 15
+    private static let codexAppServerRefreshInterval: TimeInterval = 60
     private weak var companionWindowController: DesktopCompanionWindowController?
-    /// Last offsets written to SQLite so polls only flush deltas.
-    private var lastSavedOffsets: [String: UInt64] = [:]
     /// Prevents overlapping live adapter polls.
     private var isAdapterPolling = false
-    /// Prevents overlapping historical resume scans.
-    private var isHistoryScanning = false
-    private var isProviderBackfillRunning = false
+    private var providerBackfillTask: Task<Void, Never>?
     private var didAutoProviderBackfill = false
     private var didAutoCodexHistoryRepair = false
-    private var isCodexHistoryRepairRunning = false
+    private var codexRepairTask: Task<Void, Never>?
     /// Single serial queue for all adapter I/O (live + historical).
     /// Shared mutable offset maps must never be touched concurrently.
     private let adapterQueue = DispatchQueue(label: "com.tokcat.adapters", qos: .utility)
@@ -120,45 +107,43 @@ final class AppModel: ObservableObject {
         self.settings = settings
         self.companionWindowController = companionWindowController
 
-        let store = try? UsageStore(fileURL: usageStoreURL)
+        let store: UsageStore?
+        var initialOffsets: [String: UInt64] = [:]
+        do {
+            let opened = try UsageStore(fileURL: usageStoreURL)
+            initialOffsets = try opened.loadAdapterOffsets()
+            store = opened
+        } catch {
+            // An unreadable cursor map must not be treated as an empty history.
+            store = nil
+        }
         self.store = store
-        let initialOffsets = (try? store?.loadAdapterOffsets()) ?? [:]
-        self.lastSavedOffsets = initialOffsets
+        usageDashboard = UsageDashboardStore(pricing: pricing) { interval in
+            guard let store else { throw UsageStoreError.openFailed("Usage database unavailable") }
+            return try store.loadTokenEvents(from: interval.start, to: interval.end)
+        }
+        // Exclude WorkBuddy span markers and proxy cursors from the JSONL readers.
+        let logs = initialOffsets.filter { $0.key.hasSuffix(".jsonl") }
         let ccSwitchAdapter = CCSwitchAdapter(pricingTable: pricing, initialOffsets: initialOffsets)
-        self.ccSwitchAdapter = ccSwitchAdapter
         let adapters: [AgentAdapter] = [
-            ClaudeCodeAdapter(pricingTable: pricing, initialOffsets: initialOffsets),
-            CodexCLIAdapter(pricingTable: pricing, initialOffsets: initialOffsets),
-            OpenClawAdapter(pricingTable: pricing, initialOffsets: initialOffsets),
+            ClaudeCodeAdapter(pricingTable: pricing, initialOffsets: logs),
+            CodexCLIAdapter(pricingTable: pricing, initialOffsets: logs),
+            OpenClawAdapter(pricingTable: pricing, initialOffsets: logs),
             WorkBuddyAdapter(pricingTable: pricing, initialOffsets: initialOffsets),
             WorkBuddyAdapter(tracesDirectory: WorkBuddyAdapter.aiTracesDirectory, source: .workBuddyAI,
                              pricingTable: pricing, initialOffsets: initialOffsets),
-            KimiAdapter(pricingTable: pricing, initialOffsets: initialOffsets),
+            KimiAdapter(pricingTable: pricing, initialOffsets: logs),
             DeepSeekHarnessAdapter(pricingTable: pricing),
-            CursorAdapter(pricingTable: pricing, initialOffsets: initialOffsets),
-            GeminiCLIAdapter(pricingTable: pricing, initialOffsets: initialOffsets),
+            CursorAdapter(pricingTable: pricing, initialOffsets: logs),
+            GeminiCLIAdapter(pricingTable: pricing, initialOffsets: logs),
             ccSwitchAdapter
         ]
-        self.adapterHub = CompositeAgentAdapter(
-            adapters: adapters,
-            enabled: settings.enabledAgents
-        )
-
-        if let allEvents = try? store?.loadAllTokenEvents() {
-            self.totalCostUSD = allEvents.reduce(0) { $0 + $1.costUSD }
-            recomputeTodayTotals(from: allEvents)
-            if let latest = allEvents.last {
-                self.latestModel = latest.model
-                self.latestSource = latest.source
-            }
-            // Seed throughput from recent history so the menu bar isn't empty on launch.
-            let now = Date()
-            let cutoff = now.addingTimeInterval(-throughputTracker.windowSeconds)
-            let recent = allEvents.reversed().prefix { $0.timestamp >= cutoff }
-            throughputTracker.record(events: Array(recent), now: now)
-            let rates = throughputTracker.rates(now: now)
-            liveMetrics.setRates(tokensPerSecond: rates.tokensPerSecond, usdPerSecond: rates.usdPerSecond)
+        let adapterHub = CompositeAgentAdapter(adapters: adapters, enabled: settings.enabledAgents)
+        self.ingestion = store.map {
+            UsageIngestion(store: $0, adapters: adapterHub, proxy: ccSwitchAdapter,
+                           enabled: settings.enabledAgents, pricing: pricing)
         }
+        if store == nil { usageWriteError = "用量数据库不可用，已暂停采集。请检查磁盘空间与访问权限后重启。" }
     }
 
     func attachCompanionWindow(_ controller: DesktopCompanionWindowController) {
@@ -170,6 +155,11 @@ final class AppModel: ObservableObject {
         isHistoricalScanComplete = false
         historicalIdleStreak = 0
         consecutiveQuietPolls = 0
+        // Show saved totals before the initial scan of the agents' log directories.
+        adapterQueue.async { [weak self] in
+            guard let value = try? self?.ingestion?.snapshot().snapshot else { return }
+            DispatchQueue.main.async { [weak self] in self?.applyUsageSnapshot(value) }
+        }
         startMenuBarAnimation()
         agentActivated(bundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier, now: Date())
         agentActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -212,7 +202,8 @@ final class AppModel: ObservableObject {
     func stop() {
         for observer in codexClientObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         codexClientObservers.removeAll()
-        codexUsageGeneration &+= 1
+        codexUsageRead?.cancel()
+        codexUsageRead = nil
         liveMetrics.setCodexUsage(nil)
         if let agentActivationObserver { NSWorkspace.shared.notificationCenter.removeObserver(agentActivationObserver) }
         agentActivationObserver = nil
@@ -230,15 +221,17 @@ final class AppModel: ObservableObject {
         codexUsageTimer = nil
         historyWorkItem?.cancel()
         historyWorkItem = nil
+        usageDashboard.hide()
+        cancelProviderBackfill()
+        cancelCodexHistoryRepair()
         pendingSettingsCommit?.cancel()
         pendingSettingsCommit = nil
-        // Flush any pending settings so preferences are not lost on quit.
-        if let baseline = settingsCommitBaseline {
-            commitSettings(from: baseline, settings: settings)
+        // Persist pending edits without restarting timers or scans on quit.
+        if settingsCommitBaseline != nil {
+            settingsStore.save(settings)
             settingsCommitBaseline = nil
         }
         isAdapterPolling = false
-        isHistoryScanning = false
         historicalIdleStreak = 0
         consecutiveQuietPolls = 0
         activePollInterval = 0
@@ -307,11 +300,15 @@ final class AppModel: ObservableObject {
     }
 
     private func applySettingsSideEffects(from oldValue: AppSettings) {
+        if settings.protectConcurrentReminders != oldValue.protectConcurrentReminders {
+            acknowledgeViewedReminders()
+        }
         if settings.notifyAgentEvents && !oldValue.notifyAgentEvents {
             requestAgentNotifications()
         }
         if oldValue.enabledAgentSources != settings.enabledAgentSources {
             liveMetrics.setAgentSessions(liveMetrics.agentSessions.filter { settings.enabledAgents.contains($0.source) })
+            refreshLiveRates(now: Date())
             taskMonitor.update(sessions: liveMetrics.agentSessions, tasks: taskMonitor.tasks, enabled: settings.enabledAgents)
             pollSessions()
         }
@@ -340,7 +337,12 @@ final class AppModel: ObservableObject {
         }
 
         if oldValue.enabledAgentSources != settings.enabledAgentSources {
-            adapterHub.setEnabled(settings.enabledAgents)
+            let enabled = settings.enabledAgents
+            adapterQueue.async { [weak self] in self?.ingestion?.setEnabled(enabled) }
+            if !enabled.contains(.codexCLI) { cancelCodexHistoryRepair() }
+            else if !oldValue.enabledAgents.contains(.codexCLI) { scheduleCodexHistoryRepair(after: 3) }
+            if !enabled.contains(.ccSwitch) { cancelProviderBackfill() }
+            else if !oldValue.enabledAgents.contains(.ccSwitch) { scheduleProviderBackfill(after: 2.5) }
             // Newly enabled adapters may still have historical work.
             isHistoricalScanComplete = false
             historicalIdleStreak = 0
@@ -350,9 +352,10 @@ final class AppModel: ObservableObject {
         if oldValue.pricingEntries != settings.pricingEntries
             || oldValue.fallbackPricing != settings.fallbackPricing {
             let table = settings.pricingTable
+            usageDashboard.invalidate(pricing: table)
             // Adapter pricing is only used during poll; update on the adapter queue.
             adapterQueue.async { [weak self] in
-                self?.adapterHub.updatePricingTable(table)
+                self?.ingestion?.updatePricingTable(table)
             }
         }
     }
@@ -411,29 +414,38 @@ final class AppModel: ObservableObject {
         settings.showsMenuBarCodexUsage || settings.showCodexUsageSummary
     }
 
-    private static var codexDesktopIsRunning: Bool {
+    private static var codexDesktopClient: NSRunningApplication? {
         NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
-            .contains { !$0.isTerminated }
+            .first { !$0.isTerminated }
     }
 
     private func updateCodexClientState() {
-        isCodexClientRunning = Self.codexDesktopIsRunning
+        isCodexClientRunning = Self.codexDesktopClient != nil
+        nextCodexAppServerQuery = .distantPast
+        codexQueryError = nil
         rescheduleCodexUsageTimer()
     }
 
     /// Workspace notifications can be missed during client restarts. Recover
     /// without waiting for another launch or requiring a Tokcat restart.
     private func reconcileCodexClientState() {
-        guard Self.codexDesktopIsRunning != isCodexClientRunning else { return }
+        guard (Self.codexDesktopClient != nil) != isCodexClientRunning else { return }
         updateCodexClientState()
     }
 
     private func rescheduleCodexUsageTimer() {
-        codexUsageGeneration &+= 1
+        codexUsageRead?.cancel()
+        codexUsageRead = nil
         codexUsageTimer?.invalidate()
         codexUsageTimer = nil
-        guard isCodexUsageEnabled, isCodexClientRunning else {
+        guard isCodexUsageEnabled else {
             liveMetrics.setCodexUsage(nil)
+            return
+        }
+        if let saved = codexUsageCache.snapshot { liveMetrics.setCodexUsage(isCodexClientRunning ? saved.currentWindows(at: Date()) : saved) }
+        guard isCodexClientRunning else {
+            // First launch after upgrading may have logs but no saved observation.
+            if codexUsage == nil { readCodexUsage() }
             return
         }
         let timer = Timer(timeInterval: Self.codexUsageRefreshInterval, repeats: true) { [weak self] _ in
@@ -444,36 +456,57 @@ final class AppModel: ObservableObject {
         refreshCodexUsage()
     }
 
-    private func refreshCodexUsage() {
+    private func refreshCodexUsage(force: Bool = false) {
         guard isCodexUsageEnabled, codexUsageTimer != nil else { return }
-        guard Self.codexDesktopIsRunning else {
+        guard let client = Self.codexDesktopClient else {
             updateCodexClientState()
             return
         }
-        guard !isCodexUsageReading else { return }
-        isCodexUsageReading = true
-        let generation = codexUsageGeneration
+        readCodexUsage(clientBundle: client.bundleURL, force: force)
+    }
+
+    private func readCodexUsage(clientBundle: URL? = nil, force: Bool = false) {
+        guard codexUsageRead == nil else { return }
         let reader = codexUsageReader
-        Task { [weak self] in
-            let snapshot = await reader.read()
-            guard let self else { return }
-            self.isCodexUsageReading = false
-            // A close/disable/reopen during disk I/O must not restore stale UI.
-            guard generation == self.codexUsageGeneration else {
-                self.refreshCodexUsage()
-                return
-            }
-            guard Self.codexDesktopIsRunning else {
+        codexUsageRead = Task { [weak self] in
+            let snapshot = await reader.read(includingExpired: true)
+            guard !Task.isCancelled, let self else { return }
+            defer { if !Task.isCancelled { self.codexUsageRead = nil } }
+            guard self.isCodexClientRunning == (Self.codexDesktopClient != nil) else {
                 self.updateCodexClientState()
                 return
             }
-            self.liveMetrics.setCodexUsage(snapshot)
+            let latest = self.codexUsageCache.record(snapshot)
+            let now = Date()
+            guard self.isCodexClientRunning else {
+                self.liveMetrics.setCodexUsage(latest)
+                return
+            }
+            let interval = Self.codexAppServerRefreshInterval
+            let refreshDue = latest.needsRefresh(now: now, maxAge: interval)
+            var current = latest.currentWindows(at: now)
+            if !refreshDue { self.codexQueryError = nil }
+            if let message = self.codexQueryError { current.errorMessage = message }
+            self.liveMetrics.setCodexUsage(current)
+            guard force || (now >= self.nextCodexAppServerQuery && refreshDue) else { return }
+            self.nextCodexAppServerQuery = now.addingTimeInterval(interval)
+            guard let clientBundle, let executable = CodexAppServerUsageReader.executable(in: clientBundle) else {
+                self.codexQueryError = "未找到桌面客户端自带的 Codex 程序"
+                current.errorMessage = self.codexQueryError
+                self.liveMetrics.setCodexUsage(current)
+                return
+            }
+            let live = await CodexAppServerUsageReader.read(executable: executable)
+            guard !Task.isCancelled, Self.codexDesktopClient != nil else { return }
+            self.codexQueryError = live.errorMessage
+            var display = self.codexUsageCache.record(live).currentWindows(at: Date())
+            if let message = live.errorMessage { display.errorMessage = message }
+            self.liveMetrics.setCodexUsage(display)
         }
     }
 
-    /// Re-read local files; never asks the client or a server to refresh usage.
     func refreshCodexUsageNow() {
-        refreshCodexUsage()
+        refreshCodexUsage(force: true)
     }
 
     /// Stretch the poll timer while the machine is quiet so idle cost drops
@@ -490,11 +523,10 @@ final class AppModel: ObservableObject {
         return base
     }
 
-    private func notePollActivity(hadEvents: Bool, now: Date) {
-        let rates = throughputTracker.rates(now: now)
+    private func notePollActivity(hadEvents: Bool) {
         let busy = hadEvents
-            || rates.tokensPerSecond > 0.05
-            || rates.usdPerSecond > 0.000_001
+            || liveMetrics.tokensPerSecond > 0.05
+            || liveMetrics.usdPerSecond > 0.000_001
             || menuBarActivity.mode == .working
         if busy {
             consecutiveQuietPolls = 0
@@ -520,97 +552,72 @@ final class AppModel: ObservableObject {
         )
     }
 
+    private func refreshLiveRates(now: Date) {
+        let rates = throughputTracker.rates(now: now, sessions: liveMetrics.agentSessions, enabledSources: settings.enabledAgents)
+        liveMetrics.setRates(tokensPerSecond: rates.tokensPerSecond, usdPerSecond: rates.usdPerSecond)
+    }
+
     private func poll() {
         let now = Date()
         liveMetrics.setSystemMetrics(systemMetricsMonitor.poll(options: metricsSampleOptions()))
-        let liveRates = throughputTracker.rates(now: now)
-        liveMetrics.setRates(tokensPerSecond: liveRates.tokensPerSecond, usdPerSecond: liveRates.usdPerSecond)
+        refreshLiveRates(now: now)
         refreshMenuBarActivity(now: now)
 
         // Adapter I/O can touch thousands of local log files (esp. WorkBuddy).
         // Run on a serial background queue so the menu bar stays interactive.
         guard !isAdapterPolling else {
-            notePollActivity(hadEvents: false, now: now)
+            notePollActivity(hadEvents: false)
             return
         }
+        guard ingestion != nil else { return }
         isAdapterPolling = true
-        adapterQueue.async { [weak self] in
-            guard let self else { return }
-            // Serial queue owns adapter mutation.
-            let newEvents = self.adapterHub.pollNewEvents()
-            let offsets = self.adapterHub.drainDirtyOffsets()
-            DispatchQueue.main.async {
-                self.applyAdapterPollResults(newEvents: newEvents, offsets: offsets, now: Date())
+        adapterQueue.async { [weak self] in self?.runUsagePoll(history: false) }
+    }
+
+    nonisolated private func runUsagePoll(history: Bool) {
+        guard let ingestion else { return }
+        do {
+            let result = try ingestion.poll(history: history)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.usageWriteError != nil { self.usageWriteError = nil }
+                if let snapshot = result.snapshot { self.applyUsageSnapshot(snapshot) }
+                if history {
+                    self.historicalIdleStreak = result.progressed ? 0 : self.historicalIdleStreak + 1
+                    if self.historicalIdleStreak >= 3 {
+                        self.isHistoricalScanComplete = true
+                    } else {
+                        let delay = result.progressed ? 1.0 : 30.0 * Double(self.historicalIdleStreak)
+                        self.scheduleHistoricalScan(after: delay)
+                    }
+                } else {
+                    self.isAdapterPolling = false
+                    self.notePollActivity(hadEvents: result.progressed && result.changed)
+                }
+            }
+        } catch {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.usageWriteError = "用量同步失败，保留上次读数，稍后自动重试。"
+                if history {
+                    self.scheduleHistoricalScan(after: 5)
+                } else { self.isAdapterPolling = false }
             }
         }
     }
 
-    private func applyAdapterPollResults(
-        newEvents: [TokenEvent],
-        offsets: [String: UInt64],
-        now: Date,
-        fromHistory: Bool = false
-    ) {
-        if !fromHistory {
-            isAdapterPolling = false
-        }
-
-        // Always checkpoint offsets so historical resume is durable.
-        persistOffsetDeltas(offsets)
-
-        guard !newEvents.isEmpty else {
-            if !fromHistory {
-                let rates = throughputTracker.rates(now: now)
-                liveMetrics.setRates(tokensPerSecond: rates.tokensPerSecond, usdPerSecond: rates.usdPerSecond)
-                refreshMenuBarActivity(now: now)
-                notePollActivity(hadEvents: false, now: now)
-            }
-            return
-        }
-
-        // Attribute every token to its origin provider (CC Switch relay / native field)
-        // and drop proxy rows already covered by agent logs.
-        let attribution = ccSwitchAdapter.makeAttribution(around: newEvents)
-        let resolvedEvents = attribution.resolve(newEvents)
-        guard !resolvedEvents.isEmpty else {
-            if !fromHistory {
-                let rates = throughputTracker.rates(now: now)
-                liveMetrics.setRates(tokensPerSecond: rates.tokensPerSecond, usdPerSecond: rates.usdPerSecond)
-                refreshMenuBarActivity(now: now)
-                notePollActivity(hadEvents: false, now: now)
-            }
-            return
-        }
-
-        // Persist usage for both live monitoring and historical scans.
-        totalCostUSD += resolvedEvents.reduce(0) { $0 + $1.costUSD }
-        recentEvents.append(contentsOf: resolvedEvents)
-        recentEvents = Array(recentEvents.suffix(50))
-        for event in resolvedEvents {
-            try? store?.appendTokenEvent(event)
-        }
-        // Live events update "latest" indicators; historical backfill should not
-        // stomp the currently-active model/source display.
-        if !fromHistory, let latest = resolvedEvents.last {
-            latestModel = latest.model
-            latestSource = latest.source
-        }
-        recomputeTodayTotalsFromRecentAndStore()
-        if !fromHistory {
-            throughputTracker.record(events: resolvedEvents, now: now)
-            let rates = throughputTracker.rates(now: now)
-            liveMetrics.setRates(tokensPerSecond: rates.tokensPerSecond, usdPerSecond: rates.usdPerSecond)
-            refreshMenuBarActivity(now: now)
-        }
-
-        // Soft-invalidate dashboard caches; rebuild only if the stats tab is already showing data.
-        invalidateUsageCaches(keepCurrentSnapshot: true)
-        if usageSnapshotCache.eventCount > 0 || !usageEvents.isEmpty {
-            refreshUsageStats(forceReloadEvents: false)
-        }
-        if !fromHistory {
-            notePollActivity(hadEvents: true, now: now)
-        }
+    private func applyUsageSnapshot(_ snapshot: UsageIngestion.Snapshot) {
+        setIfChanged(\.totalCostUSD, snapshot.allTimeCost)
+        setIfChanged(\.todayTotals, snapshot.totals)
+        setIfChanged(\.recentEvents, snapshot.recent)
+        setIfChanged(\.latestModel, snapshot.recent.last?.model)
+        setIfChanged(\.latestSource, snapshot.recent.last?.source)
+        let now = Date()
+        throughputTracker = ThroughputTracker(windowSeconds: 12, idleZeroSeconds: 3)
+        throughputTracker.record(events: snapshot.samples, now: now)
+        refreshLiveRates(now: now)
+        refreshMenuBarActivity(now: now)
+        usageDashboard.invalidate()
     }
 
     func updateDesktopPetWindowOrigin(_ origin: CGPoint) {
@@ -670,12 +677,14 @@ final class AppModel: ObservableObject {
         guard !isSessionPolling else { return }
         isSessionPolling = true
         let enabled = settings.enabledAgents
+        let desktopLaunchedAt = Self.codexDesktopClient?.launchDate
         sessionQueue.async { [weak self] in
             guard let self else { return }
-            let result = self.sessionMonitor.poll(enabled: enabled)
+            let result = self.sessionMonitor.poll(enabled: enabled, codexDesktopLaunchedAt: desktopLaunchedAt)
             DispatchQueue.main.async {
                 self.isSessionPolling = false
                 self.liveMetrics.setAgentSessions(result.sessions.filter { self.settings.enabledAgents.contains($0.source) })
+                self.refreshLiveRates(now: Date())
                 self.taskMonitor.update(sessions: result.sessions, tasks: result.tasks, enabled: self.settings.enabledAgents)
                 self.refreshMenuBarActivity()
                 self.acknowledgeViewedReminders()
@@ -709,7 +718,8 @@ final class AppModel: ObservableObject {
 
     private func acknowledgeViewedReminders() {
         let update = agentViewing.update(sessions: liveMetrics.agentSessions,
-            bundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier, now: Date())
+            bundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier, now: Date(),
+            protectConcurrent: settings.protectConcurrentReminders)
         liveMetrics.setReminderFlashingSince(update.flashingSince)
         viewedReminderTimer?.invalidate()
         viewedReminderTimer = nil
@@ -774,287 +784,117 @@ final class AppModel: ObservableObject {
     }
 
     private func scheduleHistoricalScan(after delay: TimeInterval) {
-        if isHistoricalScanComplete { return }
+        guard !isHistoricalScanComplete, ingestion != nil else { return }
         historyWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            // Already on adapterQueue — keep offset mutation serial with live polls.
-            let events = self.adapterHub.pollHistoricalBatch(maxFilesPerAdapter: 25)
-            let offsets = self.adapterHub.drainDirtyOffsets()
-            DispatchQueue.main.async {
-                self.isHistoryScanning = false
-                self.applyAdapterPollResults(
-                    newEvents: events,
-                    offsets: offsets,
-                    now: Date(),
-                    fromHistory: true
-                )
-                // If nothing changed, back off; after enough empty rounds, stop completely.
-                // Live adapters still discover new files via mtime.
-                let idle = events.isEmpty && offsets.isEmpty
-                if idle {
-                    self.historicalIdleStreak += 1
-                    if self.historicalIdleStreak >= 3 {
-                        self.isHistoricalScanComplete = true
-                        return
-                    }
-                    self.scheduleHistoricalScan(after: min(120.0, 30.0 * Double(self.historicalIdleStreak)))
-                } else {
-                    self.historicalIdleStreak = 0
-                    self.scheduleHistoricalScan(after: 1.0)
-                }
-            }
-        }
+        let work = DispatchWorkItem { [weak self] in self?.runUsagePoll(history: true) }
         historyWorkItem = work
-        DispatchQueue.main.async { [weak self] in
-            self?.isHistoryScanning = true
-        }
         adapterQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func persistOffsetDeltas(_ offsets: [String: UInt64]) {
-        for (filePath, offset) in offsets {
-            if lastSavedOffsets[filePath] == offset { continue }
-            try? store?.saveAdapterOffset(filePath: filePath, byteOffset: offset)
-            lastSavedOffsets[filePath] = offset
-        }
-    }
-
-    private func recomputeTodayTotals(from events: [TokenEvent]) {
-        let startOfDay = Calendar.current.startOfDay(for: Date())
-        let today = events.filter { $0.timestamp >= startOfDay }
-        todayInputTokens = today.reduce(0) { $0 + $1.inputTokens }
-        todayOutputTokens = today.reduce(0) { $0 + $1.outputTokens }
-        todayCostUSD = today.reduce(0) { $0 + $1.costUSD }
-    }
-
-    private func recomputeTodayTotalsFromRecentAndStore() {
-        if let all = try? store?.loadAllTokenEvents() {
-            recomputeTodayTotals(from: all)
-        } else {
-            recomputeTodayTotals(from: recentEvents)
-        }
-    }
-
-    // MARK: - Usage dashboard
-
-    /// Latest cached snapshot. Call `refreshUsageStats` from appear/change handlers — not from view bodies.
-    func usageSnapshot(period: UsagePeriod, groupBy: UsageGroupBy, date: Date = Date()) -> UsageSnapshot {
-        let interval = period.dateInterval(containing: date)
-        if usagePeriod == period, usageGroupBy == groupBy, usageSnapshotCache.interval == interval {
-            return usageSnapshotCache
-        }
-        return usageSnapshotMemo[usageCacheKey(period: period, groupBy: groupBy, date: date)]
-            ?? .empty(period: period, groupBy: groupBy, now: date)
-    }
-
-    /// Date is part of every cache key. Generation changes also invalidate in-flight
-    /// workers on memo hits (rapid previous/next navigation must not paint stale data).
-    func refreshUsageStats(
-        period: UsagePeriod? = nil,
-        groupBy: UsageGroupBy? = nil,
-        date: Date? = nil,
-        forceReloadEvents: Bool = false
-    ) {
-        let resolvedPeriod = period ?? usagePeriod
-        let resolvedGroupBy = groupBy ?? usageGroupBy
-        if let date { usageFollowsToday = Calendar.current.isDateInToday(date) }
-        let resolvedDate = date ?? (usageFollowsToday ? Date() : usageDate)
-        usagePeriod = resolvedPeriod; usageGroupBy = resolvedGroupBy; usageDate = resolvedDate
-        usageRefreshGeneration &+= 1
-        let generation = usageRefreshGeneration
-        let memoKey = usageCacheKey(period: resolvedPeriod, groupBy: resolvedGroupBy, date: resolvedDate)
-        if let memo = usageSnapshotMemo[memoKey], !forceReloadEvents {
-            usageSnapshotCache = memo; isUsageStatsLoading = false
-            return
-        }
-        let interval = resolvedPeriod.dateInterval(containing: resolvedDate)
-        let month = UsagePeriod.month.dateInterval(containing: resolvedDate)
-        let desired = DateInterval(start: min(interval.start, month.start), end: max(interval.end, month.end))
-        let needsReload = forceReloadEvents || usageEventsRange.map {
-            $0.start > desired.start || $0.end < desired.end
-        } ?? true
-        let cached = usageEvents
-        let cachedRange = usageEventsRange
-        let pricing = settings.pricingTable
-        let fallback = recentEvents
-        let store = self.store
-        isUsageStatsLoading = true
-        usageWorkQueue.async { [weak self] in
-            let events: [TokenEvent]
-            if needsReload {
-                events = (try? store?.loadTokenEvents(from: desired.start, to: desired.end)) ?? fallback.filter {
-                    $0.timestamp >= desired.start && $0.timestamp < desired.end
-                }
-            } else { events = cached }
-            var warm: [String: UsageSnapshot] = [:]
-            // Only prewarm covered ranges; a week at a month boundary may extend outside the month.
-            for grouping in UsageGroupBy.allCases {
-                let value = UsageStats.snapshot(events: events, period: resolvedPeriod,
-                    groupBy: grouping, pricingTable: pricing, now: resolvedDate)
-                warm["\(resolvedPeriod.rawValue)|\(grouping.rawValue)|\(interval.start.timeIntervalSince1970)"] = value
-            }
-            DispatchQueue.main.async {
-                guard let self, generation == self.usageRefreshGeneration else { return }
-                self.usageEvents = events
-                self.usageEventsRange = needsReload ? desired : cachedRange
-                if self.usageSnapshotMemo.count > 60 { self.usageSnapshotMemo.removeAll() }
-                self.usageSnapshotMemo.merge(warm) { _, new in new }
-                self.usageSnapshotCache = warm[memoKey] ?? .empty(period: resolvedPeriod, groupBy: resolvedGroupBy, now: resolvedDate)
-                self.isUsageStatsLoading = false
-            }
-        }
-    }
-
-    private func usageCacheKey(period: UsagePeriod, groupBy: UsageGroupBy, date: Date) -> String {
-        "\(period.rawValue)|\(groupBy.rawValue)|\(period.dateInterval(containing: date).start.timeIntervalSince1970)"
-    }
-
-    private func invalidateUsageCaches(keepCurrentSnapshot: Bool) {
-        usageSnapshotMemo.removeAll(keepingCapacity: true)
-        usageEventsRange = nil
-        if !keepCurrentSnapshot {
-            usageEvents = []
-        }
-    }
-
     // MARK: - Codex model/provider history repair
-
 
     /// Manually re-run Codex model/provider history repair.
     func repairCodexHistoryNow() {
         scheduleCodexHistoryRepair(after: 0, force: true)
     }
 
-    private func scheduleCodexHistoryRepair(after delay: TimeInterval, force: Bool = false) {
-        if !force, didAutoCodexHistoryRepair { return }
-        if isCodexHistoryRepairRunning { return }
-        if !force { didAutoCodexHistoryRepair = true }
-        isCodexHistoryRepairRunning = true
+    private func cancelCodexHistoryRepair() {
+        codexRepairTask?.cancel()
+        codexRepairTask = nil
+        didAutoCodexHistoryRepair = false
+    }
 
-        let store = self.store
+    private func scheduleCodexHistoryRepair(after delay: TimeInterval, force: Bool = false) {
+        guard let store, codexRepairTask == nil,
+              force || (settings.enabledAgents.contains(.codexCLI) && !didAutoCodexHistoryRepair) else { return }
+        if !force { didAutoCodexHistoryRepair = true }
         let pricing = settings.pricingTable
-        adapterQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            var summary = CodexHistoryRepair.Summary()
-            if let store {
-                summary = (try? CodexHistoryRepair.repair(
-                    store: store,
-                    pricingTable: pricing
-                )) ?? .init()
-            }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.isCodexHistoryRepairRunning = false
-                if summary.updatedEvents > 0 {
-                    if let all = try? self.store?.loadAllTokenEvents() {
-                        self.totalCostUSD = all.reduce(0) { $0 + $1.costUSD }
-                        self.recomputeTodayTotals(from: all)
-                        if let latest = all.last {
-                            self.latestModel = latest.model
-                            self.latestSource = latest.source
-                        }
+        let commitQueue = adapterQueue
+        // Parsing old rollouts must never hold up today's token events.
+        codexRepairTask = Task.detached(priority: .background) { [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard !Task.isCancelled else { return }
+            let plan = try? CodexHistoryRepair.prepare(store: store, pricingTable: pricing)
+            guard !Task.isCancelled else { return }
+            let summary: CodexHistoryRepair.Summary? = await withCheckedContinuation { continuation in
+                commitQueue.async { [weak self] in
+                    guard let ingestion = self?.ingestion, force || ingestion.codexEnabled, let plan else {
+                        continuation.resume(returning: nil)
+                        return
                     }
-                    self.refreshUsageStats()
-                    self.providerBackfillUpdatedCount += summary.updatedEvents
-                    self.providerBackfillScannedCount += summary.scannedEvents
-                    self.providerBackfillFinishedAt = Date()
+                    let result = try? plan.apply(to: store)
+                    if let result, result.updatedEvents > 0 { ingestion.invalidate() }
+                    continuation.resume(returning: result)
                 }
             }
+            await self?.finishCodexHistoryRepair(summary)
         }
+    }
+
+    private func finishCodexHistoryRepair(_ summary: CodexHistoryRepair.Summary?) {
+        guard !Task.isCancelled else { return }
+        codexRepairTask = nil
+        if let summary, summary.updatedEvents > 0 { poll() }
     }
 
     // MARK: - Historical provider backfill
 
-    /// Manually re-run historical provider attribution (Settings button).
     func backfillProvidersNow() {
         scheduleProviderBackfill(after: 0, force: true)
     }
 
+    private func cancelProviderBackfill() {
+        providerBackfillTask?.cancel()
+        providerBackfillTask = nil
+        didAutoProviderBackfill = false
+        isProviderBackfilling = false
+    }
+
     private func scheduleProviderBackfill(after delay: TimeInterval, force: Bool = false) {
-        if !force, didAutoProviderBackfill { return }
-        if isProviderBackfillRunning { return }
+        guard settings.enabledAgents.contains(.ccSwitch), ingestion != nil, providerBackfillTask == nil,
+              force || !didAutoProviderBackfill else { return }
         if !force { didAutoProviderBackfill = true }
-        isProviderBackfillRunning = true
         isProviderBackfilling = true
+        providerBackfillError = nil
         providerBackfillUpdatedCount = 0
         providerBackfillDeletedProxyCount = 0
         providerBackfillScannedCount = 0
+        providerBackfillFinishedAt = nil
 
-        let store = self.store
-        let ccSwitchAdapter = self.ccSwitchAdapter
-        adapterQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            var cursor: Int64? = nil
-            var totalUpdated = 0
-            var totalDeleted = 0
-            var totalScanned = 0
-            let batchSize = 500
-            let maxBatches = 200
-
-            for _ in 0..<maxBatches {
-                guard let store else { break }
-                let batch: [TokenEvent]
-                do {
-                    batch = try store.loadTokenEventsNeedingProviderBackfill(
-                        limit: batchSize,
-                        olderThan: cursor
-                    )
-                } catch {
-                    break
+        providerBackfillTask = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard let self, !Task.isCancelled else { return }
+            var cursor: Int64?, lastRowID: Int64?
+            do {
+                while !Task.isCancelled {
+                    let page = try await self.nextBackfillPage(after: cursor, through: lastRowID)
+                    guard !Task.isCancelled else { return }
+                    guard let page else { break }
+                    self.providerBackfillScannedCount += page.scanned
+                    self.providerBackfillUpdatedCount += page.updated
+                    self.providerBackfillDeletedProxyCount += page.deleted
+                    guard let next = page.nextCursor else { break }
+                    cursor = next
+                    lastRowID = page.lastRowID
                 }
-                if batch.isEmpty { break }
-                totalScanned += batch.count
-                cursor = batch.last?.rowID
-
-                let minTs = batch.map(\.timestamp).min() ?? Date()
-                let maxTs = batch.map(\.timestamp).max() ?? Date()
-                let attribution = ccSwitchAdapter.makeAttribution(
-                    from: minTs.addingTimeInterval(-300),
-                    to: maxTs.addingTimeInterval(300),
-                    limit: 20_000
-                )
-                let result = attribution.enrichAgentEvents(
-                    batch,
-                    allowCurrentProviderFallback: false
-                )
-                let changed = result.events.filter { event in
-                    guard let id = event.rowID else { return false }
-                    return result.changedRowIDs.contains(id)
-                }
-                if !changed.isEmpty {
-                    try? store.updateTokenEventAttributions(changed)
-                    totalUpdated += changed.count
-                }
-                if !result.matchedRequestIds.isEmpty {
-                    let deleted = (try? store.deleteProxyEvents(
-                        matchingNormalizedRequestIds: result.matchedRequestIds
-                    )) ?? 0
-                    totalDeleted += deleted
-                }
-
-                let scannedSnap = totalScanned
-                let updatedSnap = totalUpdated
-                let deletedSnap = totalDeleted
-                DispatchQueue.main.async {
-                    self?.providerBackfillScannedCount = scannedSnap
-                    self?.providerBackfillUpdatedCount = updatedSnap
-                    self?.providerBackfillDeletedProxyCount = deletedSnap
-                }
-
-                if batch.count < batchSize { break }
-            }
-
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.isProviderBackfillRunning = false
-                self.isProviderBackfilling = false
                 self.providerBackfillFinishedAt = Date()
-                if let all = try? self.store?.loadAllTokenEvents() {
-                    self.totalCostUSD = all.reduce(0) { $0 + $1.costUSD }
-                    self.recomputeTodayTotals(from: all)
-                }
-                self.refreshUsageStats()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.providerBackfillError = "回填中断，请检查 CC Switch 和本地用量数据库后重试。"
             }
+            self.providerBackfillTask = nil
+            self.isProviderBackfilling = false
+            if self.providerBackfillUpdatedCount > 0 || self.providerBackfillDeletedProxyCount > 0 { self.poll() }
         }
     }
 
+    private func nextBackfillPage(after cursor: Int64?, through lastRowID: Int64?) async throws -> UsageIngestion.BackfillPage? {
+        try await withCheckedThrowingContinuation { continuation in
+            adapterQueue.async { [weak self] in
+                continuation.resume(with: Result {
+                    try self?.ingestion?.backfillProviders(after: cursor, through: lastRowID)
+                })
+            }
+        }
+    }
 }

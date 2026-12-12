@@ -35,6 +35,8 @@ public struct AgentSessionEvent: Codable, Equatable, Sendable {
     public var startedAt: Date?
     public var modelName: String?
     public var toolName: String?
+    /// Distinguishes concurrent calls to the same tool without retaining arguments.
+    var toolCallID: String?
     public var turnTokens: Int?
     public var transcriptPath: String?
     public var turnOutputTokens: Int?
@@ -72,6 +74,10 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
     public var startedAt: Date?
     public var endedAt: Date?
     public var lastActivityAt: Date
+    /// Usage may advance lastActivityAt before the matching lifecycle message arrives.
+    var lastLifecycleAt: Date?
+    var lastHookKind: AgentSessionEvent.Kind?
+    var lifecycleTime: Date { source == .codexCLI ? (lastLifecycleAt ?? lastActivityAt) : lastActivityAt }
     /// When a source explicitly reconfirmed its state, independently of message activity.
     public var stateObservedAt: Date?
     /// Last registry revision, retained across restart to distinguish automatic and hook-only sessions.
@@ -83,7 +89,16 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
     public var unread: Bool = false
     public var outputRate: SessionOutputRate?
 
+    public var isDesktopActivity: Bool {
+        source == .codexCLI && sessionID == CodexDesktopActivityReader.sessionID
+    }
+
+    public var needsAttention: Bool {
+        state.isWaiting || (state == .failed && unread)
+    }
+
     public var projectName: String {
+        if isDesktopActivity { return "Codex 桌面活动" }
         guard let projectPath, !projectPath.isEmpty else { return "未识别项目" }
         return URL(fileURLWithPath: projectPath).lastPathComponent
     }
@@ -142,12 +157,14 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
         accumulatedWait + (waitingSince.map { max(0, (endedAt ?? now).timeIntervalSince($0)) } ?? 0)
     }
 
-    public mutating func apply(_ event: AgentSessionEvent, historical: Bool = false) {
-        guard event.timestamp >= lastActivityAt else { return }
-        // A late result from the previous turn must never finish a newer one.
-        if event.kind != .started, let incoming = event.turnID, let turnID, incoming != turnID { return }
-        if let path = event.projectPath { projectPath = path }
+    /// A rejected event must also stay out of the task timeline and alert stream.
+    @discardableResult
+    public mutating func apply(_ event: AgentSessionEvent, historical: Bool = false) -> Bool {
+        guard event.sessionID == sessionID, event.source == source else { return false }
+        if event.kind != .started, let incoming = event.turnID, let turnID, incoming != turnID { return false }
         if event.kind == .metadata {
+            guard event.timestamp >= (startedAt ?? .distantPast) else { return false }
+            if let path = event.projectPath, projectPath == nil || event.timestamp >= lastActivityAt { projectPath = path }
             if let total = event.turnOutputTokens ?? event.sessionOutputTokens {
                 var rate = outputRate ?? SessionOutputRate()
                 let isTurn = event.turnOutputTokens != nil
@@ -157,20 +174,25 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
                 // Repeated usage/context metadata is not a heartbeat. A real
                 // output increase may refresh activity but cannot resolve a wait
                 // or reopen a completed/interrupted turn.
-                if progressed && state == .running { lastActivityAt = event.timestamp }
+                if progressed && state == .running { lastActivityAt = max(lastActivityAt, event.timestamp) }
             }
-            return
+            return true
         }
-        if event.kind == .closed && state.isTerminal { return }
+        guard event.timestamp >= lifecycleTime else { return false }
+        if state.isTerminal {
+            if event.kind == .closed || (state == .completed && event.kind == .completed)
+                || (state == .failed && event.kind == .failed)
+                || (state == .interrupted && event.kind == .interrupted) { return false }
+            if event.timestamp == endedAt, state == .failed, event.kind != .started { return false }
+        }
         if event.kind == .started {
-            if event.turnID == nil || event.turnID != turnID || startedAt == nil {
-                startedAt = event.startedAt ?? event.timestamp
-                endedAt = nil
-                waitingSince = nil
-                accumulatedWait = 0
-                unread = false
-                outputRate = nil
-            }
+            if let id = event.turnID, id == turnID, startedAt != nil || state.isTerminal { return false }
+            startedAt = event.startedAt ?? event.timestamp
+            endedAt = nil
+            waitingSince = nil
+            accumulatedWait = 0
+            unread = false
+            outputRate = nil
             turnID = event.turnID
         } else if source == .claudeCode && state == .completed && event.kind == .activity {
             // Another Stop hook may ask Claude to continue. A fresh tool lifecycle
@@ -179,12 +201,13 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
             unread = false
         } else if state.isTerminal && !event.kind.isEnding {
             // A trailing usage/tool event is not evidence of a new turn.
-            return
+            return false
         }
+        if let path = event.projectPath { projectPath = path }
         if startedAt == nil { startedAt = event.startedAt }
         let next: AgentSessionState
         switch event.kind {
-        case .metadata: return
+        case .metadata: return false
         case .started, .activity: next = .running
         case .waitingForInput: next = .waitingForInput
         case .waitingForApproval: next = .waitingForApproval
@@ -198,12 +221,15 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
         }
         if next.isWaiting && waitingSince == nil { waitingSince = event.timestamp }
         if next.isTerminal {
-            if !state.isTerminal && !historical { unread = true }
+            if (!state.isTerminal || next == .failed) && !historical { unread = true }
             endedAt = event.timestamp
         }
         state = next
         phase = event.phase
-        lastActivityAt = event.timestamp
+        lastLifecycleAt = event.timestamp
+        lastActivityAt = next == .running && event.kind != .started
+            ? max(event.timestamp, outputRate?.lastOutputAt ?? event.timestamp) : event.timestamp
+        return true
     }
 
     public init(event: AgentSessionEvent, historical: Bool = false) {
@@ -215,7 +241,22 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-private extension AgentSessionEvent.Kind {
+extension AgentSessionEvent.Kind {
+    /// Inbox files have random names. When timestamps tie, an explicit outcome
+    /// takes precedence over progress, approval prompts and generic closure.
+    var hookOrder: Int {
+        switch self {
+        case .metadata: return 0
+        case .started: return 1
+        case .activity: return 2
+        case .waitingForInput: return 3
+        case .waitingForApproval: return 4
+        case .closed: return 5
+        case .interrupted: return 6
+        case .completed: return 7
+        case .failed: return 8
+        }
+    }
     var isEnding: Bool { self == .completed || self == .failed || self == .interrupted || self == .closed }
 }
 

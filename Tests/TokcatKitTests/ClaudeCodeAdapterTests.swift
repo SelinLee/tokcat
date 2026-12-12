@@ -60,10 +60,33 @@ final class ClaudeCodeAdapterTests: XCTestCase {
     func testPollNewEventsSkipsMalformedLines() throws {
         _ = try writeSession(named: "session3", lines: [
             "not valid json",
+            #"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"model":"claude","usage":{"input_tokens":-1,"output_tokens":10}}}"#,
+            #"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"model":"claude","usage":{"input_tokens":\#(Int.max),"output_tokens":1}}}"#,
             #"{"type":"assistant","timestamp":"2026-01-01T00:00:01.000Z","message":{"model":"claude-3-5-sonnet-20241022","usage":{"input_tokens":10,"output_tokens":10}}}"#
         ])
         let adapter = ClaudeCodeAdapter(projectsDirectory: tempDir)
         XCTAssertEqual(adapter.pollNewEvents().count, 1)
+    }
+
+    func testColdLogAppendsEmptyFileAndLargeStreamingUsage() throws {
+        let file = try writeSession(named: "cold", lines: [])
+        try Data().write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-10 * 86_400)],
+                                              ofItemAtPath: file.path)
+        let adapter = ClaudeCodeAdapter(projectsDirectory: tempDir)
+        XCTAssertTrue(adapter.pollNewEvents().isEmpty)
+        _ = adapter.drainDirtyOffsets()
+        let long = String(repeating: "a", count: 4_194_321)
+        let line = #"{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"content":"\#(long)","model":"claude-3","id":"turn","usage":{"input_tokens":10,"output_tokens":11}}}"#
+        let content = line + "\n" + String(line.prefix(20))
+        try Data(content.utf8).write(to: file)
+        XCTAssertEqual(adapter.pollNewEvents().map(\.outputTokens), [11])
+        XCTAssertEqual(adapter.drainDirtyOffsets().values.first, UInt64(line.utf8.count + 1))
+        XCTAssertTrue(adapter.pollNewEvents().isEmpty)
+        XCTAssertTrue(adapter.drainDirtyOffsets().isEmpty)
+        let replacement = line.replacingOccurrences(of: long, with: "short")
+        try Data((replacement + "\n").utf8).write(to: file)
+        XCTAssertEqual(adapter.pollNewEvents().map(\.inputTokens), [10])
     }
 
     func testPollNewEventsIgnoresIncompleteTrailingLine() throws {

@@ -55,6 +55,7 @@ public enum UsageGroupBy: String, CaseIterable, Sendable, Identifiable {
     case model
     /// Observation channel only (Claude Code / Codex / ...). Secondary to provider.
     case agent
+    case project
 
     public var id: String { rawValue }
 
@@ -63,6 +64,7 @@ public enum UsageGroupBy: String, CaseIterable, Sendable, Identifiable {
         case .provider: return "中转站"
         case .model: return "模型"
         case .agent: return "Agent"
+        case .project: return "项目"
         }
     }
 }
@@ -75,6 +77,12 @@ public struct UsageSeries: Identifiable, Equatable, Sendable {
     public var points: [UsageSeriesPoint]
     public var totalTokens: Int
     public var totalCostUSD: Double
+
+    /// A full calendar grid is retained for aggregation. Only elapsed buckets
+    /// should be rendered, so an unfinished day never trends to zero at midnight.
+    public func observedPoints(through now: Date) -> ArraySlice<UsageSeriesPoint> {
+        points.prefix { $0.bucketStart <= now }
+    }
 
     public init(
         key: String,
@@ -142,6 +150,14 @@ public struct UsageBreakdownItem: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct UsageTrendBucket: Equatable, Sendable {
+    public let interval: DateInterval
+    public let isPartial: Bool
+    public let tokens: Int
+    public let costUSD: Double
+    public let speed: UsageSpeed
+}
+
 /// Full dashboard snapshot for a selected period + grouping.
 public struct UsageSnapshot: Equatable, Sendable {
     public var period: UsagePeriod
@@ -185,6 +201,29 @@ public struct UsageSnapshot: Equatable, Sendable {
         self.estimatedEventCount = estimatedEventCount
     }
 
+    /// Look up a chart interval using its actual boundaries, including repeated
+    /// local hours. Combine timing samples before computing the output rate.
+    public func bucket(at date: Date, through now: Date) -> UsageTrendBucket? {
+        guard date >= interval.start, date < interval.end,
+              let grid = series.first?.points,
+              let index = grid.lastIndex(where: { $0.bucketStart <= date }),
+              grid[index].bucketStart <= now else { return nil }
+        let start = grid[index].bucketStart
+        let end = index + 1 < grid.count ? grid[index + 1].bucketStart : interval.end
+        var tokens = 0, cost = 0.0, speed = UsageSpeed()
+        for item in series {
+            guard item.points.indices.contains(index), item.points[index].bucketStart == start else { continue }
+            let point = item.points[index]
+            tokens += point.tokens
+            cost += point.costUSD
+            speed.outputTokens += point.speed.outputTokens
+            speed.seconds += point.speed.seconds
+            speed.sampleCount += point.speed.sampleCount
+        }
+        return UsageTrendBucket(interval: .init(start: start, end: end), isPartial: now < end,
+                                tokens: tokens, costUSD: cost, speed: speed)
+    }
+
     public static func empty(
         period: UsagePeriod,
         groupBy: UsageGroupBy,
@@ -213,6 +252,22 @@ public enum UsageStats {
     /// Soft cap so the chart stays readable when many models appear.
     public static let maxSeriesCount = 8
 
+    /// Sum only recorded, completed turn spans, clipped to this period.
+    /// Parallel turns contribute independently. Missing timing is never guessed.
+    public static func projectDurations(_ tasks: [AgentTaskRecord], in interval: DateInterval) -> [String: TimeInterval] {
+        var durations: [String: TimeInterval] = [:]
+        var seen = Set<String>()
+        for task in tasks where !task.activityOnly {
+            let session = task.session
+            guard session.state.isTerminal, let path = session.projectPath, !path.isEmpty,
+                  let start = session.startedAt, let end = session.endedAt, end > start,
+                  seen.insert(task.id).inserted else { continue }
+            let duration = min(interval.end, end).timeIntervalSince(max(interval.start, start))
+            if duration > 0 { durations[path, default: 0] += duration }
+        }
+        return durations
+    }
+
     public static func snapshot(
         events: [TokenEvent],
         period: UsagePeriod,
@@ -223,55 +278,78 @@ public enum UsageStats {
         maxSeries: Int = maxSeriesCount
     ) -> UsageSnapshot {
         let interval = period.dateInterval(containing: now, calendar: calendar)
-        let inRange = events.filter { $0.timestamp >= interval.start && $0.timestamp < interval.end }
-
-        guard !inRange.isEmpty else {
-            return .empty(period: period, groupBy: groupBy, now: now, calendar: calendar)
-        }
-
+        var snapshot = UsageSnapshot(
+            period: period, groupBy: groupBy, interval: interval,
+            totalTokens: 0, totalCostUSD: 0, inputTokens: 0, outputTokens: 0,
+            series: [], breakdown: []
+        )
+        guard !events.isEmpty else { return snapshot }
         let buckets = makeBuckets(period: period, interval: interval, calendar: calendar)
-        var groupTotals: [String: (
-            display: String,
-            tokens: Int,
-            cost: Double,
-            input: Int,
-            output: Int,
-            models: Set<String>,
-            rateLabels: [String: Int],
-            estimated: Int,
-            reported: Int
-        )] = [:]
-        // key -> bucket index -> (tokens, cost)
-        var seriesMap: [String: [Int: (tokens: Int, cost: Double)]] = [:]
+        var groupTotals: [String: GroupTotal] = [:]
 
-        for event in inRange {
-            let (key, display) = groupKey(for: event, groupBy: groupBy, pricingTable: pricingTable)
-            let tokens = event.totalTokens
-            var total = groupTotals[key] ?? (display, 0, 0, 0, 0, Set<String>(), [:], 0, 0)
-            total.tokens += tokens
-            total.cost += event.costUSD
-            total.input += event.inputTokens
-            total.output += event.outputTokens
-            total.models.insert(shortModelName(event.model).lowercased())
-            let rate = rateLabel(for: event, pricingTable: pricingTable)
-            total.rateLabels[rate, default: 0] += max(1, tokens)
-            if event.costIsEstimated {
-                total.estimated += 1
-            } else {
-                total.reported += 1
-            }
-            groupTotals[key] = total
-
-            guard let bucketIndex = bucketIndex(for: event.timestamp, in: buckets, calendar: calendar) else {
-                continue
-            }
-            var points = seriesMap[key] ?? [:]
-            var cell = points[bucketIndex] ?? (0, 0)
-            cell.tokens += tokens
-            cell.cost += event.costUSD
-            points[bucketIndex] = cell
-            seriesMap[key] = points
+        // Cache each label by its own inputs for this snapshot only. Moving
+        // between projects does not require re-matching the same billing rate.
+        enum GroupInput: Hashable {
+            case project(String?)
+            case agent(AgentSource)
+            case model(String)
+            case provider(String?, String?)
         }
+        struct RateInput: Hashable {
+            let model: String
+            let provider: String?
+            let estimated: Bool
+        }
+        var groups: [GroupInput: (key: String, display: String)] = [:]
+        var rates: [RateInput: String] = [:]
+        var models: [String: String] = [:]
+        func group(for event: TokenEvent) -> (key: String, display: String) {
+            let input: GroupInput
+            switch groupBy {
+            case .project: input = .project(event.projectPath)
+            case .agent: input = .agent(event.source)
+            case .model: input = .model(event.model)
+            case .provider: input = .provider(event.provider, event.providerId)
+            }
+            if let cached = groups[input] { return cached }
+            let value = groupKey(for: event, groupBy: groupBy, pricingTable: pricingTable)
+            groups[input] = value
+            return value
+        }
+
+        for event in events where event.timestamp >= interval.start && event.timestamp < interval.end {
+            let (key, display) = group(for: event)
+            let model: String
+            if let cached = models[event.model] {
+                model = cached
+            } else {
+                model = shortModelName(event.model).lowercased()
+                models[event.model] = model
+            }
+            let input = RateInput(model: event.model, provider: event.provider ?? event.providerId,
+                                  estimated: event.costIsEstimated)
+            let rate: String
+            if let cached = rates[input] {
+                rate = cached
+            } else {
+                rate = rateLabel(for: event, pricingTable: pricingTable)
+                rates[input] = rate
+            }
+
+            // Mutate the dictionaries in place so recording one event doesn't
+            // copy every existing bucket, model and rate in its group.
+            let index = bucketIndex(for: event.timestamp, in: buckets)
+            groupTotals[key, default: GroupTotal(display: display)]
+                .record(event, model: model, rate: rate, index: index, buckets: buckets)
+            snapshot.eventCount += 1
+            if event.costIsEstimated { snapshot.estimatedEventCount += 1 }
+            snapshot.totalCostUSD += event.costUSD
+            snapshot.tokenCounts = snapshot.tokenCounts + UsageTokenCounts(event)
+            snapshot.speed.record(event)
+        }
+        snapshot.totalTokens = snapshot.tokenCounts.total
+        snapshot.inputTokens = snapshot.tokenCounts.input
+        snapshot.outputTokens = snapshot.tokenCounts.output
 
         let sortedKeys = groupTotals.keys.sorted { lhs, rhs in
             let lt = groupTotals[lhs]?.tokens ?? 0
@@ -280,15 +358,12 @@ public enum UsageStats {
             return lhs < rhs
         }
 
-        let leadingKeys = Array(sortedKeys.prefix(maxSeries))
-        let overflowKeys = Array(sortedKeys.dropFirst(maxSeries))
-
-        var series: [UsageSeries] = leadingKeys.map { key in
+        let limit = max(0, maxSeries)
+        let overflowKeys = sortedKeys.dropFirst(limit)
+        snapshot.series = sortedKeys.prefix(limit).map { key in
             let meta = groupTotals[key]!
-            let cells = seriesMap[key] ?? [:]
             let points = buckets.enumerated().map { index, start in
-                let cell = cells[index] ?? (0, 0)
-                return UsageSeriesPoint(bucketStart: start, tokens: cell.tokens, costUSD: cell.cost)
+                meta.cells[index] ?? UsageSeriesPoint(bucketStart: start, tokens: 0, costUSD: 0)
             }
             return UsageSeries(
                 key: key,
@@ -307,14 +382,24 @@ public enum UsageStats {
                 let meta = groupTotals[key]!
                 otherTokens += meta.tokens
                 otherCost += meta.cost
-                if let cells = seriesMap[key] {
-                    for (index, cell) in cells {
-                        otherPoints[index].tokens += cell.tokens
-                        otherPoints[index].costUSD += cell.cost
+                for (index, cell) in meta.cells {
+                    otherPoints[index].tokens += cell.tokens
+                    otherPoints[index].costUSD += cell.costUSD
+                }
+            }
+            // Keep the original addition order for floating-point latencies
+            // across groups. Only overflow series with timing need this pass.
+            if snapshot.speed.sampleCount > 0 {
+                let overflow = Set(overflowKeys)
+                for event in events where event.latencyMs != nil && event.outputTokens > 0
+                    && event.timestamp >= interval.start && event.timestamp < interval.end {
+                    if overflow.contains(group(for: event).key),
+                       let index = bucketIndex(for: event.timestamp, in: buckets) {
+                        otherPoints[index].speed.record(event)
                     }
                 }
             }
-            series.append(
+            snapshot.series.append(
                 UsageSeries(
                     key: "__other__",
                     displayName: "其他",
@@ -325,74 +410,54 @@ public enum UsageStats {
             )
         }
 
-        var breakdown = sortedKeys.map { key -> UsageBreakdownItem in
+        snapshot.breakdown = sortedKeys.map { key in
             let meta = groupTotals[key]!
-            return UsageBreakdownItem(
+            var item = UsageBreakdownItem(
                 key: key,
                 displayName: meta.display,
                 tokens: meta.tokens,
                 costUSD: meta.cost,
                 inputTokens: meta.input,
                 outputTokens: meta.output,
-                rateLabel: summarizeRateLabels(
-                    meta.rateLabels,
-                    estimatedCount: meta.estimated,
-                    reportedCount: meta.reported
-                ),
+                rateLabel: summarizeRateLabels(meta.rateLabels),
                 modelCount: meta.models.count
             )
+            item.speed = meta.speed
+            return item
         }
-
-        var totalTokens = 0
-        var totalCost = 0.0
-        var inputTokens = 0
-        var outputTokens = 0
-        var estimatedEventCount = 0
-        for event in inRange {
-            totalTokens += event.totalTokens
-            totalCost += event.costUSD
-            inputTokens += event.inputTokens
-            outputTokens += event.outputTokens
-            if event.costIsEstimated { estimatedEventCount += 1 }
-        }
-
-        var snapshot = UsageSnapshot(
-            period: period,
-            groupBy: groupBy,
-            interval: interval,
-            totalTokens: totalTokens,
-            totalCostUSD: totalCost,
-            inputTokens: inputTokens,
-            outputTokens: outputTokens,
-            series: series,
-            breakdown: breakdown,
-            eventCount: inRange.count,
-            estimatedEventCount: estimatedEventCount
-        )
-        var speeds: [String: UsageSpeed] = [:]
-        var bucketSpeeds: [String: [Date: UsageSpeed]] = [:]
-        let leading = Set(leadingKeys)
-        for event in inRange {
-            snapshot.tokenCounts = snapshot.tokenCounts + UsageTokenCounts(event)
-            snapshot.speed.record(event)
-            let key = groupKey(for: event, groupBy: groupBy, pricingTable: pricingTable).key
-            speeds[key, default: .init()].record(event)
-            let seriesKey = leading.contains(key) ? key : "__other__"
-            if let index = bucketIndex(for: event.timestamp, in: buckets, calendar: calendar) {
-                bucketSpeeds[seriesKey, default: [:]][buckets[index], default: .init()].record(event)
-            }
-        }
-        for index in breakdown.indices { breakdown[index].speed = speeds[breakdown[index].key] ?? .init() }
-        for index in series.indices {
-            for point in series[index].points.indices {
-                series[index].points[point].speed = bucketSpeeds[series[index].key]?[series[index].points[point].bucketStart] ?? .init()
-            }
-        }
-        snapshot.series = series; snapshot.breakdown = breakdown
         return snapshot
     }
 
     // MARK: - Internals
+
+    private struct GroupTotal {
+        let display: String
+        var tokens = 0
+        var cost = 0.0
+        var input = 0
+        var output = 0
+        var models = Set<String>()
+        var rateLabels: [String: Int] = [:]
+        var speed = UsageSpeed()
+        var cells: [Int: UsageSeriesPoint] = [:]
+
+        mutating func record(_ event: TokenEvent, model: String, rate: String, index: Int?, buckets: [Date]) {
+            let count = event.totalTokens
+            tokens += count
+            cost += event.costUSD
+            input += event.inputTokens
+            output += event.outputTokens
+            models.insert(model)
+            rateLabels[rate, default: 0] += max(1, count)
+            speed.record(event)
+            guard let index else { return }
+            var cell = cells[index] ?? UsageSeriesPoint(bucketStart: buckets[index], tokens: 0, costUSD: 0)
+            cell.tokens += count
+            cell.costUSD += event.costUSD
+            cell.speed.record(event)
+            cells[index] = cell
+        }
+    }
 
     private static func groupKey(
         for event: TokenEvent,
@@ -400,6 +465,9 @@ public enum UsageStats {
         pricingTable: PricingTable
     ) -> (key: String, display: String) {
         switch groupBy {
+        case .project:
+            guard let path = event.projectPath, !path.isEmpty else { return ("__unknown_project__", "未记录项目") }
+            return (path, (path as NSString).abbreviatingWithTildeInPath)
         case .agent:
             return (event.source.rawValue, event.source.displayName)
         case .model:
@@ -436,11 +504,7 @@ public enum UsageStats {
         )
     }
 
-    private static func summarizeRateLabels(
-        _ labels: [String: Int],
-        estimatedCount: Int,
-        reportedCount: Int
-    ) -> String? {
+    private static func summarizeRateLabels(_ labels: [String: Int]) -> String? {
         guard !labels.isEmpty else { return nil }
         // Prefer the rate covering the most tokens.
         let ordered = labels.sorted { lhs, rhs in
@@ -480,11 +544,7 @@ public enum UsageStats {
         return buckets
     }
 
-    private static func bucketIndex(
-        for date: Date,
-        in buckets: [Date],
-        calendar: Calendar
-    ) -> Int? {
+    private static func bucketIndex(for date: Date, in buckets: [Date]) -> Int? {
         guard !buckets.isEmpty else { return nil }
         // Binary search for the rightmost bucket start <= date.
         var low = 0
@@ -499,9 +559,6 @@ public enum UsageStats {
                 high = mid - 1
             }
         }
-        guard let answer else { return nil }
-        // Defensive: same calendar unit as expected.
-        _ = calendar
         return answer
     }
 }

@@ -53,6 +53,11 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     @Published private(set) var radialScale: CGFloat = 1
     @Published private(set) var radialInputSelection = NSRange(location: 0, length: 0)
     @Published private(set) var radialMarkedRange = NSRange(location: NSNotFound, length: 0)
+    weak var taskMonitor: TaskMonitorStore?
+    var onOpenTask: ((AgentTaskRecord) -> Void)?
+    @Published private(set) var taskResults: [AgentTaskRecord] = []
+    var taskSearch: LauncherTaskSearch? { LauncherTaskSearch(query) }
+
     var onOpenSettings: (() -> Void)?
 
     private let hotKey = LauncherHotKey()
@@ -168,7 +173,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         return customCommands.first { $0.enabled && $0.keyword.caseInsensitiveCompare(keyword) == .orderedSame }
     }
     var webRequest: LauncherWebRequest? {
-        guard !isTranslationMode, fileURL == nil else { return nil }
+        guard taskSearch == nil, !isTranslationMode, fileURL == nil else { return nil }
         return LauncherWebSearch.request(for: query, shortcuts: webShortcuts)
     }
     var searchEngines: [LauncherWebShortcut] { webShortcuts.filter { $0.isSearch && $0.request(for: "test") != nil } }
@@ -180,6 +185,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     var translationInput: LauncherTranslationInput? { LauncherTranslationInput(query) }
     var isTranslationMode: Bool { translationInput != nil }
     var dictionaryInput: LauncherTranslationInput? {
+        guard taskSearch == nil else { return nil }
         if let input = translationInput { return input }
         guard skin == .radial, hasQuery, !isTerminalMode, !isSettingsMode,
               fileURL == nil, customCommand == nil, webRequest == nil, !isCalculatorMode,
@@ -209,6 +215,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     }
     var panelHeight: CGFloat {
         guard hasQuery else { return LauncherLayout.inputHeight }
+        if taskSearch != nil { return LauncherLayout.chromeHeight + CGFloat(max(1, taskResults.count)) * LauncherLayout.actionHeight }
         if !fileActions.isEmpty { return LauncherLayout.chromeHeight + CGFloat(fileActions.count) * LauncherLayout.actionHeight }
         if isTranslationMode { return LauncherLayout.chromeHeight + translationContentHeight }
         if isTerminalMode || results.isEmpty { return LauncherLayout.singleResultHeight }
@@ -458,7 +465,11 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             history.entries.indices.contains(cursor) ? history.entries[cursor].application : nil
         }
         fileActions = fileURL.map { isFolder(at: $0) == false ? [.finder, .defaultApp] : [.finder] } ?? []
-        let hasAction = !fileActions.isEmpty || isTerminalMode || isSettingsMode || isTranslationMode || customCommand != nil || webRequest != nil
+        if let search = taskSearch, let taskMonitor {
+            taskResults = search.matches(sessions: taskMonitor.sessions, tasks: taskMonitor.tasks,
+                                         enabled: taskMonitor.enabledSources)
+        } else if !taskResults.isEmpty { taskResults = [] }
+        let hasAction = taskSearch != nil || !fileActions.isEmpty || isTerminalMode || isSettingsMode || isTranslationMode || customCommand != nil || webRequest != nil
         calculation = hasAction || recalledApplication != nil ? nil : LauncherCalculator.evaluate(query)
         results = hasQuery && !hasAction && !isCalculatorMode ? index.search(query, usage: usage) : []
         if !hasAction, let historyCursor, history.entries.indices.contains(historyCursor),
@@ -819,6 +830,14 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         remember()
     }
 
+    func openTask(_ task: AgentTaskRecord) {
+        guard let onOpenTask, let taskMonitor,
+              taskMonitor.enabledSources.contains(task.session.source) else { return }
+        // Do not record task titles or search terms in launcher history.
+        dismiss()
+        DispatchQueue.main.async { onOpenTask(task) }
+    }
+
     func openSettings() {
         guard let onOpenSettings else { return }
         dismiss()
@@ -840,7 +859,12 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
 
     func controlTextDidChange(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
-        let text = skin == .radial ? (field.currentEditor()?.string ?? field.stringValue) : field.stringValue
+        searchTextDidChange(in: field)
+    }
+
+    func searchTextDidChange(in field: NSTextField) {
+        // The field's stored value can lag behind its underlined IME text.
+        let text = field.currentEditor()?.string ?? field.stringValue
         updateRadialEditorState()
         guard query != text else { return }
         historyRoll = nil
@@ -882,6 +906,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         switch command {
         case #selector(NSResponder.moveDown(_:)):
             if isBrowsingHistory { recallHistory(older: false) }
+            else if !taskResults.isEmpty { selectedIndex = min(selectedIndex + 1, taskResults.count - 1) }
             else if !fileActions.isEmpty { selectedIndex = min(selectedIndex + 1, fileActions.count - 1) }
             else if !translationRequests.isEmpty {
                 selectedIndex = min(selectedIndex + 1, translationRequests.count - 1)
@@ -894,7 +919,9 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             }
             else { selectedIndex = max(0, selectedIndex - 1) }
         case #selector(NSResponder.insertNewline(_:)):
-            if let url = fileURL, fileActions.indices.contains(selectedIndex) {
+            if taskSearch != nil {
+                if taskResults.indices.contains(selectedIndex) { openTask(taskResults[selectedIndex]) }
+            } else if let url = fileURL, fileActions.indices.contains(selectedIndex) {
                 performFileAction(fileActions[selectedIndex], at: url)
             }
             else if isSettingsMode { openSettings() }

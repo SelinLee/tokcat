@@ -166,7 +166,9 @@ enum MetricsFormatting {
         case .tokenRate: return tokenRateLine(tokensPerSecond)
         case .costRate: return costRateLine(usdPerSecond)
         case .codexFiveHour, .codexWeekly:
-            guard let rows = CodexUsageFormatting.menuBarRows(codexUsage) else { return nil }
+            guard let rows = CodexUsageFormatting.menuBarRows(codexUsage) else {
+                return metric == .codexFiveHour ? "5h --" : "wk --"
+            }
             return metric == .codexFiveHour ? rows.top.text : rows.bottom.text
         case .thermal: return shortThermal(metrics.thermalState)
         }

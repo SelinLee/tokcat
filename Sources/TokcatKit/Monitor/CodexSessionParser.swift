@@ -13,6 +13,8 @@ public struct CodexSessionParser {
     private var modelName: String?
     private var hasNativeOutputUsage = false
     private var pendingQuestions: Set<String> = []
+    private var latestStart: Date?
+    private var lastStartedTurn: String?
 
     public init(sessionID: String) { self.sessionID = sessionID }
 
@@ -56,10 +58,14 @@ public struct CodexSessionParser {
         }
         guard !isInternalRun else { return nil }
         if type == "turn_context" {
+            let date = AgentDateParsing.parseISO8601(record["timestamp"] as? String)
+            if let date, let latestStart, date < latestStart { return nil }
+            // Older rollouts omit timestamps on context records. They still
+            // identify the model and project for subsequent timestamped events.
             projectPath = payload["cwd"] as? String ?? projectPath
             turnID = payload["turn_id"] as? String ?? turnID
             modelName = payload["model"] as? String ?? modelName
-            guard let date = AgentDateParsing.parseISO8601(record["timestamp"] as? String) else { return nil }
+            guard let date else { return nil }
             return AgentSessionEvent(sessionID: sessionID, source: .codexCLI, timestamp: date, kind: .metadata,
                                      turnID: turnID, projectPath: projectPath, modelName: modelName)
         }
@@ -84,7 +90,14 @@ public struct CodexSessionParser {
         } else if type == "event_msg" {
             switch payloadType {
             case "task_started":
-                turnID = payload["turn_id"] as? String
+                // A repeated header must not reset outstanding questions or
+                // redirect subsequent implicit events to an older turn.
+                let incoming = payload["turn_id"] as? String
+                guard latestStart.map({ timestamp >= $0 }) ?? true,
+                      incoming == nil || incoming != lastStartedTurn else { return nil }
+                latestStart = timestamp
+                lastStartedTurn = incoming
+                turnID = incoming
                 eventTurnID = turnID
                 pendingQuestions.removeAll()
                 hasNativeOutputUsage = false
@@ -105,6 +118,7 @@ public struct CodexSessionParser {
             default: return nil
             }
         } else if type == "response_item" {
+            if let turnID, let eventTurnID, turnID != eventTurnID { return nil }
             switch payloadType {
             case "function_call", "custom_tool_call":
                 let name = payload["name"] as? String ?? ""
@@ -120,6 +134,7 @@ public struct CodexSessionParser {
                 let callID = payload["call_id"] as? String ?? ""
                 if !pendingQuestions.isEmpty && !pendingQuestions.contains(callID) { return nil }
                 pendingQuestions.remove(callID)
+                if !pendingQuestions.isEmpty { return nil }
                 kind = .activity
                 phase = "处理工具结果"
             case "reasoning": kind = .activity; phase = "思考中"
@@ -129,11 +144,15 @@ public struct CodexSessionParser {
             default: return nil
             }
         } else { return nil }
-        return AgentSessionEvent(sessionID: sessionID, source: .codexCLI, timestamp: timestamp,
+        var event = AgentSessionEvent(sessionID: sessionID, source: .codexCLI, timestamp: timestamp,
                                  kind: kind, turnID: eventTurnID, projectPath: projectPath, phase: phase,
                                  startedAt: Self.date(payload["started_at"]), modelName: modelName,
                                  toolName: toolName, turnTokens: turnTokens,
                                  turnOutputTokens: turnOutputTokens, sessionOutputTokens: sessionOutputTokens)
+        if toolName != nil, let call = payload["call_id"] as? String, !call.isEmpty {
+            event.toolCallID = String(call.prefix(160))
+        }
+        return event
     }
 
     private static func date(_ value: Any?) -> Date? {

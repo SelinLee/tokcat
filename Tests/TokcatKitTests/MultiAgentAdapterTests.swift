@@ -16,6 +16,41 @@ final class MultiAgentAdapterTests: XCTestCase {
         super.tearDown()
     }
 
+    func testNewCodexRolloutKeepsFirstTurnAndResumesWithoutReplay() throws {
+        // Start without a sessions directory. Creating it later also avoids
+        // waiting for the directory cache to expire in this unit test.
+        let logs = tempDir.appendingPathComponent("sessions")
+        let file = logs.appendingPathComponent("rollout.jsonl")
+        func adapter(_ offsets: [String: UInt64] = [:]) -> CodexCLIAdapter {
+            CodexCLIAdapter(sessionsDirectory: logs, initialOffsets: offsets,
+                            configFileURL: tempDir.appendingPathComponent("missing.toml"))
+        }
+        let live = adapter()
+        XCTAssertTrue(live.pollNewEvents().isEmpty)
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        let now = Date().addingTimeInterval(1)
+        func row(_ total: Int, _ last: Int, at date: Date) -> String {
+            let stamp = ISO8601DateFormatter().string(from: date)
+            return #"{"type":"event_msg","timestamp":"\#(stamp)","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":\#(total)},"last_token_usage":{"output_tokens":\#(last)}}}}"# + "\n"
+        }
+        let context = #"{"type":"turn_context","payload":{"cwd":"/demo","model":"gpt-5"}}"# + "\n"
+        let prefix = context + row(100, 100, at: now)
+        try Data(prefix.utf8).write(to: file)
+        let oldFile = logs.appendingPathComponent("old.jsonl")
+        let stale = context + row(600, 600, at: now.addingTimeInterval(-3600))
+        try Data(stale.utf8).write(to: oldFile)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        let first = live.pollNewEvents()
+        XCTAssertEqual(first.map(\.outputTokens), [100])
+        XCTAssertEqual(first.first?.projectPath, "/demo")
+        XCTAssertTrue(live.pollNewEvents().isEmpty)
+        XCTAssertTrue(adapter().pollNewEvents().isEmpty, "Existing logs still start at EOF")
+        let resumed = adapter(live.currentOffsets)
+        try Data((prefix + row(115, 15, at: now.addingTimeInterval(1))).utf8).write(to: file)
+        XCTAssertEqual(resumed.pollNewEvents().map(\.outputTokens), [15])
+        XCTAssertTrue(resumed.pollNewEvents().isEmpty)
+    }
+
     func testCodexAdapterParsesTokenCountDeltasAndModel() throws {
         let sessions = tempDir.appendingPathComponent("sessions/2026/07/12", isDirectory: true)
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)

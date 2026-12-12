@@ -47,6 +47,34 @@ final class ClaudeSessionRegistryTests: XCTestCase {
             "session_id": id, "hook_event_name": name, "cwd": "/demo"]), directory: support, now: date)
     }
 
+    func testRegistryHeartbeatUpdatesDisplayWithoutRewritingArchives() throws {
+        try write()
+        let monitor = monitor()
+        _ = monitor.poll(enabled: [.claudeCode], now: now)
+        let archives = ["agent-sessions.json", "agent-task-history.json"].map { support.appendingPathComponent($0) }
+        // Atomic rewrites replace the inode even when the bytes are identical.
+        func fileIDs() throws -> [UInt64] {
+            try archives.map {
+                let attrs = try FileManager.default.attributesOfItem(atPath: $0.path)
+                return try XCTUnwrap(attrs[.systemFileNumber] as? NSNumber).uint64Value
+            }
+        }
+        let firstIDs = try fileIDs()
+        let later = now.addingTimeInterval(600)
+        let confirmed = monitor.poll(enabled: [.claudeCode], now: later)
+        XCTAssertEqual(confirmed.sessions.first?.displayState(at: later), .running)
+        XCTAssertEqual(confirmed.tasks.first?.session.claudeRegistryBusyObservedAt, later)
+        XCTAssertEqual(try fileIDs(), firstIDs)
+        try hook("Stop", at: later.addingTimeInterval(1))
+        let finished = monitor.poll(enabled: [.claudeCode], now: later.addingTimeInterval(2))
+        XCTAssertEqual(finished.alerts.first?.state, .completed)
+        XCTAssertNotEqual(try fileIDs(), firstIDs)
+        let restored = self.monitor().poll(enabled: [.claudeCode], now: later.addingTimeInterval(3))
+        XCTAssertEqual(restored.sessions.first?.unread, true)
+        XCTAssertEqual(restored.tasks.first?.session.state, .completed)
+        XCTAssertTrue(restored.alerts.isEmpty)
+    }
+
     func testLateInboxHooksAreNotConsumedByNewerIdleRegistryRevision() throws {
         for name in ["Stop", "StopFailure", "PermissionRequest", "UserPromptSubmit"] {
             let id = "late-" + name
@@ -170,8 +198,10 @@ final class ClaudeSessionRegistryTests: XCTestCase {
         XCTAssertEqual(monitor.poll(enabled: [.claudeCode], now: now.addingTimeInterval(3))
             .sessions.first?.state, .waitingForApproval)
         try write("busy", at: now.addingTimeInterval(4))
-        XCTAssertEqual(monitor.poll(enabled: [.claudeCode], now: now.addingTimeInterval(4))
-            .sessions.first?.state, .running)
+        let resumed = monitor.poll(enabled: [.claudeCode], now: now.addingTimeInterval(4))
+        XCTAssertEqual(resumed.sessions.first?.state, .running)
+        XCTAssertEqual(resumed.sessions.first?.accumulatedWait, 2)
+        XCTAssertEqual(resumed.tasks.first?.session.accumulatedWait, 2)
     }
 
     func testNewerHookWinsOverOlderRegistryOnFirstAttach() throws {

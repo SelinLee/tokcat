@@ -837,6 +837,22 @@ public sealed class TokcatLauncherController : IDisposable
             ClearFileQuery(); UpdateTranslation(TokcatLauncherTranslationInput.Parse("tran+" + text)); return;
         }
         ClearDictionaryQuery();
+        string filePath = TokcatLauncherResolver.FilePath(text);
+        if (filePath != null)
+        {
+            ClearFileQuery();
+            Window.Radial.CancelAim();
+            Window.RadialSearchResults = new TokcatLauncherResult[0];
+            var actions = new List<TokcatLauncherResult> {
+                new TokcatLauncherResult { Title = "在资源管理器中显示", Kind = "showPath", Value = filePath, Detail = filePath, Key = "showPath:" + filePath }
+            };
+            // Defer access to a network share until the user submits the path.
+            bool canOpenFile = filePath.StartsWith(@"\\") ? !filePath.EndsWith(@"\") : File.Exists(filePath);
+            if (canOpenFile)
+                actions.Add(new TokcatLauncherResult { Title = "用默认应用打开", Kind = "file", Value = filePath, Detail = filePath, Key = "file:" + filePath });
+            Window.SetResults(actions, canOpenFile ? "选择操作 · Enter 执行" : "Enter 在资源管理器中显示");
+            return;
+        }
         if (pendingFileQuery != text)
         {
             ClearFileQuery(); pendingFileQuery = text; fileDebounce.Start();
@@ -966,13 +982,29 @@ public sealed class TokcatLauncherController : IDisposable
         if (result.Kind != "file") { SubmitSelection(); return; }
         try
         {
-            if (result.Value.IndexOf('"') >= 0) throw new InvalidDataException("文件位置无效。");
-            Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + result.Value + "\"") { UseShellExecute = true });
+            Process.Start(SelectInExplorer(result.Value));
             string input = Window.Query.DisplayText.Trim();
             settings.Remember(input.Length == 0 ? result.Input : input, null, result.Kind, result.Value, result.Key);
             Save(); Window.Hide();
         }
         catch (Exception error) { Window.SetHint("无法打开位置 · " + error.Message, true); }
+    }
+
+    static ProcessStartInfo SelectInExplorer(string path)
+    {
+        if (path.IndexOf('"') >= 0) throw new InvalidDataException("文件位置无效。");
+        string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        return new ProcessStartInfo(explorer, "/select,\"" + path + "\"") { UseShellExecute = true };
+    }
+
+    internal static ProcessStartInfo FileStartInfo(string path, bool showInExplorer)
+    {
+        if (File.Exists(path))
+        {
+            if (showInExplorer) return SelectInExplorer(path);
+        }
+        else if (!Directory.Exists(path)) throw new FileNotFoundException("找不到这个文件或文件夹。");
+        return new ProcessStartInfo(path) { UseShellExecute = true };
     }
 
     public void SubmitSelection()
@@ -1026,9 +1058,9 @@ public sealed class TokcatLauncherController : IDisposable
                 case "calculation": Clipboard.SetText(result.Value); break;
                 case "translation":
                 case "website": Process.Start(new ProcessStartInfo(result.Value) { UseShellExecute = true }); break;
+                case "showPath":
                 case "file":
-                    if (!File.Exists(result.Value) && !Directory.Exists(result.Value)) throw new FileNotFoundException("文件已移动或删除，请重新搜索。");
-                    Process.Start(new ProcessStartInfo(result.Value) { UseShellExecute = true });
+                    Process.Start(FileStartInfo(result.Value, result.Kind == "showPath"));
                     break;
                 case "terminal":
                     string executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");

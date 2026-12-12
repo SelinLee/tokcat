@@ -104,7 +104,7 @@ final class ProviderPricingTests: XCTestCase {
     }
 
     func testMergeImportsBotcfRatesWithoutWipingOfficialEdits() throws {
-        var user = [
+        let user = [
             PricingEntry(
                 modelKey: "claude-sonnet-5",
                 displayName: "My Sonnet",

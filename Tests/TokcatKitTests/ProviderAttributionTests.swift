@@ -2,6 +2,48 @@ import XCTest
 @testable import TokcatKit
 
 final class ProviderAttributionTests: XCTestCase {
+    func testKnownIDBeatsEarlierLookalikeForLiveAndHistoricalMatching() throws {
+        let date = Date(timeIntervalSince1970: 100)
+        let unnamed = TokenEvent(rowID: 1, timestamp: date, source: .codexCLI, model: "gpt-5",
+                                 inputTokens: 123, outputTokens: 45, costUSD: 0.001)
+        var named = unnamed
+        named.rowID = 2
+        named.requestId = "expected"
+        let observation = ProviderAttribution.ProxyObservation(
+            requestId: "session:expected", normalizedRequestId: "expected", providerId: "upstream",
+            providerDisplayName: "Upstream", appType: "codex", source: .codexCLI, model: "gpt-5",
+            timestamp: date, inputTokens: 123, outputTokens: 45, costUSD: 0.42, costIsEstimated: false)
+        let attribution = ProviderAttribution(proxyObservations: [observation])
+        for batch in [[unnamed, named], [named, unnamed]] {
+            for result in [attribution.resolve(batch), attribution.enrichAgentEvents(batch).events] {
+                XCTAssertEqual(result.filter { $0.normalizedRequestId == "expected" }.map(\.rowID), [2])
+                XCTAssertEqual(result.first { $0.rowID == 2 }?.costUSD, 0.42)
+                XCTAssertEqual(result.first { $0.rowID == 1 }?.costIsEstimated, true)
+            }
+        }
+    }
+
+    func testIndexedMatchDeclinesAmbiguityAndChecksCacheSplitAndTimeWindow() {
+        let date = Date(timeIntervalSince1970: 1000)
+        let native = TokenEvent(timestamp: date, source: .codexCLI, model: "gpt-5",
+                                inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, costUSD: 0.01)
+        func proxy(_ id: String, _ seconds: TimeInterval, read: Int = 3) -> TokenEvent {
+            var copy = native
+            copy.timestamp.addTimeInterval(seconds)
+            copy.dataOrigin = .ccSwitchProxy
+            copy.requestId = id
+            copy.cacheReadTokens = read
+            copy.cacheWriteTokens = 3 - read
+            return copy
+        }
+        let rows = [native, proxy("first", -120), proxy("late", 121), proxy("cache", 0, read: 2)]
+        let attribution = ProviderAttribution()
+        let result = attribution.resolve(rows)
+        XCTAssertEqual(result.first { $0.dataOrigin == .agent }?.requestId, "first")
+        XCTAssertEqual(result.count, 3)
+        XCTAssertEqual(attribution.resolve(rows + [proxy("second", 120)]).count, 5)
+    }
+
     func testRequestIdJoinFillsProviderAndDropsProxyDuplicate() {
         let agent = TokenEvent(
             timestamp: Date(timeIntervalSince1970: 1_000),

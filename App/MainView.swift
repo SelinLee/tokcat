@@ -12,7 +12,6 @@ struct MainView: View {
     let model: AppModel
     @ObservedObject var tabHolder: MainTabHolder
     @State private var mountedTabs: Set<MainTab>
-    @State private var didWarmStats = false
 
     private let sidebarWidth: CGFloat = 140
 
@@ -37,7 +36,7 @@ struct MainView: View {
                 ForEach(MainTab.allCases) { item in
                     if mountedTabs.contains(item) {
                         tabContent(item)
-                            .environment(\.isMainTabActive, tabHolder.tab == item)
+                            .environment(\.isMainTabActive, tabHolder.isWindowVisible && tabHolder.tab == item)
                             .opacity(tabHolder.tab == item ? 1 : 0)
                             .allowsHitTesting(tabHolder.tab == item)
                             .accessibilityHidden(tabHolder.tab != item)
@@ -50,11 +49,9 @@ struct MainView: View {
         .background(MonitorTheme.windowBackground)
         .onAppear {
             ensureMounted(tabHolder.tab)
-            warmStatsIfNeeded(for: tabHolder.tab)
         }
         .onChange(of: tabHolder.tab) { newTab in
             ensureMounted(newTab)
-            warmStatsIfNeeded(for: newTab)
         }
 
     }
@@ -62,18 +59,6 @@ struct MainView: View {
     private func ensureMounted(_ item: MainTab) {
         if !mountedTabs.contains(item) {
             mountedTabs.insert(item)
-        }
-    }
-
-    private func warmStatsIfNeeded(for item: MainTab) {
-        guard item == .stats else { return }
-        guard !didWarmStats else {
-            // Subsequent visits: still allow control-driven refresh inside StatsDashboardView.
-            return
-        }
-        didWarmStats = true
-        DispatchQueue.main.async {
-            model.refreshUsageStats()
         }
     }
 

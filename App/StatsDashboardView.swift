@@ -5,20 +5,25 @@ import TokcatKit
 
 /// Day / week / month token usage dashboard with multi-series line charts.
 struct StatsDashboardView: View {
-    @ObservedObject var model: AppModel
+    @ObservedObject private var dashboard: UsageDashboardStore
+    private let monitor: TaskMonitorStore
 
     @State private var period: UsagePeriod = .day
     @State private var groupBy: UsageGroupBy = .provider
     @State private var metric: StatsMetric = .speed
     @State private var selectedDate = Date()
     @State private var followsToday = true
+    @State private var hoveredBucket: Date?
+    @State private var chartTime = Date()
+    @State private var projectDurations: [String: TimeInterval] = [:]
     @StateObject private var quota: UsageQuotaStore
     @Environment(\.isMainTabActive) private var isActive
     private let refreshTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
     init(model: AppModel, period: UsagePeriod = .day, groupBy: UsageGroupBy = .provider,
          metric: StatsMetric = .speed, date: Date = Date(), quotaStore: UsageQuotaStore? = nil) {
-        self.model = model
+        self.dashboard = model.usageDashboard
+        self.monitor = model.taskMonitor
         _period = State(initialValue: period)
         _groupBy = State(initialValue: groupBy)
         _metric = State(initialValue: metric)
@@ -28,7 +33,13 @@ struct StatsDashboardView: View {
     }
 
     private var snapshot: UsageSnapshot {
-        model.usageSnapshot(period: period, groupBy: groupBy, date: selectedDate)
+        dashboard.snapshot ?? .empty(period: period, groupBy: groupBy, now: selectedDate)
+    }
+
+    private var hasMatchingSnapshot: Bool {
+        guard let value = dashboard.snapshot else { return false }
+        return value.period == period && value.groupBy == groupBy
+            && value.interval == period.dateInterval(containing: selectedDate)
     }
 
     var body: some View {
@@ -37,7 +48,7 @@ struct StatsDashboardView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     MonitorScreenTitle(title: "用量洞察", subtitle: "USAGE & SPEED", icon: "chart.xyaxis.line")
                     Spacer(minLength: 8)
-                    if model.isUsageStatsLoading {
+                    if dashboard.isLoading {
                         ProgressView()
                             .controlSize(.small)
                         Text("更新中")
@@ -46,32 +57,66 @@ struct StatsDashboardView: View {
                     }
                 }
                 controls
-                summaryCards
+                if let message = dashboard.error {
+                    HStack {
+                        Label(message, systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                        Spacer()
+                        Button("重试") { dashboard.invalidate() }
+                    }
+                    .padding(12).usagePanel()
+                }
+                if hasMatchingSnapshot { summaryCards }
                 UsageQuotaTrend(store: quota, interval: quotaInterval)
-                tokenComposition
-                chartCard
-                breakdownCard
+                if hasMatchingSnapshot {
+                    tokenComposition
+                    chartCard
+                    breakdownCard
+                }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(MonitorTheme.windowBackground)
-        .onAppear { refresh() }
-        .onChange(of: period) { _ in refresh() }
-        .onChange(of: groupBy) { _ in model.refreshUsageStats(period: period, groupBy: groupBy, date: selectedDate) }
+        .onAppear { setActive(isActive) }
+        .onDisappear { setActive(false) }
+        .onChange(of: isActive) { setActive($0) }
+        .onChange(of: period) { _ in
+            hoveredBucket = nil
+            refresh()
+        }
+        .onChange(of: groupBy) { _ in
+            updateProjectDurations(monitor.tasks)
+            if isActive { dashboard.show(period: period, groupBy: groupBy, date: selectedDate) }
+        }
+        .onReceive(monitor.$tasks) { updateProjectDurations($0) }
         .onChange(of: selectedDate) { date in
+            hoveredBucket = nil
             followsToday = Calendar.current.isDateInToday(date)
             refresh()
         }
-        .onReceive(refreshTimer) { _ in
+        .onReceive(refreshTimer) { tick in
             guard isActive else { return }
+            chartTime = tick
             if followsToday && !Calendar.current.isDateInToday(selectedDate) {
                 selectedDate = Date()
                 return
             }
-            model.refreshUsageStats(period: period, groupBy: groupBy, date: selectedDate)
-            quota.refresh(quotaInterval)
+            refresh()
         }
+    }
+
+    private func setActive(_ active: Bool) {
+        hoveredBucket = nil
+        guard active else {
+            dashboard.hide()
+            quota.cancel()
+            return
+        }
+        chartTime = Date()
+        if followsToday && !Calendar.current.isDateInToday(selectedDate) {
+            selectedDate = chartTime
+        } else { refresh() }
     }
 
     private var quotaInterval: DateInterval {
@@ -82,8 +127,16 @@ struct StatsDashboardView: View {
     }
 
     private func refresh() {
-        model.refreshUsageStats(period: period, groupBy: groupBy, date: selectedDate)
+        guard isActive else { return }
+        updateProjectDurations(monitor.tasks)
+        dashboard.show(period: period, groupBy: groupBy, date: selectedDate)
         quota.refresh(quotaInterval)
+    }
+
+    private func updateProjectDurations(_ tasks: [AgentTaskRecord]) {
+        guard isActive, groupBy == .project else { return }
+        let updated = UsageStats.projectDurations(tasks, in: period.dateInterval(containing: selectedDate))
+        if projectDurations != updated { projectDurations = updated }
     }
 
     // MARK: - Sections
@@ -237,7 +290,7 @@ struct StatsDashboardView: View {
                 metricPicker.frame(width: 230)
             }
             HStack {
-                groupPicker.frame(width: 240)
+                groupPicker.frame(width: 288)
                 Spacer()
             }
             legend
@@ -249,8 +302,8 @@ struct StatsDashboardView: View {
             if snapshot.series.isEmpty || (metric == .speed && snapshot.speed.sampleCount == 0) {
                 emptyChartPlaceholder
             } else {
-                chart
-                    .frame(height: 200)
+                chart.frame(height: 200)
+                bucketReadout
             }
         }
         .padding(14)
@@ -273,6 +326,7 @@ struct StatsDashboardView: View {
                         .fill(paletteColor(index))
                         .frame(width: 8, height: 8)
                     Text(series.displayName)
+                        .truncationMode(.middle).help(series.displayName)
                         .font(.caption2)
                         .foregroundStyle(MonitorTheme.secondaryText)
                         .lineLimit(1)
@@ -291,55 +345,123 @@ struct StatsDashboardView: View {
                 .foregroundStyle(MonitorTheme.secondaryText)
             Text(snapshot.eventCount > 0 && metric == .speed ? "仍可切换查看 Tokens 和费用；缺少耗时不会显示为零速度。" : "继续使用 AI coding agent 后，这里会自动汇总本地日志。")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(MonitorTheme.mutedText)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 200)
     }
 
+    private var inspectedBucket: UsageTrendBucket? {
+        let latest = min(chartTime, snapshot.interval.end.addingTimeInterval(-0.001))
+        return snapshot.bucket(at: hoveredBucket ?? latest, through: chartTime)
+    }
+
+    @ViewBuilder
+    private var bucketReadout: some View {
+        if let bucket = inspectedBucket {
+            HStack(spacing: 10) {
+                Text(bucketLabel(bucket)).fontWeight(.medium)
+                if bucket.isPartial {
+                    Text("统计中").foregroundStyle(Color.accentColor)
+                }
+                Spacer(minLength: 2)
+                Text("\(bucket.tokens.formatted()) Tokens")
+                Divider().frame(height: 12)
+                Text(bucket.costUSD.formatted(.currency(code: "USD").precision(.fractionLength(2...5))))
+                Divider().frame(height: 12)
+                Text(bucket.speed.tokensPerSecond.map { String(format: "%.1f tok/s", $0) } ?? "— tok/s")
+            }.font(.caption).monospacedDigit()
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+                .help("将指针移到图表上，查看该时段所有分组的合计。速度按有效样本的总输出和总耗时计算。")
+        }
+    }
+
+    private func bucketLabel(_ bucket: UsageTrendBucket) -> String {
+        let start = bucket.interval.start
+        if period == .day {
+            let end = min(bucket.interval.end, chartTime)
+            let endLabel = end == snapshot.interval.end ? "24:00" : xAxisLabel(end)
+            let changesOffset = TimeZone.current.secondsFromGMT(for: snapshot.interval.start)
+                != TimeZone.current.secondsFromGMT(for: snapshot.interval.end.addingTimeInterval(-1))
+            func zone(_ date: Date) -> String {
+                guard changesOffset else { return "" }
+                let offset = TimeZone.current.secondsFromGMT(for: date)
+                return String(format: " UTC%@%02d:%02d", offset < 0 ? "-" : "+", abs(offset / 3600), abs(offset / 60) % 60)
+            }
+            if bucket.isPartial { return xAxisLabel(start) + zone(start) + " 至今" }
+            return xAxisLabel(start) + zone(start) + " – " + endLabel + zone(end)
+        }
+        return start.formatted(.dateTime.month().day().weekday())
+    }
+
     private var chart: some View {
-        Chart {
-            ForEach(Array(snapshot.series.enumerated()), id: \.element.id) { index, series in
+        let data = snapshot
+        let selected = inspectedBucket?.interval.start
+        return Chart {
+            if let selected {
+                RuleMark(x: .value("查看时段", selected))
+                    .foregroundStyle(Color.secondary.opacity(0.55))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+            ForEach(Array(data.series.enumerated()), id: \.element.id) { index, series in
                 let color = paletteColor(index)
-                ForEach(series.points) { point in
+                ForEach(series.observedPoints(through: chartTime)) { point in
                     if metric == .speed {
                         if let speed = point.speed.tokensPerSecond {
                             PointMark(x: .value("时间", point.bucketStart), y: .value("tok/s", speed))
                                 .foregroundStyle(color).symbolSize(35)
                         }
                     } else {
-                    LineMark(
-                        x: .value("时间", point.bucketStart),
-                        y: .value(metric.displayName, yValue(point)),
-                        series: .value("序列", series.key)
-                    )
-                    .interpolationMethod(.linear)
-                    .lineStyle(StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
-                    // Explicit color — chartForegroundStyleScale alone often falls back
-                    // to a single accent when marks lack foregroundStyle(by:).
-                    .foregroundStyle(color)
-                    .symbol(by: .value("序列", series.key))
-                    .symbolSize(0)
+                        LineMark(
+                            x: .value("时间", point.bucketStart),
+                            y: .value(metric.displayName, yValue(point)),
+                            series: .value("序列", series.key)
+                        )
+                        .interpolationMethod(.linear)
+                        .lineStyle(StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
+                        // Explicit color — chartForegroundStyleScale alone often falls back
+                        // to a single accent when marks lack foregroundStyle(by:).
+                        .foregroundStyle(color)
+                        .symbol(by: .value("序列", series.key))
+                        .symbolSize(0)
 
-                    AreaMark(
-                        x: .value("时间", point.bucketStart),
-                        yStart: .value(metric.displayName, 0),
-                        yEnd: .value(metric.displayName, yValue(point)),
-                        series: .value("序列", series.key)
-                    )
-                    .interpolationMethod(.linear)
-                    .foregroundStyle(color.opacity(0.08))
+                        AreaMark(
+                            x: .value("时间", point.bucketStart),
+                            yStart: .value(metric.displayName, 0),
+                            yEnd: .value(metric.displayName, yValue(point)),
+                            series: .value("序列", series.key)
+                        )
+                        .interpolationMethod(.linear)
+                        .foregroundStyle(color.opacity(0.08))
+                        if point.bucketStart == selected {
+                            PointMark(x: .value("时间", point.bucketStart), y: .value(metric.displayName, yValue(point)))
+                                .foregroundStyle(color).symbolSize(38)
+                        }
                     }
                 }
             }
         }
-        .chartXScale(domain: snapshot.interval.start...snapshot.interval.end)
+        .chartXScale(domain: data.interval.start...data.interval.end)
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                let frame = geometry[proxy.plotAreaFrame]
+                Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
+                    var next: Date?
+                    if case let .active(location) = phase, frame.contains(location),
+                       let date: Date = proxy.value(atX: location.x - frame.minX) {
+                        next = data.bucket(at: date, through: chartTime)?.interval.start
+                    }
+                    if next != hoveredBucket { hoveredBucket = next }
+                }
+            }
+        }
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: xAxisDesiredCount)) { value in
                 AxisGridLine()
                 AxisTick()
                 AxisValueLabel {
-                    if let date = value.as(Date.self) {
+                    if let date = value.as(Date.self), date < data.interval.end {
                         Text(xAxisLabel(date))
                             .font(.caption2)
                     }
@@ -365,16 +487,22 @@ struct StatsDashboardView: View {
     }
 
     private var breakdownCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let durations = groupBy == .project ? projectDurations : [:]
+        return VStack(alignment: .leading, spacing: 10) {
             Text({
                 switch groupBy {
                 case .agent: return "按 Agent 明细"
+                case .project: return "按项目明细"
                 case .model: return "按模型明细"
                 case .provider: return "按中转站明细"
                 }
             }())
                 .font(.headline)
 
+            if groupBy == .project {
+                Text("按工作目录分组，缺少目录的记录单列。用时仅合计本机任务历史中有起止时间的已结束轮次，含等待，并行轮次分别计算。")
+                    .font(.caption).foregroundStyle(MonitorTheme.secondaryText)
+            }
             if snapshot.breakdown.isEmpty {
                 Text("暂无数据")
                     .font(.subheadline)
@@ -382,12 +510,12 @@ struct StatsDashboardView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 12)
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     breakdownHeader
                     Divider()
-                    ForEach(Array(snapshot.breakdown.enumerated()), id: \.element.id) { index, item in
-                        breakdownRow(item, index: index)
-                        if index < snapshot.breakdown.count - 1 {
+                    ForEach(snapshot.breakdown) { item in
+                        breakdownRow(item, duration: durations[item.key])
+                        if item.id != snapshot.breakdown.last?.id {
                             Divider().opacity(0.5)
                         }
                     }
@@ -422,11 +550,12 @@ struct StatsDashboardView: View {
         .padding(.vertical, 6)
     }
 
-    private func breakdownRow(_ item: UsageBreakdownItem, index: Int) -> some View {
+    private func breakdownRow(_ item: UsageBreakdownItem, duration: TimeInterval?) -> some View {
         let share = snapshot.totalTokens > 0
             ? Double(item.tokens) / Double(snapshot.totalTokens)
             : 0
-        let seriesIndex = snapshot.series.firstIndex(where: { $0.key == item.key }) ?? index
+        let seriesIndex = snapshot.series.firstIndex(where: { $0.key == item.key })
+            ?? snapshot.series.firstIndex(where: { $0.key == "__other__" }) ?? 0
         return HStack(alignment: .center, spacing: 8) {
             HStack(spacing: 6) {
                 Circle()
@@ -434,11 +563,14 @@ struct StatsDashboardView: View {
                     .frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.displayName)
-                        .lineLimit(1)
-                    if groupBy != .model, item.modelCount > 1 {
+                        .lineLimit(1).truncationMode(.middle).help(item.displayName)
+                    if groupBy == .project {
+                        Text(duration.map { "累计用时 " + SessionPresentation.duration($0) } ?? "暂无完整计时")
+                            .font(.caption2).foregroundStyle(MonitorTheme.mutedText)
+                    } else if groupBy != .model, item.modelCount > 1 {
                         Text("\(item.modelCount) 个模型")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(MonitorTheme.mutedText)
                     }
                 }
             }
@@ -454,13 +586,14 @@ struct StatsDashboardView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Text(formatUSD(item.costUSD))
                     .monospacedDigit()
+                    .foregroundStyle(MonitorTheme.primaryText)
                 if let rate = item.rateLabel, !rate.isEmpty {
                     Text(rate)
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(MonitorTheme.secondaryText)
                         .lineLimit(2)
                         .multilineTextAlignment(.trailing)
-                        .help("费用所用费率（USD / 百万 tokens）：输入/输出 · 作用域")
+                        .help("\(rate)\n按每百万 Tokens 的输入价 / 输出价显示，单位为美元。默认估算表示未匹配到目录单价。")
                 }
             }
             .frame(width: 148, alignment: .trailing)
@@ -478,7 +611,7 @@ struct StatsDashboardView: View {
     // MARK: - Helpers
 
     private var rangeLabel: String {
-        let interval = snapshot.interval
+        let interval = period.dateInterval(containing: selectedDate)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         switch period {

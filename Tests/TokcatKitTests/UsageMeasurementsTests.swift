@@ -92,6 +92,43 @@ final class UsageMeasurementsTests: XCTestCase {
         let dst = UsageStats.snapshot(events: [event], period: .day, groupBy: .model, now: dstDay, calendar: la)
         XCTAssertEqual(dst.series.first?.points.count, 23)
     }
+    func testQuotaReadsSameSecondUpdatesInOrderAndInvalidatesReplacedLogs() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("a.jsonl")
+        let reader = CodexQuotaHistoryReader(directories: [directory])
+        let interval = DateInterval(start: start, duration: 120)
+        func line(_ second: Int, _ percent: Int, _ output: Int) -> String {
+            let stamp = ISO8601DateFormatter().string(from: start.addingTimeInterval(Double(second)))
+            return #"{"type":"event_msg","timestamp":"\#(stamp)","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":\#(output)}},"rate_limits":{"secondary":{"used_percent":\#(percent),"window_minutes":10080,"resets_at":1710000000}}}}"# + "\n"
+        }
+        let header = #"{"type":"session_meta","payload":{"id":"one","model_provider":"openai"}}"# + "\n"
+        let seed = header + line(0, 10, 90) + line(1, 11, 99)
+        try Data(seed.utf8).write(to: file)
+        XCTAssertEqual(try reader.read(in: interval).first?.tokens.total, 9)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((line(1, 11, 100) + line(1, 12, 100)).utf8))
+        try handle.close()
+        let appended = try reader.read(in: interval)
+        XCTAssertEqual(appended.first?.tokens.total, 10)
+        XCTAssertEqual(appended.first?.percentagePoints, 2)
+        // A second copy of this rollout must not change the observed window.
+        let copy = directory.appendingPathComponent("copy.jsonl")
+        try FileManager.default.copyItem(at: file, to: copy)
+        XCTAssertEqual(try reader.read(in: interval), appended)
+        try FileManager.default.removeItem(at: copy)
+        // A larger in-place rewrite must not reuse the old counter baseline.
+        let fresh = header + line(0, 8, 1) + line(1, 9, 4)
+        try Data((fresh + String(repeating: "{}\n", count: 200)).utf8).write(to: file)
+        XCTAssertEqual(try reader.read(in: interval).first?.tokens.total, 3)
+        try Data(seed.utf8).write(to: file, options: .atomic)
+        XCTAssertEqual(try reader.read(in: interval).first?.tokens.total, 9)
+        try Data((header + line(0, 8, 1)).utf8).write(to: file)
+        XCTAssertTrue(try reader.read(in: interval).isEmpty)
+    }
+
     func testReaderDeduplicatesCumulativeCountersAndHandlesPartialAppend() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

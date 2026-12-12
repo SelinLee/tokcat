@@ -6,18 +6,32 @@ import SQLite3
 public final class CodexWorkTaskReader: ExternalTaskReader {
     public static let sessionIDPrefix = "work:chatgpt:"
     public static var defaultDatabaseURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sqlite/codex-dev.db")
+        databaseURL(in: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex"))
     }
 
-    private let databaseURL: URL
+    private let databaseOverride: URL?
+    private let codexRoot: URL
     public private(set) var isAvailable = false
+    var desktopLaunchDate: Date?
 
-    public init(databaseURL: URL = defaultDatabaseURL) { self.databaseURL = databaseURL }
+    public init(databaseURL: URL? = nil,
+                codexRoot: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")) {
+        databaseOverride = databaseURL
+        self.codexRoot = codexRoot
+    }
+
+    private static func databaseURL(in codexRoot: URL) -> URL {
+        let directory = codexRoot.appendingPathComponent("sqlite", isDirectory: true)
+        let production = directory.appendingPathComponent("codex.db")
+        return FileManager.default.fileExists(atPath: production.path)
+            ? production : directory.appendingPathComponent("codex-dev.db")
+    }
 
     func managesSession(_ id: String) -> Bool { id.hasPrefix(Self.sessionIDPrefix) }
 
     public func poll(now: Date = Date()) -> [AgentTaskRecord] {
         isAvailable = false
+        let databaseURL = databaseOverride ?? Self.databaseURL(in: codexRoot)
         var db: OpaquePointer?
         guard sqlite3_open_v2(databaseURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
             if let db { sqlite3_close(db) }
@@ -40,17 +54,38 @@ public final class CodexWorkTaskReader: ExternalTaskReader {
         let status = columns.contains("chatgpt_async_status") ? "chatgpt_async_status" : "NULL"
         let recency = columns.contains("source_recency_at") ? "COALESCE(source_recency_at,0)" : "0"
         let present = columns.contains("missing_candidate") ? "AND missing_candidate = 0" : ""
+        // Current clients can publish an active turn independently of a null
+        // catalog status. Scope it to the same account, user and client launch.
+        var probe: OpaquePointer?
+        let hasActiveTurns = desktopLaunchDate != nil && sqlite3_prepare_v2(db,
+            "SELECT profile,account_id,user_id,thread_id,observed_at_ms FROM active_chat_turns LIMIT 0",
+            -1, &probe, nil) == SQLITE_OK
+        sqlite3_finalize(probe)
+        let join = hasActiveTurns ? """
+            LEFT JOIN (SELECT 'chatgpt:' || account_id || ':' || user_id AS owner, thread_id AS active_id,
+                              MAX(observed_at_ms) / 1000.0 AS observed
+                       FROM active_chat_turns WHERE observed_at_ms BETWEEN ?2 AND ?3 AND profile = ?4 GROUP BY owner,active_id) a
+            ON a.owner = host_id AND a.active_id = thread_id
+            """ : ""
+        let activity = hasActiveTurns ? "a.observed" : "NULL"
+        let updated = "MAX(source_updated_at,\(recency),COALESCE(\(activity),0))"
         let query = """
-            SELECT host_id, thread_id, display_title, MAX(source_updated_at,\(recency)), \(status)
-            FROM local_thread_catalog
+            SELECT host_id, thread_id, display_title, \(updated), \(status), \(activity)
+            FROM local_thread_catalog \(join)
             WHERE source_kind = 'chatgpt' AND conversation_origin IN ('tpp','flora') \(present)
-                AND MAX(source_updated_at,\(recency)) > ?
-            ORDER BY MAX(source_updated_at,\(recency)) DESC, host_id, thread_id LIMIT 500
+                AND \(updated) > ?1
+            ORDER BY \(updated) DESC, host_id, thread_id LIMIT 500
             """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_double(statement, 1, now.addingTimeInterval(-7 * 86_400).timeIntervalSince1970)
+        if hasActiveTurns, let desktopLaunchDate {
+            sqlite3_bind_double(statement, 2, desktopLaunchDate.timeIntervalSince1970 * 1000)
+            sqlite3_bind_double(statement, 3, now.timeIntervalSince1970 * 1000)
+            let profile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Codex").path
+            sqlite3_bind_text(statement, 4, profile, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }
         func string(_ column: Int32) -> String? {
             sqlite3_column_text(statement, column).map { String(cString: $0) }
         }
@@ -68,7 +103,11 @@ public final class CodexWorkTaskReader: ExternalTaskReader {
             // Verified in desktop 26.1013: STREAMING=3, UNREAD=4,
             // REALTIME=5, REALTIME_BUSY=6, REALTIME_BACKGROUND=7.
             // REALTIME alone does not prove work; null/unknown never proves an end.
-            switch rawStatus {
+            // A newer catalog observation (e.g. an unread result) supersedes
+            // an earlier active turn. Membership alone never implies completion.
+            let activeObservation = sqlite3_column_type(statement, 5) != SQLITE_NULL
+                && (rawStatus != 4 || sqlite3_column_double(statement, 5) >= timestamp)
+            switch activeObservation ? 3 : rawStatus {
             case 3, 6, 7: state = .running
             case 4: state = .completed
             default: state = .unknown

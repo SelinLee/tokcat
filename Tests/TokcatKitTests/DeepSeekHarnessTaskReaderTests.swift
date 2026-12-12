@@ -75,7 +75,7 @@ final class DeepSeekHarnessTaskReaderTests: XCTestCase {
 
     func testOpenStepReportsRunningWithTitleModelAndProject() throws {
         let now = Date()
-        let url = try writeSession(id: "session-a", steps: 7, openStep: true, modifiedAt: now.addingTimeInterval(-5))
+        _ = try writeSession(id: "session-a", steps: 7, openStep: true, modifiedAt: now.addingTimeInterval(-5))
         let records = makeReader().poll(now: now)
         XCTAssertEqual(records.count, 1)
         let record = try XCTUnwrap(records.first)

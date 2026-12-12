@@ -1,14 +1,25 @@
+import CryptoKit
 import Foundation
 
 /// On-demand, file-only history. Retains compact counters, never conversation bodies.
 /// Reads are serialized by a lock, including access to the compact file cache.
 public final class CodexQuotaHistoryReader: @unchecked Sendable {
     private let lock = NSLock()
-    private struct FileCache {
-        var size: Int
-        var modified: Date
-        var samples: [QuotaObservation]
+    private struct FileVersion: Equatable {
+        let identifier: NSObject?
+        let size: Int
+        let modified: Date
     }
+    private struct FileCache {
+        let version: FileVersion
+        let cursor: UInt64
+        let fingerprint: SHA256.Digest
+        let parser: Parser
+        let samples: [QuotaObservation]
+    }
+    private static let fileKeys: Set<URLResourceKey> = [
+        .isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .fileResourceIdentifierKey
+    ]
     private let directories: [URL]
     private var cache: [String: FileCache] = [:]
     public init(directories: [URL] = CodexLocalUsageReader.defaultDirectories()) { self.directories = directories }
@@ -19,24 +30,33 @@ public final class CodexQuotaHistoryReader: @unchecked Sendable {
         var observations: [QuotaObservation] = []
         var seen = Set<String>()
         for directory in directories {
+            try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: directory.path) else { continue }
             var enumerationError: Error?
             guard let files = FileManager.default.enumerator(at: directory,
-                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+                includingPropertiesForKeys: Array(Self.fileKeys),
                 options: [.skipsHiddenFiles], errorHandler: { _, error in enumerationError = error; return false }) else { continue }
             for case let url as URL in files where url.pathExtension == "jsonl" {
-                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
-                guard values.isRegularFile == true, let size = values.fileSize, let modified = values.contentModificationDate else { continue }
-                seen.insert(url.path)
+                try Task.checkCancellation()
+                let values = try url.resourceValues(forKeys: Self.fileKeys)
+                guard values.isRegularFile == true, let size = values.fileSize, size >= 0,
+                      let modified = values.contentModificationDate else { continue }
+                let path = url.path
+                seen.insert(path)
                 // A file older than the range cannot contain newer local observations.
                 guard modified >= interval.start else { continue }
+                let version = FileVersion(identifier: values.fileResourceIdentifier as? NSObject,
+                                          size: size, modified: modified)
                 let entry: FileCache
-                if let saved = cache[url.path], saved.size == size, saved.modified == modified { entry = saved }
-                else {
-                    entry = FileCache(size: size, modified: modified, samples: try readFile(url))
-                    cache[url.path] = entry
+                if let saved = cache[path], saved.version == version {
+                    entry = saved
+                } else {
+                    entry = try readFile(url, version: version, saved: cache[path])
+                    cache[path] = entry
                 }
-                observations += entry.samples.filter { $0.date >= interval.start && $0.date < interval.end }
+                for sample in entry.samples where sample.date >= interval.start && sample.date < interval.end {
+                    observations.append(sample)
+                }
             }
             if let enumerationError { throw enumerationError }
         }
@@ -44,26 +64,64 @@ public final class CodexQuotaHistoryReader: @unchecked Sendable {
         return QuotaEfficiency.daily(observations)
     }
 
-    private func readFile(_ url: URL) throws -> [QuotaObservation] {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var result: [QuotaObservation] = []
-        var pending = Data()
-        var discard = false
-        var previous: UsageTokenCounts?
-        var session = url.deletingPathExtension().lastPathComponent
+    /// Rollouts normally grow by appending complete lines. A replacement,
+    /// truncation, or changed boundary invalidates both counters and samples.
+    /// Only fingerprints are retained, never the tool output near a cursor.
+    private func readFile(_ url: URL, version: FileVersion, saved: FileCache?) throws -> FileCache {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var start: UInt64 = 0
+        var parser = Parser(session: url.deletingPathExtension().lastPathComponent)
+        var samples: [QuotaObservation] = []
+        if let saved, saved.cursor > 0, let identifier = version.identifier,
+           saved.version.identifier == identifier, version.size > saved.version.size,
+           version.modified >= saved.version.modified,
+           try fingerprint(file, through: saved.cursor) == saved.fingerprint {
+            start = saved.cursor
+            parser = saved.parser
+            samples = saved.samples
+        }
+        let cursor = try JSONLStream.scan(file, from: start, to: UInt64(version.size),
+                                          maxLineBytes: 1_048_576) { data, _ in
+            parser.process(data, into: &samples)
+        }
+        try Task.checkCancellation()
+        return FileCache(version: version, cursor: cursor, fingerprint: try fingerprint(file, through: cursor),
+                         parser: parser, samples: samples)
+    }
+
+    private func fingerprint(_ file: FileHandle, through end: UInt64) throws -> SHA256.Digest {
+        var digest = SHA256()
+        let length = min(end, 2_048)
+        for offset in end > length ? [0, end - length] : [0] where length > 0 {
+            try file.seek(toOffset: offset)
+            guard let data = try file.read(upToCount: Int(length)), data.count == Int(length) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            digest.update(data: data)
+        }
+        return digest.finalize()
+    }
+
+    private struct Parser {
+        private static let markers = ["\"token_count\"", "\"session_meta\"", "\"turn_context\""].map { Data($0.utf8) }
+        var session: String
+        var previous: CodexRolloutUsage.Counts?
         var provider: String?
         var model = "未知模型"
-        let formatter = ISO8601DateFormatter()
-        let plainFormatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        func process(_ data: Data) {
-            guard data.range(of: Data("\"token_count\"".utf8)) != nil || data.range(of: Data("\"session_meta\"".utf8)) != nil || data.range(of: Data("\"turn_context\"".utf8)) != nil else { return }
+        var lastDate: Date?
+        var ordinal = 0
+
+        mutating func process(_ data: Data, into result: inout [QuotaObservation]) {
+            guard Self.markers.contains(where: { data.range(of: $0) != nil }) else { return }
             guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let payload = root["payload"] as? [String: Any] else { return }
             if root["type"] as? String == "session_meta" {
-                session = payload["id"] as? String ?? session
+                if let id = payload["id"] as? String, id != session { self = Parser(session: id) }
                 provider = payload["model_provider"] as? String
+                if let name = payload["model"] as? String, !name.isEmpty {
+                    model = ModelNameFormatting.shortDisplayName(name)
+                }
                 return
             }
             if root["type"] as? String == "turn_context" {
@@ -75,22 +133,23 @@ public final class CodexQuotaHistoryReader: @unchecked Sendable {
             guard root["type"] as? String == "event_msg", payload["type"] as? String == "token_count",
                   provider == nil || provider == "openai",
                   let timestamp = root["timestamp"] as? String,
-                  let date = formatter.date(from: timestamp) ?? plainFormatter.date(from: timestamp) else { return }
+                  let date = AgentDateParsing.parseISO8601(timestamp) else { return }
             var delta = UsageTokenCounts()
-            if let info = payload["info"] as? [String: Any], let total = info["total_token_usage"] as? [String: Any] {
-                func count(_ key: String) -> Int { max(0, (total[key] as? NSNumber)?.intValue ?? 0) }
-                let input = count("input_tokens"), cached = min(input, count("cached_input_tokens"))
-                let counts = UsageTokenCounts(input: input - cached, cacheRead: cached, output: count("output_tokens"))
-                if let previous, counts.total >= previous.total {
-                    delta = counts.delta(from: previous)
-                } else if previous == nil, let last = info["last_token_usage"] as? [String: Any],
-                          (last["input_tokens"] as? NSNumber)?.intValue == input,
-                          (last["output_tokens"] as? NSNumber)?.intValue == counts.output {
-                    // A fresh session's first request can count against a global quota baseline.
-                    // A resumed/truncated log's lifetime total must never be imported as a delta.
-                    delta = counts
+            if let info = payload["info"] as? [String: Any],
+               let total = CodexRolloutUsage.Counts(info["total_token_usage"]) {
+                var change: CodexRolloutUsage.Counts?
+                if let previous {
+                    change = total.delta(from: previous)
+                } else if let last = CodexRolloutUsage.Counts(info["last_token_usage"]),
+                          last.input == total.input, last.output == total.output {
+                    // A resumed log's lifetime total must never be imported as a delta.
+                    change = total
                 }
-                previous = counts
+                if let change {
+                    let cached = min(change.input, change.cached)
+                    delta = UsageTokenCounts(input: change.input - cached, cacheRead: cached, output: change.output)
+                }
+                previous = total
             }
             var windows: [CodexUsageWindowKind: QuotaObservation.Window] = [:]
             let limits = payload["rate_limits"] as? [String: Any]
@@ -105,22 +164,14 @@ public final class CodexQuotaHistoryReader: @unchecked Sendable {
                     windows[kind] = .init(percent: percent, reset: reset, seconds: Int(minutes * 60))
                 }
             }
-            result.append(.init(date: date, id: "\(session)|\(timestamp)", tokens: delta,
-                                windows: windows, plan: limits?["plan_type"] as? String, model: model))
+            // Several counter updates and a quota-only update can share
+            // a timestamp. Keep their order and deduplicate copied rollouts.
+            ordinal = date == lastDate ? ordinal + 1 : 0
+            lastDate = date
+            let suffix = ordinal == 0 ? "" : String(format: "|%010ld", ordinal)
+            let id = "\(session)|\(date.timeIntervalSince1970.bitPattern)\(suffix)"
+            result.append(.init(date: date, id: id, tokens: delta, windows: windows,
+                                plan: limits?["plan_type"] as? String, model: model))
         }
-        while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
-            for part in chunk.split(separator: 10, omittingEmptySubsequences: false).enumerated() {
-                if part.offset > 0 {
-                    if !discard { process(pending) }
-                    pending.removeAll(keepingCapacity: true); discard = false
-                }
-                if !discard {
-                    if pending.count + part.element.count <= 1_048_576 { pending.append(contentsOf: part.element) }
-                    else { pending.removeAll(keepingCapacity: true); discard = true }
-                }
-            }
-        }
-        // Ignore an unfinished final record until its newline is written.
-        return result
     }
 }

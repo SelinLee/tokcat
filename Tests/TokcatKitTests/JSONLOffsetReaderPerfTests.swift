@@ -26,6 +26,24 @@ final class JSONLOffsetReaderPerfTests: XCTestCase {
         return file
     }
 
+    func testNormalizationPreservesLegacyPathsAndOpaqueSpanSuffixes() {
+        for root in ["/Users/demo", "/private/var/tmp", "/var/tmp", "/tmp", "relative", "~/Documents", "/"] {
+            for folder in [".claude", ".codex", "中文/工具", "a/..", "a/./b", "a//b", "...", "", "a b"] {
+                for file in ["session.jsonl", "trace.json", ".", "..", ""] {
+                    let path = root + "/" + folder + "/" + file
+                    let expected = (path as NSString).standardizingPath
+                    for suffix in ["", "#span/../with//slashes"] {
+                        XCTAssertEqual(JSONLOffsetReader.normalizePath(path + suffix), expected + suffix, path)
+                    }
+                }
+            }
+        }
+        let path = tempDir.appendingPathComponent("test.jsonl").path
+        let alternative = tempDir.path + "/./test.jsonl"
+        let reader = JSONLOffsetReader(initialOffsets: [path: 10, alternative: 12])
+        XCTAssertEqual(reader.currentOffsets, [JSONLOffsetReader.normalizePath(path): 12])
+    }
+
     func testEnumerateCachesRepeatedWalks() throws {
         _ = try writeJSONL(name: "a.jsonl", lines: [#"{"x":1}"#])
         _ = try writeJSONL(name: "b.jsonl", lines: [#"{"x":2}"#])

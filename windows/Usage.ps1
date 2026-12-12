@@ -10,6 +10,17 @@ function Get-UsagePricePath([string]$BaseDirectory, [string]$LocalDirectory, [bo
     return $defaultPath
 }
 
+# ConvertFrom-Json may already have parsed ISO strings to DateTime. Formatting
+# those as strings again drops the UTC offset and can move a row to another day.
+function ConvertTo-UsageTimestamp($Value) {
+    if ($Value -is [datetimeoffset]) { return $Value }
+    if ($Value -is [datetime]) { return [datetimeoffset]::new($Value) }
+    $parsed = [datetimeoffset]::MinValue
+    if ([datetimeoffset]::TryParse([string]$Value, [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::AssumeLocal, [ref]$parsed)) { return $parsed }
+    return $null
+}
+
 function Get-UsageNumber($Object, [string]$Name) {
     $value = Get-Field $Object $Name
     if ($value -isnot [ValueType] -or $value -is [bool]) { return $null }
@@ -56,10 +67,24 @@ function Find-UsagePrice([object[]]$Prices, [string]$Model, [string]$Provider) {
     return $best
 }
 
-function Get-CodexUsage([string]$CodexHome, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now) {
+# One lookup per refresh, shared by every source in the combined view.
+# Misses are cached too. A later refresh always reloads the user price file.
+function New-UsagePriceLookup([string]$Path) {
+    return @{ Prices = @(Get-PriceCatalog $Path); Matches = @{} }
+}
+
+function Get-CachedUsagePrice([hashtable]$Lookup, [string]$Model, [string]$Provider) {
+    $key = $Model + [char]0 + $Provider
+    if (-not $Lookup.Matches.ContainsKey($key)) {
+        $Lookup.Matches[$key] = Find-UsagePrice $Lookup.Prices $Model $Provider
+    }
+    return $Lookup.Matches[$key]
+}
+
+function Get-CodexUsage([string]$CodexHome, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now, [hashtable]$PriceLookup = $null) {
     $days = [math]::Max(1, [math]::Min(30, $Days))
     $start = $Now.LocalDateTime.Date.AddDays(1 - $days)
-    $prices = @(Get-PriceCatalog $PricePath)
+    if ($null -eq $PriceLookup) { $PriceLookup = New-UsagePriceLookup $PricePath }
     if (-not ('TokcatCodexLogReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CodexLogReader.cs') }
     $observations = New-Object 'System.Collections.Generic.List[object]'; $readErrors = 0; $filesScanned = 0
     foreach ($folder in @('sessions','archived_sessions')) {
@@ -72,25 +97,35 @@ function Get-CodexUsage([string]$CodexHome, [int]$Days, [string]$PricePath, [dat
                     if (-not ($line.Contains('"session_meta"') -or $line.Contains('"turn_context"') -or $line.Contains('"token_count"'))) { continue }
                     try { $row = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
                     $type = Get-Field $row 'type'; $payload = Get-Field $row 'payload'
-                    if ($type -eq 'session_meta') { $id = Get-Field $payload 'id'; if (-not $id) { $id = Get-Field $payload 'session_id' }; $provider = [string](Get-Field $payload 'model_provider'); continue }
+                    if ($type -eq 'session_meta') {
+                        $id = Get-Field $payload 'id'
+                        if (-not $id) { $id = Get-Field $payload 'session_id' }
+                        $provider = [string](Get-Field $payload 'model_provider')
+                        $model = [string](Get-Field $payload 'model')
+                        continue
+                    }
                     if ($type -eq 'turn_context') { $nextModel = Get-Field $payload 'model'; if ($nextModel -is [string]) { $model = $nextModel }; continue }
                     if ($type -ne 'event_msg' -or (Get-Field $payload 'type') -ne 'token_count' -or -not $id) { continue }
-                    $time = [datetimeoffset]::MinValue
-                    if (-not [datetimeoffset]::TryParse([string](Get-Field $row 'timestamp'), [ref]$time) -or $time -gt $Now.AddMinutes(5)) { continue }
+                    $time = ConvertTo-UsageTimestamp (Get-Field $row 'timestamp')
+                    if ($null -eq $time -or $time -gt $Now.AddMinutes(5)) { continue }
                     $info = Get-Field $payload 'info'; $totals = Get-UsageCounts (Get-Field $info 'total_token_usage')
                     if ($null -eq $totals) { continue }
                     $last = Get-UsageCounts (Get-Field $info 'last_token_usage')
-                    $observations.Add([pscustomobject]@{ Id=[string]$id; At=$time; Model=$model; Provider=$provider; Total=$totals; Last=$last })
+                    $observations.Add([pscustomobject]@{ Id=[string]$id; At=$time; Sequence=$observations.Count; Model=$model; Provider=$provider; Total=$totals; Last=$last })
                 }
                 $filesScanned++
             } catch { $readErrors++ }
         }
     }
-    $groups = @{}; $baseline = @{}; $seen = @{}
-    foreach ($entry in @($observations | Sort-Object Id, At)) {
-        $identity = $entry.Id + '|' + $entry.At.ToUniversalTime().ToString('o')
-        if ($seen.ContainsKey($identity)) { continue }; $seen[$identity] = $true
-        $old = $baseline[$entry.Id]; $counts = $entry.Total
+    $groups = @{}
+    $baseline = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in @($observations | Sort-Object Id, At, Sequence)) {
+        $counts = $entry.Total
+        $identity = $entry.Id + '|' + $entry.At.ToUniversalTime().ToString('o') + '|' + $counts.Input + '|' + $counts.Cache + '|' + $counts.Output
+        if (-not $seen.Add($identity)) { continue }
+        $old = $null
+        $null = $baseline.TryGetValue($entry.Id, [ref]$old)
         $delta = $null
         if ($old -and $counts.Input -ge $old.Input -and $counts.Cache -ge $old.Cache -and $counts.Output -ge $old.Output) {
             $delta = [pscustomobject]@{ Input=$counts.Input - $old.Input; Cache=$counts.Cache - $old.Cache; Output=$counts.Output - $old.Output }
@@ -102,19 +137,21 @@ function Get-CodexUsage([string]$CodexHome, [int]$Days, [string]$PricePath, [dat
         $key = $day + "`n" + $modelName + "`n" + $providerName
         if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Date=$day; Source='Codex'; Model=$modelName; Provider=$providerName; Input=[long]0; Cache=[long]0; CacheWrite=[long]0; Output=[long]0; EstimatedUSD=[double]0; UnpricedTokens=[long]0 } }
         $group = $groups[$key]; $group.Input += $delta.Input; $group.Cache += $delta.Cache; $group.Output += $delta.Output
-        $price = Find-UsagePrice $prices $entry.Model $entry.Provider
+        $price = Get-CachedUsagePrice $PriceLookup $entry.Model $entry.Provider
         if ($null -eq $price) { $group.UnpricedTokens += $delta.Input + $delta.Cache + $delta.Output }
         else { $group.EstimatedUSD += ($delta.Input * $price.Input + $delta.Cache * $price.Cache + $delta.Output * $price.Output) / 1000000.0 }
     }
     return [pscustomobject]@{ Days=$days; Start=$start.ToString('yyyy-MM-dd'); End=$Now.LocalDateTime.ToString('yyyy-MM-dd'); Rows=@($groups.Values | Sort-Object Date, Model, Provider); FilesScanned=$filesScanned; ReadErrors=$readErrors }
 }
 
-function Get-ClaudeUsage([string]$UserDirectory, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now) {
+function Get-ClaudeUsage([string]$UserDirectory, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now, [hashtable]$PriceLookup = $null) {
     $days = [math]::Max(1, [math]::Min(30, $Days)); $start = $Now.LocalDateTime.Date.AddDays(1 - $days)
-    $prices = @(Get-PriceCatalog $PricePath)
+    if ($null -eq $PriceLookup) { $PriceLookup = New-UsagePriceLookup $PricePath }
     if (-not ('TokcatCodexLogReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CodexLogReader.cs') }
     $root = Join-Path (Join-Path $UserDirectory '.claude') 'projects'
-    $requests = @{}; $readErrors = 0; $filesScanned = 0
+    $requests = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $priorRequests = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $readErrors = 0; $filesScanned = 0
     if (Test-Path -LiteralPath $root) {
         foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.jsonl' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $start })) {
             $lineNumber = 0
@@ -126,8 +163,8 @@ function Get-ClaudeUsage([string]$UserDirectory, [int]$Days, [string]$PricePath,
                     if ((Get-Field $row 'type') -ne 'assistant') { continue }
                     $message = Get-Field $row 'message'; $model = Get-Field $message 'model'; $usage = Get-Field $message 'usage'
                     if ($model -isnot [string] -or -not $model -or $null -eq $usage) { continue }
-                    $at = [datetimeoffset]::MinValue
-                    if (-not [datetimeoffset]::TryParse([string](Get-Field $row 'timestamp'), [ref]$at) -or $at.LocalDateTime -lt $start -or $at -gt $Now) { continue }
+                    $at = ConvertTo-UsageTimestamp (Get-Field $row 'timestamp')
+                    if ($null -eq $at -or $at -gt $Now) { continue }
                     $values = @{}; $valid = $true
                     foreach ($field in @('input_tokens','cache_read_input_tokens','cache_creation_input_tokens','output_tokens')) {
                         $raw = Get-Field $usage $field; $count = Get-UsageNumber $usage $field
@@ -138,19 +175,30 @@ function Get-ClaudeUsage([string]$UserDirectory, [int]$Days, [string]$PricePath,
                     $id = Get-Field $message 'id'; if (-not $id) { $id = Get-Field $row 'uuid' }; if (-not $id) { $id = $file.FullName + ':' + $lineNumber }
                     $total = $values.input_tokens + $values.cache_read_input_tokens + $values.cache_creation_input_tokens + $values.output_tokens
                     if ($total -eq 0) { continue }
-                    $old = $requests[[string]$id]
-                    if ($old) {
+                    $id = ([string]$id).Trim()
+                    if ($id.StartsWith('session:', [StringComparison]::OrdinalIgnoreCase)) { $id = $id.Substring(8).Trim() }
+                    if (-not $id) { $id = $file.FullName + ':' + $lineNumber }
+                    $requestKey = $model + [char]0 + $id
+                    # Anchor to the earliest valid usage report, even if the update
+                    # arrives after midnight or the files are enumerated in reverse.
+                    if ($at.LocalDateTime -lt $start) {
+                        $null = $priorRequests.Add($requestKey)
+                        $null = $requests.Remove($requestKey)
+                        continue
+                    }
+                    if ($priorRequests.Contains($requestKey)) { continue }
+                    $old = $null
+                    if ($requests.TryGetValue($requestKey, [ref]$old)) {
                         # A streamed update can omit or temporarily reduce a field.
                         # Preserve the largest observed cumulative value per request.
-                        if ($old.Model -ne $model) { continue }
                         $values.input_tokens = [math]::Max($values.input_tokens, $old.Input)
                         $values.cache_read_input_tokens = [math]::Max($values.cache_read_input_tokens, $old.Cache)
                         $values.cache_creation_input_tokens = [math]::Max($values.cache_creation_input_tokens, $old.CacheWrite)
                         $values.output_tokens = [math]::Max($values.output_tokens, $old.Output)
-                        if ($old.At -gt $at) { $at = $old.At }
+                        if ($old.At -lt $at) { $at = $old.At }
                         $total = $values.input_tokens + $values.cache_read_input_tokens + $values.cache_creation_input_tokens + $values.output_tokens
                     }
-                    $requests[[string]$id] = [pscustomobject]@{ At=$at; Model=$model; Input=$values.input_tokens; Cache=$values.cache_read_input_tokens; CacheWrite=$values.cache_creation_input_tokens; Output=$values.output_tokens; Total=$total }
+                    $requests[$requestKey] = [pscustomobject]@{ At=$at; Model=$model; Input=$values.input_tokens; Cache=$values.cache_read_input_tokens; CacheWrite=$values.cache_creation_input_tokens; Output=$values.output_tokens; Total=$total }
                 }
                 $filesScanned++
             } catch { $readErrors++ }
@@ -161,7 +209,7 @@ function Get-ClaudeUsage([string]$UserDirectory, [int]$Days, [string]$PricePath,
         $day = $entry.At.LocalDateTime.ToString('yyyy-MM-dd'); $key = $day + "`n" + $entry.Model
         if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Date=$day; Source='Claude Code'; Model=$entry.Model; Provider='未标注'; Input=[long]0; Cache=[long]0; CacheWrite=[long]0; Output=[long]0; EstimatedUSD=[double]0; UnpricedTokens=[long]0 } }
         $group = $groups[$key]; $group.Input += $entry.Input; $group.Cache += $entry.Cache; $group.CacheWrite += $entry.CacheWrite; $group.Output += $entry.Output
-        $price = Find-UsagePrice $prices $entry.Model ''
+        $price = Get-CachedUsagePrice $PriceLookup $entry.Model ''
         if ($null -eq $price -or ($entry.CacheWrite -gt 0 -and $null -eq $price.CacheWrite)) { $group.UnpricedTokens += $entry.Total }
         else { $group.EstimatedUSD += ($entry.Input * $price.Input + $entry.Cache * $price.Cache + $entry.CacheWrite * $price.CacheWrite + $entry.Output * $price.Output) / 1000000.0 }
     }
@@ -175,10 +223,10 @@ function Get-FirstUsageNumber($Object, [string[]]$Names) {
     return [long]0
 }
 
-function Get-ActivityUsage([string[]]$Roots, [string]$Source, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now) {
+function Get-ActivityUsage([string[]]$Roots, [string]$Source, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now, [hashtable]$PriceLookup = $null) {
     if ($Source -notin @('OpenClaw','Kimi')) { throw 'Unsupported activity usage source.' }
     $start = $Now.LocalDateTime.Date.AddDays(1 - [math]::Max(1, [math]::Min(30, $Days)))
-    $prices = @(Get-PriceCatalog $PricePath)
+    if ($null -eq $PriceLookup) { $PriceLookup = New-UsagePriceLookup $PricePath }
     if (-not ('TokcatCodexLogReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CodexLogReader.cs') }
     $groups = @{}; $seen = @{}; $filesScanned = 0; $readErrors = 0
     foreach ($root in $Roots) {
@@ -194,11 +242,12 @@ function Get-ActivityUsage([string[]]$Roots, [string]$Source, [int]$Days, [strin
                     if (($Source -eq 'OpenClaw' -and $kind -ne 'model.completed') -or ($Source -eq 'Kimi' -and $kind -ne 'usage.record')) { continue }
                     $at = [datetimeoffset]::MinValue
                     $time = if ($Source -eq 'Kimi') { Get-Field $row 'time' } else { Get-Field $row 'ts' }
-                    if ($Source -eq 'Kimi' -and $time -is [ValueType] -and $time -isnot [bool]) {
+                    if ($Source -eq 'Kimi' -and $time -is [ValueType] -and $time -isnot [bool] -and $time -isnot [datetime] -and $time -isnot [datetimeoffset]) {
                         try { $at = [datetimeoffset]::FromUnixTimeMilliseconds([long]$time) } catch { continue }
                     } else {
                         if (-not $time) { $time = Get-Field $row 'timestamp' }
-                        if (-not [datetimeoffset]::TryParse([string]$time, [ref]$at)) { continue }
+                        $at = ConvertTo-UsageTimestamp $time
+                        if ($null -eq $at) { continue }
                     }
                     if ($at.LocalDateTime -lt $start -or $at -gt $Now) { continue }
                     if ($Source -eq 'OpenClaw') {
@@ -218,7 +267,7 @@ function Get-ActivityUsage([string[]]$Roots, [string]$Source, [int]$Days, [strin
                     $key = $day + "`n" + $model + "`n" + $providerName
                     if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Date=$day; Source=$Source; Model=$model; Provider=$providerName; Input=[long]0; Cache=[long]0; CacheWrite=[long]0; Output=[long]0; EstimatedUSD=[double]0; UnpricedTokens=[long]0 } }
                     $group = $groups[$key]; $group.Input += $inputCount; $group.Cache += $cache; $group.CacheWrite += $write; $group.Output += $output
-                    $price = Find-UsagePrice $prices $model $provider
+                    $price = Get-CachedUsagePrice $PriceLookup $model $provider
                     if ($null -eq $price -or ($write -gt 0 -and $null -eq $price.CacheWrite)) { $group.UnpricedTokens += $total }
                     else { $group.EstimatedUSD += ($inputCount * $price.Input + $cache * $price.Cache + $write * $price.CacheWrite + $output * $price.Output) / 1000000.0 }
                 }
@@ -237,9 +286,9 @@ function Get-WorkBuddyCounts($Usage) {
     return [pscustomobject]@{ Input=$inputCount; Output=$output; Cache=$cache }
 }
 
-function Get-WorkBuddyUsage([string]$UserDirectory, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now) {
+function Get-WorkBuddyUsage([string]$UserDirectory, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now, [hashtable]$PriceLookup = $null) {
     $start = $Now.LocalDateTime.Date.AddDays(1 - [math]::Max(1, [math]::Min(30, $Days)))
-    $prices = @(Get-PriceCatalog $PricePath); $groups = @{}; $filesScanned = 0; $readErrors = 0; $skipped = 0
+    if ($null -eq $PriceLookup) { $PriceLookup = New-UsagePriceLookup $PricePath }; $groups = @{}; $filesScanned = 0; $readErrors = 0; $skipped = 0
     foreach ($config in @(@('.workbuddy','WorkBuddy'), @('.workbuddy-ai','WorkBuddy AI'))) {
         $root = Join-Path (Join-Path $UserDirectory $config[0]) 'traces'
         if (-not (Test-Path -LiteralPath $root)) { continue }
@@ -259,7 +308,8 @@ function Get-WorkBuddyUsage([string]$UserDirectory, [int]$Days, [string]$PricePa
                     if ((Get-Field $span 'type') -ne 'generation' -and (Get-Field $span 'name') -ne 'generation') { continue }
                     $spanId = Get-Field $span 'spanId'; if ($spanId -and $seen.ContainsKey([string]$spanId)) { continue }
                     $time = Get-Field $span 'endedAt'; if (-not $time) { $time = Get-Field $span 'startedAt' }
-                    $at = [datetimeoffset]::MinValue; if (-not [datetimeoffset]::TryParse([string]$time, [ref]$at) -or $at.LocalDateTime -lt $start -or $at -gt $Now) { continue }
+                    $at = ConvertTo-UsageTimestamp $time
+                    if ($null -eq $at -or $at.LocalDateTime -lt $start -or $at -gt $Now) { continue }
                     $toolOutput = Get-Field $span 'toolOutput'
                     if ($toolOutput -is [string]) { try { $toolOutput = $toolOutput | ConvertFrom-Json -ErrorAction Stop } catch { $toolOutput = $null } }
                     $candidates = @($toolOutput); [array]::Reverse($candidates)
@@ -275,7 +325,7 @@ function Get-WorkBuddyUsage([string]$UserDirectory, [int]$Days, [string]$PricePa
                     $day = $at.LocalDateTime.ToString('yyyy-MM-dd'); $key = $day + "`n" + $config[1] + "`n" + $model
                     if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Date=$day; Source=$config[1]; Model=$model; Provider='未标注'; Input=[long]0; Cache=[long]0; CacheWrite=[long]0; Output=[long]0; EstimatedUSD=[double]0; UnpricedTokens=[long]0 } }
                     $group = $groups[$key]; $group.Input += $uncached; $group.Cache += $cache; $group.Output += $output
-                    $price = Find-UsagePrice $prices $model ''
+                    $price = Get-CachedUsagePrice $PriceLookup $model ''
                     if ($null -eq $price) { $group.UnpricedTokens += $total }
                     else { $group.EstimatedUSD += ($uncached * $price.Input + $cache * $price.Cache + $output * $price.Output) / 1000000.0 }
                 }
@@ -311,16 +361,16 @@ function Save-DshUsage([object[]]$Sessions, [hashtable]$Baseline, [string]$Path,
     }
 }
 
-function Get-DshRecordedUsage([string]$LocalDirectory, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now) {
+function Get-DshRecordedUsage([string]$LocalDirectory, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now, [hashtable]$PriceLookup = $null) {
     $path = Join-Path $LocalDirectory 'Tokcat\dsh-usage.jsonl'; $start = $Now.LocalDateTime.Date.AddDays(1 - [math]::Max(1, [math]::Min(30, $Days)))
     if (-not [IO.File]::Exists($path)) { return [pscustomobject]@{ Rows=@(); FilesScanned=0; ReadErrors=0 } }
-    $prices = @(Get-PriceCatalog $PricePath)
+    if ($null -eq $PriceLookup) { $PriceLookup = New-UsagePriceLookup $PricePath }
     if (-not ('TokcatCodexLogReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CodexLogReader.cs') }
     $groups = @{}
     foreach ($line in [TokcatCodexLogReader]::Read($path)) {
         try { $entry = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
-        $at = [datetimeoffset]::MinValue
-        if (-not [datetimeoffset]::TryParse([string](Get-Field $entry 'timestamp'), [ref]$at) -or $at.LocalDateTime -lt $start -or $at -gt $Now) { continue }
+        $at = ConvertTo-UsageTimestamp (Get-Field $entry 'timestamp')
+        if ($null -eq $at -or $at.LocalDateTime -lt $start -or $at -gt $Now) { continue }
         $inputCount = Get-UsageNumber $entry 'input_tokens'; $output = Get-UsageNumber $entry 'output_tokens'; $cache = Get-UsageNumber $entry 'cache_read_tokens'; $write = Get-UsageNumber $entry 'cache_write_tokens'
         if ($null -eq $inputCount -or $null -eq $output -or $null -eq $cache -or $null -eq $write) { continue }
         $total = $inputCount + $output + $cache + $write; if ($total -eq 0) { continue }
@@ -328,7 +378,7 @@ function Get-DshRecordedUsage([string]$LocalDirectory, [int]$Days, [string]$Pric
         $day = $at.LocalDateTime.ToString('yyyy-MM-dd'); $key = $day + "`n" + $modelName + "`n" + $providerName
         if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Date=$day; Source='DeepSeek Harness'; Model=$modelName; Provider=$providerName; Input=[long]0; Cache=[long]0; CacheWrite=[long]0; Output=[long]0; EstimatedUSD=[double]0; UnpricedTokens=[long]0 } }
         $group = $groups[$key]; $group.Input += $inputCount; $group.Output += $output; $group.Cache += $cache; $group.CacheWrite += $write
-        $price = Find-UsagePrice $prices $model $provider
+        $price = Get-CachedUsagePrice $PriceLookup $model $provider
         if ($null -eq $price -or ($write -gt 0 -and $null -eq $price.CacheWrite)) { $group.UnpricedTokens += $total }
         else { $group.EstimatedUSD += ($inputCount * $price.Input + $output * $price.Output + $cache * $price.Cache + $write * $price.CacheWrite) / 1000000.0 }
     }
@@ -336,14 +386,15 @@ function Get-DshRecordedUsage([string]$LocalDirectory, [int]$Days, [string]$Pric
 }
 
 function Get-CombinedUsage([string]$CodexHome, [string]$UserDirectory, [int]$Days, [string]$PricePath, [datetimeoffset]$Now = [datetimeoffset]::Now, [string]$LocalDirectory = $env:LOCALAPPDATA) {
-    $codex = Get-CodexUsage $CodexHome $Days $PricePath $Now
-    $claude = Get-ClaudeUsage $UserDirectory $Days $PricePath $Now
-    $openclaw = Get-ActivityUsage @((Join-Path $UserDirectory '.openclaw\agents')) 'OpenClaw' $Days $PricePath $Now
+    $priceLookup = New-UsagePriceLookup $PricePath
+    $codex = Get-CodexUsage $CodexHome $Days $PricePath $Now $priceLookup
+    $claude = Get-ClaudeUsage $UserDirectory $Days $PricePath $Now $priceLookup
+    $openclaw = Get-ActivityUsage @((Join-Path $UserDirectory '.openclaw\agents')) 'OpenClaw' $Days $PricePath $Now $priceLookup
     $kimiRoots = @((Join-Path $UserDirectory '.kimi-work'), (Join-Path $UserDirectory '.kimi-webbridge'))
     if ($env:APPDATA) { $kimiRoots += @((Join-Path $env:APPDATA 'kimi-desktop'), (Join-Path $env:APPDATA 'kimi')) }
-    $kimi = Get-ActivityUsage $kimiRoots 'Kimi' $Days $PricePath $Now
-    $buddy = Get-WorkBuddyUsage $UserDirectory $Days $PricePath $Now
-    $dsh = Get-DshRecordedUsage $LocalDirectory $Days $PricePath $Now
+    $kimi = Get-ActivityUsage $kimiRoots 'Kimi' $Days $PricePath $Now $priceLookup
+    $buddy = Get-WorkBuddyUsage $UserDirectory $Days $PricePath $Now $priceLookup
+    $dsh = Get-DshRecordedUsage $LocalDirectory $Days $PricePath $Now $priceLookup
     return [pscustomobject]@{ Days=$codex.Days; Start=$codex.Start; End=$codex.End; Rows=@(@($codex.Rows) + @($claude.Rows) + @($openclaw.Rows) + @($kimi.Rows) + @($buddy.Rows) + @($dsh.Rows) | Sort-Object Date,Source,Model,Provider); FilesScanned=$codex.FilesScanned + $claude.FilesScanned + $openclaw.FilesScanned + $kimi.FilesScanned + $buddy.FilesScanned + $dsh.FilesScanned; ReadErrors=$codex.ReadErrors + $claude.ReadErrors + $openclaw.ReadErrors + $kimi.ReadErrors + $buddy.ReadErrors + $dsh.ReadErrors; Skipped=$buddy.Skipped }
 }
 

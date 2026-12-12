@@ -11,7 +11,7 @@ public struct ThroughputTracker: Sendable {
     public var windowSeconds: TimeInterval
     /// After this much silence since the newest sample, reported rate is zero.
     public var idleZeroSeconds: TimeInterval
-    private var samples: [(timestamp: Date, outputTokens: Int, costUSD: Double)]
+    private var samples: [(timestamp: Date, source: AgentSource, adapter: AgentSource, outputTokens: Int, costUSD: Double)]
 
     public init(
         windowSeconds: TimeInterval = 12,
@@ -27,7 +27,8 @@ public struct ThroughputTracker: Sendable {
             let outputTokens = max(0, event.outputTokens)
             let cost = max(0, event.costUSD)
             guard outputTokens > 0 || event.inputTokens > 0 || event.cachedTokens > 0 || cost > 0 else { continue }
-            samples.append((timestamp: event.timestamp, outputTokens: outputTokens, costUSD: cost))
+            let adapter = event.dataOrigin == .ccSwitchProxy ? AgentSource.ccSwitch : event.source
+            samples.append((event.timestamp, event.source, adapter, outputTokens, cost))
         }
         prune(now: now)
     }
@@ -40,18 +41,34 @@ public struct ThroughputTracker: Sendable {
         rates(now: now).usdPerSecond
     }
 
-    public mutating func rates(now: Date = Date()) -> (tokensPerSecond: Double, usdPerSecond: Double) {
+    public mutating func rates(now: Date = Date(), sessions: [AgentSession] = [],
+                               enabledSources: Set<AgentSource>? = nil) -> (tokensPerSecond: Double, usdPerSecond: Double) {
         prune(now: now)
-        var output = RateWindow()
+        var measuredSources = Set<AgentSource>()
+        var sessionTotal = 0.0
+        for session in sessions where session.outputRate != nil {
+            guard enabledSources?.contains(session.source) != false else { continue }
+            if session.state.isTerminal {
+                if let endedAt = session.endedAt, endedAt <= now, now.timeIntervalSince(endedAt) <= windowSeconds {
+                    measuredSources.insert(session.source)
+                }
+            } else if session.showsMenuBarDot(at: now), let rate = session.outputTokensPerSecond(at: now) {
+                measuredSources.insert(session.source)
+                sessionTotal += rate
+            }
+        }
+
+        var fallbackOutput = RateWindow()
         var spend = RateWindow()
-        for sample in samples {
-            if sample.outputTokens > 0 {
-                output.add(Double(sample.outputTokens), at: sample.timestamp)
+        for sample in samples where sample.timestamp <= now {
+            guard enabledSources?.contains(sample.adapter) != false else { continue }
+            if sample.outputTokens > 0, !measuredSources.contains(sample.source) {
+                fallbackOutput.add(Double(sample.outputTokens), at: sample.timestamp)
             }
             spend.add(sample.costUSD, at: sample.timestamp)
         }
         return (
-            output.rate(at: now, windowSeconds: windowSeconds, idleZeroSeconds: idleZeroSeconds),
+            sessionTotal + fallbackOutput.rate(at: now, windowSeconds: windowSeconds, idleZeroSeconds: idleZeroSeconds),
             spend.rate(at: now, windowSeconds: windowSeconds, idleZeroSeconds: idleZeroSeconds)
         )
     }

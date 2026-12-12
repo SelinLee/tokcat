@@ -511,7 +511,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
                     // Keep Windows' existing reveal-file shortcut when a Ctrl
                     // hold has not yet pointed at a sector.
                     var selected = window.SubmissionResult;
-                    if (selected != null && selected.Kind == "file" && AimVector.X * AimVector.X + AimVector.Y * AimVector.Y < 24 * 24) { CancelAim(); ignoreControl = true; return false; }
+                    if (selected != null && (selected.Kind == "file" || selected.Kind == "showPath") && AimVector.X * AimVector.X + AimVector.Y * AimVector.Y < 24 * 24) { CancelAim(); ignoreControl = true; return false; }
                     FinishAim(true); return true;
                 }
                 CancelAim(); ignoreControl = true;
@@ -1069,6 +1069,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
                     g.DrawRectangle(pen, -r, -r + 1, size - 2, size - 5); g.DrawLines(pen, new[] { new PointF(-3, r - 4), new PointF(-3, r), new PointF(1, r - 4) });
                     using (var font = new Font("Microsoft YaHei UI", 9, GraphicsUnit.Pixel)) using (var brush = new SolidBrush(color)) g.DrawString("文", font, brush, -6, -7); break;
                 case "definition": g.DrawRectangle(pen, -5, -6, 10, 13); g.DrawLines(pen, new[] { new PointF(-7, 4), new PointF(-7, -8), new PointF(3, -8) }); break;
+                case "showPath": g.DrawLines(pen, new[] { new Point(-7, -5), new Point(-2, -5), new Point(0, -3), new Point(7, -3), new Point(7, 5), new Point(-7, 5), new Point(-7, -5) }); break;
                 case "file": g.DrawRectangle(pen, -5, -7, 10, 14); g.DrawLine(pen, -2, -2, 3, -2); g.DrawLine(pen, -2, 2, 3, 2); break;
                 default: g.DrawEllipse(pen, -r, -r, r * 2, r * 2); g.DrawEllipse(pen, -r / 2, -r, r, r * 2); g.DrawLine(pen, -r, 0, r, 0); break;
             }

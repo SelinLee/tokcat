@@ -8,6 +8,7 @@ $sessions = Join-Path $root 'sessions'
 New-Item -ItemType Directory -Path $sessions | Out-Null
 function Assert-Equal($actual, $expected, $label) { if ($actual -ne $expected) { throw "$label : expected '$expected', got '$actual'" } }
 try {
+    & (Join-Path $PSScriptRoot 'Test-Usage.ps1')
     & powershell.exe -NoProfile -STA -File (Join-Path $PSScriptRoot 'Test-Launcher.ps1')
     Assert-Equal $LASTEXITCODE 0 'quick launcher calculations, search, persistence and hotkey handling'
     & powershell.exe -NoProfile -STA -File (Join-Path $PSScriptRoot 'Test-DesktopUi.ps1')

@@ -110,6 +110,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Append AI status dots after the selected metrics. Legacy key retained for saved settings.
     public var compactAIMenuBar: Bool
     public var notifyAgentEvents: Bool
+    public var protectConcurrentReminders: Bool = true
     /// Whole-machine metrics in the menu bar dropdown panel.
     public var showCPU: Bool
     public var showMemory: Bool
@@ -373,7 +374,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
-        case compactAIMenuBar, notifyAgentEvents
+        case compactAIMenuBar, notifyAgentEvents, protectConcurrentReminders
         case applicationLauncherEnabled, applicationLauncherShortcut, applicationLauncherSkin
         case showCPU, showMemory, showNetwork, showThermal, showGPU
         case menuBarMetricColumns
@@ -389,6 +390,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         compactAIMenuBar = try container.decodeIfPresent(Bool.self, forKey: .compactAIMenuBar) ?? true
+        protectConcurrentReminders = try container.decodeIfPresent(Bool.self, forKey: .protectConcurrentReminders) ?? true
         notifyAgentEvents = try container.decodeIfPresent(Bool.self, forKey: .notifyAgentEvents) ?? false
         showCPU = try container.decodeIfPresent(Bool.self, forKey: .showCPU) ?? true
         showMemory = try container.decodeIfPresent(Bool.self, forKey: .showMemory) ?? true
@@ -483,6 +485,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(compactAIMenuBar, forKey: .compactAIMenuBar)
+        try container.encode(protectConcurrentReminders, forKey: .protectConcurrentReminders)
         try container.encode(notifyAgentEvents, forKey: .notifyAgentEvents)
         try container.encode(showCPU, forKey: .showCPU)
         try container.encode(showMemory, forKey: .showMemory)

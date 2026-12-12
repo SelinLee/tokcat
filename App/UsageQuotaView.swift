@@ -8,30 +8,46 @@ final class UsageQuotaStore: ObservableObject {
     @Published var days: [QuotaEfficiencyDay] = []
     @Published var isLoading = false
     @Published var error: String?
-    private let queue = DispatchQueue(label: "com.tokcat.quota-history", qos: .utility)
-    private let reader: CodexQuotaHistoryReader
-    private var generation = 0
-    private var currentInterval: DateInterval?
-    init(directories: [URL] = CodexLocalUsageReader.defaultDirectories()) {
-        reader = CodexQuotaHistoryReader(directories: directories)
+    private actor Worker {
+        let reader: CodexQuotaHistoryReader
+        init(directories: [URL]) { reader = CodexQuotaHistoryReader(directories: directories) }
+        func read(_ interval: DateInterval) throws -> [QuotaEfficiencyDay] {
+            try Task.checkCancellation()
+            return try reader.read(in: interval)
+        }
     }
+
+    private let worker: Worker
+    private var request: Task<Void, Never>?
+    private var currentInterval: DateInterval?
+
+    init(directories: [URL] = CodexLocalUsageReader.defaultDirectories()) {
+        worker = Worker(directories: directories)
+    }
+
+    func cancel() {
+        request?.cancel()
+        request = nil
+        isLoading = false
+    }
+
     func refresh(_ interval: DateInterval) {
         if isLoading && currentInterval == interval { return }
-        generation += 1
-        let request = generation
+        request?.cancel()
         if currentInterval != interval { days = [] }
-        currentInterval = interval; isLoading = true; error = nil
-        let reader = reader
-        queue.async { [weak self] in
-            let result = Result { try reader.read(in: interval) }
-            DispatchQueue.main.async {
-                guard let self, self.generation == request else { return }
-                switch result {
-                case .success(let days): self.days = days
-                case .failure: self.error = "无法读取本地额度历史，请检查 Codex 会话目录权限。"
-                }
-                self.isLoading = false
+        currentInterval = interval
+        isLoading = true
+        error = nil
+        request = Task { [weak self, worker] in
+            let result = try? await worker.read(interval)
+            guard let self, !Task.isCancelled else { return }
+            if let result {
+                self.days = result
+            } else {
+                self.error = "无法读取本地额度历史，请检查 Codex 会话目录权限。"
             }
+            self.isLoading = false
+            self.request = nil
         }
     }
 }

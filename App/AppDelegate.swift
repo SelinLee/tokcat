@@ -37,6 +37,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             SettingsWindowController.show(model: self.model)
         }
+        model.applicationLauncher.taskMonitor = model.taskMonitor
+        model.applicationLauncher.onOpenTask = { [weak self] task in
+            guard let self else { return }
+            if let url = task.session.codexConversationURL, NSWorkspace.shared.open(url) { return }
+            self.model.taskMonitor.requestedTaskID = task.id
+            MainWindowController.show(model: self.model, tab: .tasks)
+        }
         model.applicationLauncher.start(settings: model.$settings.eraseToAnyPublisher())
     }
 

@@ -4,6 +4,7 @@ import Foundation
 /// native provider field) and drops CC Switch proxy rows that already appear in
 /// agent logs so the same request is never double-counted.
 public struct ProviderAttribution: Sendable {
+    public static let defaultFuzzyWindow: TimeInterval = 120
     public struct ProviderInfo: Equatable, Sendable {
         public var id: String
         public var name: String
@@ -137,7 +138,7 @@ public struct ProviderAttribution: Sendable {
     public init(
         providersByAppType: [String: [ProviderInfo]] = [:],
         proxyObservations: [ProxyObservation] = [],
-        fuzzyWindowSeconds: TimeInterval = 120,
+        fuzzyWindowSeconds: TimeInterval = ProviderAttribution.defaultFuzzyWindow,
         pricingTable: PricingTable = .catalogDefault
     ) {
         self.providersByAppType = providersByAppType
@@ -145,7 +146,7 @@ public struct ProviderAttribution: Sendable {
         self.fuzzyWindowSeconds = fuzzyWindowSeconds
         self.pricingTable = pricingTable
         var index: [String: ProxyObservation] = [:]
-        for obs in proxyObservations {
+        for obs in proxyObservations where !obs.normalizedRequestId.isEmpty {
             index[obs.normalizedRequestId] = obs
             // Also index raw id variants.
             index[TokenEvent.normalizeRequestId(obs.requestId)] = obs
@@ -153,8 +154,60 @@ public struct ProviderAttribution: Sendable {
         self.proxyByRequestId = index
     }
 
+    private struct RequestKey: Hashable {
+        let source: AgentSource
+        let id: String
+    }
+
+    private struct UsageKey: Hashable {
+        let source: AgentSource
+        let input: Int
+        let output: Int
+        let read: Int
+        let write: Int
+    }
+
+    /// Match by counts only for native records lacking a request ID. Reserve
+    /// all known IDs first so an earlier lookalike cannot steal a later match.
+    private struct Batch {
+        var claimed = Set<RequestKey>()
+        var candidates: [UsageKey: [Int]] = [:]
+
+        init(events: [TokenEvent], observations: [ProxyObservation], deferCodexMatching: Bool = false) {
+            var needsCounts = false
+            for event in events where event.dataOrigin == .agent {
+                if let id = event.normalizedRequestId {
+                    claimed.insert(RequestKey(source: event.source, id: id))
+                } else if !deferCodexMatching || event.source != .codexCLI || event.logEventID == nil {
+                    needsCounts = true
+                }
+            }
+            guard needsCounts else { return }
+            for (index, obs) in observations.enumerated() where !obs.normalizedRequestId.isEmpty {
+                let key = UsageKey(source: obs.source, input: obs.inputTokens, output: obs.outputTokens,
+                                   read: obs.cacheReadTokens, write: obs.cacheWriteTokens)
+                candidates[key, default: []].append(index)
+            }
+        }
+    }
+
+    // Proxy IDs need only be unique within one agent. Consult the full list on
+    // collisions while keeping the usual single-source lookup constant-time.
+    private func exactMatch(_ event: TokenEvent, index: [String: ProxyObservation],
+                            observations: [ProxyObservation]) -> ProxyObservation? {
+        guard let id = event.normalizedRequestId, let hit = index[id] else { return nil }
+        if hit.source == event.source { return hit }
+        return observations.last { $0.source == event.source && $0.normalizedRequestId == id }
+    }
+
     /// Attribute + dedupe a mixed batch of agent-native and CC Switch proxy events.
     public func resolve(_ events: [TokenEvent]) -> [TokenEvent] {
+        resolve(events, deferCodexMatching: false)
+    }
+
+    /// Live Codex rows with stable log identities are joined in the same
+    /// transaction as the cursors, where both sides of earlier polls are visible.
+    func resolve(_ events: [TokenEvent], deferCodexMatching: Bool) -> [TokenEvent] {
         var agentEvents: [TokenEvent] = []
         var proxyEvents: [TokenEvent] = []
         agentEvents.reserveCapacity(events.count)
@@ -195,17 +248,16 @@ public struct ProviderAttribution: Sendable {
             localProxyObs.append(obs)
         }
 
-        var consumedRequestIds = Set<String>()
+        var batch = Batch(events: agentEvents, observations: localProxyObs, deferCodexMatching: deferCodexMatching)
         var resolvedAgents: [TokenEvent] = []
         resolvedAgents.reserveCapacity(agentEvents.count)
 
         for var event in agentEvents {
-            if let rid = event.normalizedRequestId, let hit = localIndex[rid] {
+            let deferMatch = deferCodexMatching && event.source == .codexCLI && event.logEventID != nil
+            if let hit = exactMatch(event, index: localIndex, observations: localProxyObs)
+                ?? (deferMatch ? nil : fuzzyMatch(for: event, in: localProxyObs, batch: batch)) {
                 apply(hit, to: &event)
-                consumedRequestIds.insert(rid)
-            } else if let hit = fuzzyMatch(for: event, in: localProxyObs, excluding: consumedRequestIds) {
-                apply(hit, to: &event)
-                consumedRequestIds.insert(hit.normalizedRequestId)
+                batch.claimed.insert(RequestKey(source: hit.source, id: hit.normalizedRequestId))
             } else if event.provider == nil || event.provider?.isEmpty == true {
                 if let current = currentProvider(for: event.source) {
                     event.provider = current.displayName
@@ -219,7 +271,7 @@ public struct ProviderAttribution: Sendable {
         // Keep only proxy rows that did not match an agent log (true proxy-only traffic).
         let residualProxy = proxyEvents.filter { event in
             guard let rid = event.normalizedRequestId else { return true }
-            return !consumedRequestIds.contains(rid)
+            return !batch.claimed.contains(RequestKey(source: event.source, id: rid))
         }
 
         return (resolvedAgents + residualProxy).sorted { $0.timestamp < $1.timestamp }
@@ -232,9 +284,19 @@ public struct ProviderAttribution: Sendable {
         _ events: [TokenEvent],
         allowCurrentProviderFallback: Bool = false
     ) -> (events: [TokenEvent], changedRowIDs: Set<Int64>, matchedRequestIds: Set<String>) {
+        enrichAgentEvents(events, allowCurrentProviderFallback: allowCurrentProviderFallback) { _, _ in }
+    }
+
+    /// Pass the relay time to the store for a reverse uniqueness check that
+    /// includes requests outside this page and native rows already attributed.
+    func enrichAgentEvents(
+        _ events: [TokenEvent],
+        allowCurrentProviderFallback: Bool = false,
+        onCountMatch: (Int64, Date) -> Void
+    ) -> (events: [TokenEvent], changedRowIDs: Set<Int64>, matchedRequestIds: Set<String>) {
         let localIndex = proxyByRequestId
         let localProxyObs = proxyObservations
-        var consumed = Set<String>()
+        var batch = Batch(events: events, observations: localProxyObs)
         var changed: Set<Int64> = []
         var matched = Set<String>()
         var output: [TokenEvent] = []
@@ -249,19 +311,22 @@ public struct ProviderAttribution: Sendable {
             }
 
             let before = event
-            if let rid = event.normalizedRequestId, let hit = localIndex[rid] {
+            if let hit = exactMatch(event, index: localIndex, observations: localProxyObs)
+                ?? fuzzyMatch(for: event, in: localProxyObs, batch: batch) {
+                if let row = event.rowID, event.normalizedRequestId == nil {
+                    onCountMatch(row, hit.timestamp)
+                }
                 apply(hit, to: &event)
-                consumed.insert(rid)
-                matched.insert(rid)
-            } else if let hit = fuzzyMatch(for: event, in: localProxyObs, excluding: consumed) {
-                apply(hit, to: &event)
-                consumed.insert(hit.normalizedRequestId)
+                batch.claimed.insert(RequestKey(source: hit.source, id: hit.normalizedRequestId))
                 matched.insert(hit.normalizedRequestId)
             } else if allowCurrentProviderFallback,
                       event.provider == nil || event.provider?.isEmpty == true,
                       let current = currentProvider(for: event.source) {
                 event.provider = current.displayName
                 event.providerId = current.id
+            } else {
+                output.append(event)
+                continue
             }
             repriceIfEstimated(&event)
 
@@ -279,7 +344,7 @@ public struct ProviderAttribution: Sendable {
     private func apply(_ hit: ProxyObservation, to event: inout TokenEvent) {
         event.provider = hit.providerDisplayName
         event.providerId = hit.providerId.isEmpty ? event.providerId : hit.providerId
-        if event.requestId == nil {
+        if event.normalizedRequestId == nil {
             event.requestId = hit.requestId
         }
         // Prefer non-estimated / reported proxy cost when available.
@@ -293,8 +358,6 @@ public struct ProviderAttribution: Sendable {
         if event.latencyMs == nil {
             event.latencyMs = hit.latencyMs
         }
-        // If proxy cost was missing/estimated, reprice with provider-scoped catalog.
-        repriceIfEstimated(&event)
     }
 
     /// Billing is provider-centric: once provider is known, recompute estimated
@@ -313,49 +376,25 @@ public struct ProviderAttribution: Sendable {
     private func fuzzyMatch(
         for event: TokenEvent,
         in observations: [ProxyObservation],
-        excluding consumed: Set<String>
+        batch: Batch
     ) -> ProxyObservation? {
+        // Never bind two different known IDs. With no ID, require matching
+        // counts and one unambiguous request before reusing its billing identity.
+        guard event.normalizedRequestId == nil else { return nil }
         // Relay gateways often rewrite model names (request_model ≠ pricing_model),
         // so model equality is optional. Prefer token+time proximity on same source.
-        let eventTokens = max(0, event.inputTokens + event.outputTokens)
-        let candidates = observations.compactMap { obs -> (ProxyObservation, Double)? in
-            guard !consumed.contains(obs.normalizedRequestId) else { return nil }
-            guard obs.source == event.source else { return nil }
-            let dt = abs(obs.timestamp.timeIntervalSince(event.timestamp))
-            guard dt <= fuzzyWindowSeconds else { return nil }
-
-            let obsTokens = max(0, obs.inputTokens + obs.outputTokens)
-            let tokenDelta = abs(obsTokens - eventTokens)
-            let inputDelta = abs(obs.inputTokens - event.inputTokens)
-            let modelBoost = modelsLooselyMatch(obs.model, event.model) ? 0.0 : 25.0
-
-            // Reject wildly different token sizes unless models match and time is tiny.
-            if tokenDelta > max(200, eventTokens / 2), modelBoost > 0, dt > 15 {
-                return nil
-            }
-
-            let score = dt + Double(tokenDelta) * 0.01 + Double(inputDelta) * 0.02 + modelBoost
-            return (obs, score)
+        let key = UsageKey(source: event.source, input: event.inputTokens, output: event.outputTokens,
+                           read: event.cacheReadTokens, write: event.cacheWriteTokens)
+        guard let candidates = batch.candidates[key] else { return nil }
+        var match: ProxyObservation?
+        for index in candidates {
+            let obs = observations[index]
+            guard !batch.claimed.contains(RequestKey(source: obs.source, id: obs.normalizedRequestId)),
+                  abs(obs.timestamp.timeIntervalSince(event.timestamp)) <= fuzzyWindowSeconds else { continue }
+            if let match, match.normalizedRequestId != obs.normalizedRequestId { return nil }
+            match = obs
         }
-        return candidates.min(by: { $0.1 < $1.1 })?.0
-    }
-
-    private func modelsLooselyMatch(_ a: String, _ b: String) -> Bool {
-        let la = shortModel(a).lowercased()
-        let lb = shortModel(b).lowercased()
-        if la.isEmpty || lb.isEmpty { return true }
-        if la == lb { return true }
-        if la.contains(lb) || lb.contains(la) { return true }
-        let ap = la.split(separator: "-").prefix(2).joined(separator: "-")
-        let bp = lb.split(separator: "-").prefix(2).joined(separator: "-")
-        return !ap.isEmpty && ap == bp
-    }
-
-    private func shortModel(_ model: String) -> String {
-        if let last = model.split(separator: "/").last {
-            return String(last)
-        }
-        return model
+        return match
     }
 
     private func currentProvider(for source: AgentSource) -> ProviderInfo? {

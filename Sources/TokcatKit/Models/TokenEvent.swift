@@ -16,6 +16,8 @@ public struct TokenEvent: Codable, Sendable {
     public var timestamp: Date
     public var source: AgentSource
     public var model: String
+    /// Local working directory reported by the source. Never inferred from the foreground app.
+    public var projectPath: String?
     /// Human-readable relay / provider name (e.g. `botcf_chatgpt`, `OpenRouter`).
     /// `nil` means the provider could not be resolved.
     public var provider: String?
@@ -23,6 +25,9 @@ public struct TokenEvent: Codable, Sendable {
     public var providerId: String?
     /// Vendor / gateway request id used to join agent logs with CC Switch proxy rows.
     public var requestId: String?
+    /// Stable identity of a native usage report across copied or resumed logs.
+    /// A relay request identifier has its own namespace and matching rules.
+    var logEventID: String?
     public var inputTokens: Int
     public var outputTokens: Int
     /// Prompt-cache read tokens (cheaper unit rate).
@@ -53,6 +58,7 @@ public struct TokenEvent: Codable, Sendable {
         timestamp: Date,
         source: AgentSource,
         model: String,
+        projectPath: String? = nil,
         provider: String? = nil,
         providerId: String? = nil,
         requestId: String? = nil,
@@ -69,6 +75,7 @@ public struct TokenEvent: Codable, Sendable {
         self.timestamp = timestamp
         self.source = source
         self.model = model
+        self.projectPath = projectPath
         self.provider = provider
         self.providerId = providerId
         self.requestId = requestId
@@ -89,6 +96,7 @@ public struct TokenEvent: Codable, Sendable {
         timestamp: Date,
         source: AgentSource,
         model: String,
+        projectPath: String? = nil,
         provider: String? = nil,
         providerId: String? = nil,
         requestId: String? = nil,
@@ -105,6 +113,7 @@ public struct TokenEvent: Codable, Sendable {
             timestamp: timestamp,
             source: source,
             model: model,
+            projectPath: projectPath,
             provider: provider,
             providerId: providerId,
             requestId: requestId,
@@ -132,7 +141,8 @@ public struct TokenEvent: Codable, Sendable {
     /// Normalized join key for request ids (`session:chatcmpl-x` → `chatcmpl-x`).
     public var normalizedRequestId: String? {
         guard let requestId else { return nil }
-        return TokenEvent.normalizeRequestId(requestId)
+        let key = TokenEvent.normalizeRequestId(requestId)
+        return key.isEmpty ? nil : key
     }
 
     public static func normalizeRequestId(_ raw: String) -> String {
@@ -140,10 +150,7 @@ public struct TokenEvent: Codable, Sendable {
         if value.lowercased().hasPrefix("session:") {
             value = String(value.dropFirst("session:".count))
         }
-        if value.lowercased().hasPrefix("req_") {
-            // keep as-is; still useful for exact match
-        }
-        return value
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -151,9 +158,11 @@ public struct TokenEvent: Codable, Sendable {
         case timestamp
         case source
         case model
+        case projectPath
         case provider
         case providerId
         case requestId
+        case logEventID
         case inputTokens
         case outputTokens
         case cacheReadTokens
@@ -171,9 +180,11 @@ public struct TokenEvent: Codable, Sendable {
         timestamp = try container.decode(Date.self, forKey: .timestamp)
         source = try container.decode(AgentSource.self, forKey: .source)
         model = try container.decode(String.self, forKey: .model)
+        projectPath = try container.decodeIfPresent(String.self, forKey: .projectPath)
         provider = try container.decodeIfPresent(String.self, forKey: .provider)
         providerId = try container.decodeIfPresent(String.self, forKey: .providerId)
         requestId = try container.decodeIfPresent(String.self, forKey: .requestId)
+        logEventID = try container.decodeIfPresent(String.self, forKey: .logEventID)
         inputTokens = try container.decode(Int.self, forKey: .inputTokens)
         outputTokens = try container.decode(Int.self, forKey: .outputTokens)
         if container.contains(.cacheReadTokens) || container.contains(.cacheWriteTokens) {
@@ -196,9 +207,11 @@ public struct TokenEvent: Codable, Sendable {
         try container.encode(timestamp, forKey: .timestamp)
         try container.encode(source, forKey: .source)
         try container.encode(model, forKey: .model)
+        try container.encodeIfPresent(projectPath, forKey: .projectPath)
         try container.encodeIfPresent(provider, forKey: .provider)
         try container.encodeIfPresent(providerId, forKey: .providerId)
         try container.encodeIfPresent(requestId, forKey: .requestId)
+        try container.encodeIfPresent(logEventID, forKey: .logEventID)
         try container.encode(inputTokens, forKey: .inputTokens)
         try container.encode(outputTokens, forKey: .outputTokens)
         try container.encode(cacheReadTokens, forKey: .cacheReadTokens)
@@ -217,9 +230,11 @@ extension TokenEvent: Equatable {
         lhs.timestamp == rhs.timestamp
             && lhs.source == rhs.source
             && lhs.model == rhs.model
+            && lhs.projectPath == rhs.projectPath
             && lhs.provider == rhs.provider
             && lhs.providerId == rhs.providerId
             && lhs.requestId == rhs.requestId
+            && lhs.logEventID == rhs.logEventID
             && lhs.inputTokens == rhs.inputTokens
             && lhs.outputTokens == rhs.outputTokens
             && lhs.cacheReadTokens == rhs.cacheReadTokens

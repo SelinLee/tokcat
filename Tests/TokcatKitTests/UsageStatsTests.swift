@@ -12,6 +12,37 @@ final class UsageStatsTests: XCTestCase {
         calendar = cal
     }
 
+    func testRepeatedLabelsKeepAttributionAndReportedRatesSeparate() {
+        let now = Date(timeIntervalSince1970: 1_705_276_800)
+        let table = PricingTable.catalogDefault
+        let base = TokenEvent(timestamp: now, source: .codexCLI, model: "gpt-5.4",
+                              projectPath: "/one", providerId: "botcf", inputTokens: 10,
+                              outputTokens: 5, costUSD: 0.01, latencyMs: 500)
+        var reported = base
+        reported.costIsEstimated = false
+        var otherSource = base
+        otherSource.source = .claudeCode
+        var otherProject = base
+        otherProject.projectPath = "/two"
+        var otherProvider = base
+        otherProvider.providerId = "openrouter"
+        for other in [reported, otherSource, otherProject, otherProvider] {
+            for group in UsageGroupBy.allCases {
+                let result = UsageStats.snapshot(events: [base, other, base], period: .day,
+                                                 groupBy: group, pricingTable: table, now: now)
+                let single = [base, other].map {
+                    UsageStats.snapshot(events: [$0], period: .day, groupBy: group, pricingTable: table, now: now)
+                }
+                XCTAssertEqual(Set(result.breakdown.map(\.key)), Set(single.flatMap { $0.breakdown.map(\.key) }))
+                XCTAssertEqual(result.speed.sampleCount, 3)
+                for item in single.flatMap(\.breakdown) {
+                    let combined = result.breakdown.first { $0.key == item.key }
+                    XCTAssertTrue(combined?.rateLabel?.contains(item.rateLabel ?? "") == true)
+                }
+            }
+        }
+    }
+
     func testDayBucketsByHourAndAgent() {
         // 2024-01-15 00:00 UTC
         let dayStart = Date(timeIntervalSince1970: 1_705_276_800)
@@ -96,6 +127,37 @@ final class UsageStatsTests: XCTestCase {
         let other = snapshot.series.last!.totalTokens
         XCTAssertEqual(leading + other, snapshot.totalTokens)
         XCTAssertEqual(snapshot.breakdown.count, 10)
+    }
+
+    func testOverflowKeepsTimingSamplesInOrderAndExcludesOutsideEvents() throws {
+        let start = Date(timeIntervalSince1970: 1_705_276_800)
+        func event(_ project: String, _ offset: Double, _ output: Int, _ ms: Double?) -> TokenEvent {
+            TokenEvent(timestamp: start.addingTimeInterval(offset), source: .codexCLI, model: "gpt-5.4",
+                       projectPath: project, inputTokens: 1, outputTokens: output, cacheReadTokens: 2,
+                       cacheWriteTokens: 3, costUSD: Double(output) / 100, latencyMs: ms)
+        }
+        let timed = [event("/a", 1, 10, 100), event("/b", 1, 20, 200), event("/a", 2, 30, 300)]
+        let events = timed + [event("/lead", 1, 1_000, 500), event("/b", 3600, 40, nil),
+                              event("/b", -1, 200, 100), event("/a", 86_400, 100, 200)]
+        let snapshot = UsageStats.snapshot(events: events, period: .day, groupBy: .project,
+                                           now: start, calendar: calendar, maxSeries: 1)
+        let other = try XCTUnwrap(snapshot.series.last)
+        var expected = UsageSpeed()
+        for sample in timed { expected.record(sample) }
+        XCTAssertEqual(other.key, "__other__")
+        XCTAssertEqual(other.points[0].speed, expected)
+        XCTAssertEqual(other.points[1].speed.sampleCount, 0)
+        XCTAssertEqual(other.totalCostUSD, 1, accuracy: 0.000001)
+        XCTAssertEqual(other.totalTokens, 124)
+        XCTAssertEqual(snapshot.eventCount, 5)
+        XCTAssertEqual(snapshot.speed.sampleCount, 4)
+        XCTAssertEqual(snapshot.tokenCounts, .init(input: 5, cacheRead: 10, cacheWrite: 15, output: 1_100))
+        XCTAssertEqual(snapshot.totalTokens, snapshot.tokenCounts.total)
+        XCTAssertEqual(snapshot.breakdown.first { $0.key == "/a" }?.speed.sampleCount, 2)
+        let combined = UsageStats.snapshot(events: events, period: .day, groupBy: .project,
+                                           now: start, calendar: calendar, maxSeries: -1)
+        XCTAssertEqual(combined.series.map(\.key), ["__other__"])
+        XCTAssertEqual(combined.series.first?.points.first?.speed, snapshot.speed)
     }
 
     func testWeekIntervalMondayStart() {

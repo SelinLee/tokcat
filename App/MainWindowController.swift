@@ -5,7 +5,7 @@ import Combine
 /// Owns the single reusable main window (task monitor, usage and settings).
 /// Works with an accessory menu-bar app via a dedicated `NSWindowController`.
 @MainActor
-final class MainWindowController: NSWindowController {
+final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static var shared: MainWindowController?
 
     /// Survives `show(...)` calls so we don't tear down SwiftUI state on every open.
@@ -37,6 +37,7 @@ final class MainWindowController: NSWindowController {
             rootView: MainView(model: model, tabHolder: tabHolder)
         )
         super.init(window: window)
+        window.delegate = self
     }
 
     @available(*, unavailable)
@@ -51,14 +52,25 @@ final class MainWindowController: NSWindowController {
         guard let controller = shared, let window = controller.window else { return }
         // Switch tab without rebuilding the hosting tree.
         controller.tabHolder.tab = tab
-        // Warm stats off the critical path when opening the stats tab.
-        if tab == .stats {
-            DispatchQueue.main.async {
-                model.refreshUsageStats()
-            }
-        }
         NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
+        controller.setWindowVisible(true)
+    }
+
+    private func setWindowVisible(_ visible: Bool) {
+        guard tabHolder.isWindowVisible != visible else { return }
+        tabHolder.isWindowVisible = visible
+        if !visible { model.usageDashboard.hide() }
+    }
+
+    func windowWillClose(_ notification: Notification) { setWindowVisible(false) }
+    func windowDidMiniaturize(_ notification: Notification) { setWindowVisible(false) }
+    func windowDidDeminiaturize(_ notification: Notification) { setWindowVisible(true) }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window else { return }
+        setWindowVisible(window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible))
     }
 }
 
@@ -66,6 +78,7 @@ final class MainWindowController: NSWindowController {
 @MainActor
 final class MainTabHolder: ObservableObject {
     @Published var tab: MainTab
+    @Published var isWindowVisible = false
 
     init(tab: MainTab) {
         self.tab = tab

@@ -73,6 +73,8 @@ Press **Control + Space** for a compact rounded input field. Matches or results 
 | `> pwd` | Terminal commands | Open Terminal and execute |
 | `baidu artificial intelligence` | Web search; `google` and `bing` work too | Search in your default browser |
 | `example.com` | Recognize a domain or full HTTP(S) URL | Open the website |
+| `待处理` | Find tasks waiting for an answer or approval and unread failures locally | Open the selected task |
+| `task project-name` / `任务 keyword` | Search local titles, directories, tools or models without saving the query in launcher history | Open the conversation or show it in Tasks |
 | `setup` | Settings shortcut | Open tokcat Settings |
 | `empty` | Editable preset for emptying Trash | Confirm, then empty Trash |
 | `gg` | Editable preset for quitting other apps | Confirm by default, then request quitting |
@@ -215,7 +217,7 @@ The default macOS menu-bar column shows the combined output rate in `tok/s` abov
 | Hollow red | Running task with no new activity for 2 minutes; stays visible until activity resumes or the turn ends |
 | Hollow gray | Unknown state or interrupted; see details for context |
 
-The strip shows up to six dots, then `+N`. Foreground completions flash for three seconds and clear automatically. Reduce Motion uses steady colors. CPU, GPU, memory, network, token throughput, spend rate and local Codex quota are optional.
+The strip shows up to six dots, then `+N`. When a tool has a single session, bringing it to the foreground for three seconds marks its completion or failure as read. With multiple sessions in that tool, reminders stay unread by default. You can change this in Settings. Reduce Motion uses steady colors. CPU, GPU, memory, network, token throughput, spend rate and local Codex quota are optional.
 
 ### Click for context
 
@@ -228,7 +230,7 @@ The dropdown shows conversation titles, source agents, current states, elapsed t
 
 ### Inspect each task
 
-Open **Monitor** for timing, the latest phase, observed tool calls, model, available per-turn tokens, and the activity timeline. Open the source conversation, project folder, or local log from the same view.
+Open **Monitor** for timing, the latest phase, observed tool calls, model, available per-turn tokens, and the activity timeline. Switch between newest and oldest first. Each time gap measures the interval since the preceding event in chronological order, including waits. Open the source conversation, project folder, or local log from the same view.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/readme-monitor-dark.png" />
@@ -237,7 +239,11 @@ Open **Monitor** for timing, the latest phase, observed tool calls, model, avail
 
 ### Understand usage and costs
 
-Compare day, week, or month trends by **agent, model, or provider**. See input/output tokens, costs, billing rates, and each group's share. Reported costs and pricing estimates are labeled separately; rates are editable locally.
+Compare daily, weekly or monthly usage, cost and speed by **agent, model, provider or project**. Today's token count in the menu and Usage includes uncached input, cache reads, cache writes and output. Reported costs and pricing estimates are labeled separately. Rates are editable locally.
+
+Hover over the trend chart to see tokens, cost and output speed for an hour or day. The current interval is marked as ongoing, and future intervals stay blank. A streamed Claude response is attributed to its earliest recorded usage timestamp.
+
+Projects use the working directory recorded by Codex and Claude Code. Rows without a directory appear in a separate group. Project time sums the portion of each finished turn inside the selected period, including waits. Only turns with both timestamps in local task history count. Concurrent turns count separately.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/readme-usage-dark.png" />
@@ -252,7 +258,7 @@ Compare day, week, or month trends by **agent, model, or provider**. See input/o
   <img src="docs/assets/screenshots/readme-costs-light.png" alt="Cost trends and per-agent reported cost breakdown" width="1180" />
 </picture>
 
-CC Switch can add provider attribution, reported charges, and pricing multipliers. Codex 5-hour / weekly remaining quota comes from local client logs and appears only while the desktop client runs.
+CC Switch can add provider attribution, reported charges, and pricing multipliers. On macOS, tokcat reads the 5-hour and weekly Codex quotas from local logs and queries the desktop client's bundled App Server when the reading is missing or stale. The last reading stays visible after the client quits and across tokcat restarts.
 
 </details>
 

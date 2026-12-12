@@ -319,7 +319,6 @@ enum LauncherRadialPreview {
         precondition(window.makeFirstResponder(field))
         guard let editor = field.currentEditor() as? NSTextView else { preconditionFailure("Native editor did not focus") }
         editor.setMarkedText("拼音", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
-        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
         precondition(editor.hasMarkedText() && controller.query == "拼音")
         precondition(!controller.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:))))
         precondition(!controller.beginRadialAim(capturePointer: false), "Composition retains its arrow keys and Command gestures")

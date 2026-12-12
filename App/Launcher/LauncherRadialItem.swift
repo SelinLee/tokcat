@@ -4,6 +4,7 @@ import TokcatKit
 struct LauncherRadialItem: Identifiable {
     enum Action {
         case application(LauncherApplication), file(LauncherFileAction, URL), web(LauncherWebRequest)
+        case task(AgentTaskRecord)
         case settings, terminal, command(LauncherCustomCommand), calculation
         case translate, definition, webTranslations
     }
@@ -26,6 +27,13 @@ extension ApplicationLauncherController {
 
     private var radialPrimaryItems: [LauncherRadialItem] {
         guard hasQuery else { return [] }
+        if taskSearch != nil {
+            return taskResults.map { task in
+                .init(id: "task:\(task.id)", title: task.displayTitle,
+                      detail: task.session.source.displayName + " · " + task.statusTitle,
+                      symbol: task.session.needsAttention ? "tray.full" : "bubble.left", action: .task(task))
+            }
+        }
         if let url = fileURL {
             return fileActions.map { action in
                 .init(id: "file:\(action.rawValue)", title: action.title, detail: url.path,
@@ -86,7 +94,7 @@ extension ApplicationLauncherController {
     }
 
     private var radialSearchItem: LauncherRadialItem? {
-        guard hasQuery, fileURL == nil else { return nil }
+        guard hasQuery, taskSearch == nil, fileURL == nil else { return nil }
         let engine = defaultSearchEngine ?? LauncherWebShortcut.defaults[0]
         let content = (translationInput?.text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let request = engine.request(for: content) else { return nil }
@@ -107,6 +115,9 @@ extension ApplicationLauncherController {
             if case .error(let message) = calculation { return message }
             return "继续输入算式…"
         }
+        if let search = taskSearch, taskResults.isEmpty {
+            return search.pendingOnly ? "暂无匹配的待处理任务" : "没有匹配的本机任务"
+        }
         if radialItems.isEmpty { return isIndexing ? "正在索引应用…" : "没有匹配结果" }
         if radialIsAiming { return radialAimIndex == nil ? "指向外弧\n松开 ⌘ 执行" : "松开 ⌘ 执行" }
         if radialInputSelected { return "← → 移动光标 · ↑ ↓ 翻历史" }
@@ -116,6 +127,7 @@ extension ApplicationLauncherController {
     func performRadialItem(at index: Int) {
         guard radialItems.indices.contains(index) else { return }
         switch radialItems[index].action {
+        case .task(let task): openTask(task)
         case .application(let application): launch(application)
         case .file(let action, let url): performFileAction(action, at: url)
         case .web(let request): openWebRequest(request)

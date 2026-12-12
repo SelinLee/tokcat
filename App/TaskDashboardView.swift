@@ -10,7 +10,8 @@ struct TaskDashboardView: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1, paused: !active)) { context in
             TaskDashboardContent(sessions: store.sessions, tasks: store.tasks,
-                                 enabled: store.enabledSources, now: context.date, markRead: markRead)
+                                 enabled: store.enabledSources, now: context.date,
+                                 requestedTaskID: $store.requestedTaskID, markRead: markRead)
         }
     }
 }
@@ -21,6 +22,8 @@ struct TaskDashboardContent: View {
     let enabled: Set<AgentSource>
     let now: Date
     let markRead: (String) -> Void
+    @Binding private var requestedTaskID: String?
+    @State private var pendingOnly = false
     @State private var selectedID: String?
     @State private var source: AgentSource?
     @State private var search = ""
@@ -29,20 +32,54 @@ struct TaskDashboardContent: View {
     @State private var showAllLive = false
 
     init(sessions: [AgentSession], tasks: [AgentTaskRecord], enabled: Set<AgentSource>, now: Date,
-         selectedID: String? = nil, markRead: @escaping (String) -> Void) {
+         selectedID: String? = nil, pendingOnly: Bool = false, requestedTaskID: Binding<String?> = .constant(nil), markRead: @escaping (String) -> Void) {
         self.sessions = sessions; self.tasks = tasks; self.enabled = enabled; self.now = now
         self.markRead = markRead
         _selectedID = State(initialValue: selectedID)
+        _pendingOnly = State(initialValue: pendingOnly)
+        _requestedTaskID = requestedTaskID
     }
 
+    private var hasDesktopActivity: Bool {
+        (source == nil || source == .codexCLI) && sessions.contains(where: \.isDesktopActivity)
+    }
+    private var pending: [AgentSession] {
+        SessionPresentation.visibleTasks(sessions).filter {
+            $0.needsAttention && (source == nil || $0.source == source)
+        }
+    }
     private var live: [AgentSession] {
-        SessionPresentation.visibleTasks(sessions).filter { !$0.state.isTerminal && (source == nil || $0.source == source) }
+        if pendingOnly { return pending }
+        return SessionPresentation.visibleTasks(sessions).filter {
+            !$0.isDesktopActivity && !$0.state.isTerminal && $0.showsInTaskMonitorList(at: now)
+                && (source == nil || $0.source == source)
+        }
+    }
+
+    private func record(for session: AgentSession) -> AgentTaskRecord {
+        tasks.first { $0.id == AgentTaskRecord.key(for: session) } ?? AgentTaskRecord(session: session)
     }
     private var recent: [AgentTaskRecord] {
         AgentTaskHistory.query(tasks, enabled: enabled, source: source, search: search,
                                since: now.addingTimeInterval(-Double(days) * 86_400))
     }
-    private var selected: AgentTaskRecord? { tasks.first { $0.id == selectedID } ?? recent.first }
+    private var selected: AgentTaskRecord? {
+        if let session = live.first(where: { AgentTaskRecord.key(for: $0) == selectedID }) {
+            return record(for: session)
+        }
+        if pendingOnly { return live.first.map(record(for:)) }
+        return recent.first(where: { $0.id == selectedID }) ?? recent.first ?? live.first.map(record(for:))
+    }
+
+    private func showRequestedTask() {
+        guard let id = requestedTaskID else { return }
+        source = nil
+        pendingOnly = false
+        search = ""
+        days = 30
+        selectedID = id
+        requestedTaskID = nil
+    }
     private var sources: [AgentSource] {
         Set(tasks.map { $0.session.source } + sessions.map(\.source)).sorted { $0.displayName < $1.displayName }
     }
@@ -56,7 +93,7 @@ struct TaskDashboardContent: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             liveSection
-                            recentSection
+                            if !pendingOnly { recentSection }
                         }.padding(12)
                     }
                 }
@@ -78,6 +115,8 @@ struct TaskDashboardContent: View {
             }
             .background(Color(nsColor: .windowBackgroundColor))
         }
+        .onAppear { showRequestedTask() }
+        .onChange(of: requestedTaskID) { _ in showRequestedTask() }
     }
 
     private var header: some View {
@@ -85,7 +124,15 @@ struct TaskDashboardContent: View {
             HStack {
                 Text("任务").font(.title3.weight(.bold))
                 Spacer()
-                Text("\(live.count) 个实时任务").font(.caption).foregroundStyle(.secondary)
+                Button {
+                    pendingOnly.toggle()
+                    selectedID = nil
+                    showAllLive = pendingOnly
+                } label: {
+                    Label(pendingOnly ? "全部任务" : "待处理 \(pending.count)",
+                          systemImage: pendingOnly ? "list.bullet" : "tray")
+                }
+                .buttonStyle(.bordered).controlSize(.small)
             }
             Menu {
                 Button("全部工具") { source = nil }
@@ -99,17 +146,23 @@ struct TaskDashboardContent: View {
     private var liveSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("实时任务").font(.headline)
+                Text(pendingOnly ? "待处理" : "实时任务").font(.headline)
                 Text("\(live.count)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if live.count > 3 { Button(showAllLive ? "收起" : "全部展开") { showAllLive.toggle() }.buttonStyle(.plain).foregroundStyle(.tint).font(.caption) }
             }
-            if live.isEmpty {
+            if !pendingOnly && hasDesktopActivity {
+                Label("Codex 桌面端正在工作，暂无法定位会话。", systemImage: "desktopcomputer")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if live.isEmpty && pendingOnly {
+                empty("没有待处理任务", detail: "等待回答、等待授权和未读失败会显示在这里。")
+            } else if live.isEmpty && !hasDesktopActivity {
                 empty("当前没有实时任务", detail: "Claude Code、Codex、WorkBuddy、WorkBuddy AI 和 DeepSeek Harness 自动读取本地状态；Claude 详细事件可在设置中启用 hooks。")
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 10)], spacing: 10) {
                     ForEach(Array(live.prefix(showAllLive ? live.count : 3))) { session in
-                        let task = tasks.first { $0.id == AgentTaskRecord.key(for: session) } ?? AgentTaskRecord(session: session)
+                        let task = record(for: session)
                         Button { select(task) } label: {
                             LiveTaskCard(task: task, session: session, now: now, selected: task.id == selected?.id)
                         }.buttonStyle(.plain)
@@ -191,7 +244,7 @@ private struct LiveTaskCard: View {
                 Text(session.source.displayName).font(.caption2).foregroundStyle(.secondary)
             }
             Text(task.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Text(session.phase ?? (state.isWaiting ? "需要你回来处理" : "等待下一条活动记录"))
+            Text(session.phase ?? (state == .failed ? "打开任务查看失败详情" : state.isWaiting ? "需要你回来处理" : "等待下一条活动记录"))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             HStack {
                 Text(session.elapsed(at: now).map { SessionPresentation.duration($0) } ?? "起点未知")
@@ -244,6 +297,7 @@ struct TaskDetailView: View {
     }
 
     @State private var detailTab: String
+    @State private var newestFirst = true
 
     init(task: AgentTaskRecord, current: AgentSession?, now: Date,
          initialTab: String = "conversation", markRead: @escaping (String) -> Void) {
@@ -260,6 +314,12 @@ struct TaskDetailView: View {
                 }.pickerStyle(.segmented).frame(width: 190)
                 Spacer()
                 Text(status).font(.caption).foregroundStyle(SessionPresentation.color(session.displayState(at: now)))
+                if session.needsAttention, let url = session.codexConversationURL {
+                    Button("打开会话") { NSWorkspace.shared.open(url) }.controlSize(.small)
+                }
+                if current?.unread == true {
+                    Button("已读") { markRead(session.id) }.controlSize(.small)
+                }
                 Button { ConversationWindowController.show(task: task) } label: {
                     Image(systemName: "arrow.up.right.square")
                 }.buttonStyle(.plain).help("在独立窗口中阅读对话")
@@ -295,6 +355,7 @@ struct TaskDetailView: View {
                         detailMetric("本轮 Tokens", task.turnTokens.map { $0.formatted() } ?? "未提供")
                     }.padding(12).background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
                 }
+                if !task.timeline.isEmpty { activityTimeline }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("对话内容").font(.subheadline.weight(.semibold))
                     if AgentConversationReader.supports(session) {
@@ -320,20 +381,6 @@ struct TaskDetailView: View {
                         Text("轮次 " + turn).font(.caption2).foregroundStyle(.tertiary).textSelection(.enabled)
                     }
                 }
-                if !task.timeline.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("活动时间线").font(.subheadline.weight(.semibold))
-                        ForEach(task.timeline.reversed()) { event in
-                            HStack(alignment: .top, spacing: 9) {
-                                Circle().fill(Color.secondary.opacity(0.4)).frame(width: 5, height: 5).padding(.top, 5)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(event.label).font(.caption).fixedSize(horizontal: false, vertical: true)
-                                    Text(event.timestamp.formatted(date: .omitted, time: .standard)).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-                                }
-                            }
-                        }
-                    }
-                }
                 VStack(alignment: .leading, spacing: 10) {
                     if let url = session.codexConversationURL {
                         Button(session.isCodexWork ? "打开 Work 会话" : "打开 Codex 会话") { NSWorkspace.shared.open(url) }
@@ -348,6 +395,58 @@ struct TaskDetailView: View {
                 }
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var activityTimeline: some View {
+        let rows = task.timelineRows
+        let ordered = newestFirst ? Array(rows.reversed()) : rows
+        let sameDay = rows.allSatisfy { Calendar.current.isDate($0.event.timestamp, inSameDayAs: clock) }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("活动时间线").font(.subheadline.weight(.semibold))
+                Text("\(rows.count)").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    newestFirst.toggle()
+                } label: {
+                    Label(newestFirst ? "最新在前" : "最早在前",
+                          systemImage: newestFirst ? "arrow.down" : "arrow.up")
+                }.controlSize(.small)
+            }
+            HStack {
+                Text("记录时间")
+                Spacer()
+                Text("距上一条")
+                    .help("按事件发生时间计算相邻记录的间隔，包含等待时间。")
+            }.font(.caption2).foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                ForEach(ordered) { row in
+                    let state = row.event.state
+                    let color = state == .running ? Color.accentColor : state.map(SessionPresentation.color) ?? Color.secondary
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(row.event.timestamp.formatted(date: sameDay ? .omitted : .numeric, time: .standard))
+                            .foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                        Circle().fill(color).frame(width: 7, height: 7)
+                            .alignmentGuide(.firstTextBaseline) { d in d.height - 1 }
+                        Text(row.event.label).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 3)
+                        Text(row.gap.map(gapLabel) ?? "—")
+                            .foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                    }.font(.caption).padding(.vertical, 7)
+                    if row.id != ordered.last?.id { Divider().opacity(0.45) }
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 3)
+            .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func gapLabel(_ gap: TimeInterval) -> String {
+        if gap == 0 { return "同一时刻" }
+        if gap < 0.001 { return "<1 毫秒" }
+        if gap < 1 { return "\(Int(gap * 1000)) 毫秒" }
+        if gap < 60 { return "\(Int(gap)) 秒" }
+        return SessionPresentation.duration(gap)
     }
 
     private func detailMetric(_ title: String, _ value: String) -> some View {

@@ -2,6 +2,45 @@ import XCTest
 @testable import TokcatKit
 
 final class CodexUsageMonitorTests: XCTestCase {
+    func testAppServerQueryInitializesThenReadsTheCodexQuotaBucket() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let executable = directory.appendingPathComponent("codex")
+        let script = #"""
+        #!/bin/sh
+        IFS= read -r request || exit 1
+        case "$request" in *'"initialize"'*) ;; *) exit 1 ;; esac
+        printf '%s\n' '{"method":"account/updated","params":{}}' '{"id":1,"result":{}}'
+        IFS= read -r request || exit 1
+        case "$request" in *'"initialized"'*) ;; *) exit 1 ;; esac
+        IFS= read -r request || exit 1
+        case "$request" in *'"account/rateLimits/read"'*) ;; *) exit 1 ;; esac
+        printf '%s\n' '{"id":2,"result":{"rateLimits":{"limitId":"other"},"rateLimitsByLimitId":{"codex":{"limitId":"codex","planType":"prolite","primary":{"usedPercent":27,"windowDurationMins":10080,"resetsAt":1795236816},"secondary":null}}}}'
+        """#
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let observation = await CodexAppServerUsageReader.read(executable: executable, cacheDirectory: directory.appendingPathComponent("index"))
+        let snapshot = try XCTUnwrap(observation)
+        XCTAssertEqual(snapshot.source, .appServer)
+        XCTAssertEqual(snapshot.planType, "prolite")
+        XCTAssertEqual(snapshot.weekly?.remainingPercent, 73)
+        XCTAssertEqual(snapshot.weekly?.resetAtUnixSeconds, 1_795_236_816)
+        XCTAssertNil(snapshot.fiveHour)
+        XCTAssertEqual(CodexUsageFormatting.localRecordLine(snapshot), "客户端查询：刚刚更新")
+    }
+
+    func testAppServerRefreshIsDueAfterResetEvenForARecentReading() {
+        let now = Date(timeIntervalSince1970: 1_795_236_816)
+        var snapshot = CodexUsageSnapshot(weekly: CodexUsageWindow(kind: .weekly, usedPercent: 98,
+            windowSeconds: 604_800, resetAfterSeconds: 0, resetAtUnixSeconds: now.timeIntervalSince1970),
+            fetchedAt: now.addingTimeInterval(-1))
+        XCTAssertTrue(snapshot.needsRefresh(now: now, maxAge: 60))
+        XCTAssertFalse(snapshot.needsRefresh(now: now.addingTimeInterval(-0.5), maxAge: 60))
+        snapshot.fetchedAt = now.addingTimeInterval(-60)
+        XCTAssertTrue(snapshot.needsRefresh(now: now, maxAge: 60))
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func makeTempDirectory() throws -> URL {
@@ -195,6 +234,43 @@ final class CodexUsageMonitorTests: XCTestCase {
         let snapshot = await CodexLocalUsageReader(directories: [root]).read(now: now)
         XCTAssertNil(snapshot.fiveHour)
         XCTAssertEqual(snapshot.weekly?.remainingPercent, 20)
+    }
+
+    func testLastRecordedQuotaSurvivesResetRestartAndMissingLogs() async throws {
+        let root = try makeTempDirectory()
+        let file = root.appendingPathComponent("rollout.jsonl")
+        let directoryList = [root]
+        let suite = "tokcat.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let recordedAt = now.addingTimeInterval(-7200)
+        try write([event(at: recordedAt, reset: now.addingTimeInterval(-3600))], to: file)
+        let reader = CodexLocalUsageReader(directories: directoryList)
+        let reading = await reader.read(now: now, includingExpired: true)
+        XCTAssertEqual(CodexUsageFormatting.menuBarRows(reading)?.bottom.text, "wk 28%")
+        let current = reading.currentWindows(at: now)
+        XCTAssertNil(current.weekly)
+        XCTAssertNotNil(current.errorMessage)
+        XCTAssertEqual(reading.weekly?.remainingPercent, 28)
+        XCTAssertEqual(CodexUsageFormatting.resetLine(reading, kind: .weekly, now: now), "已到重置时间，等待新记录")
+
+        var cache = CodexUsageCache(defaults: defaults, directories: directoryList)
+        XCTAssertNil(cache.snapshot)
+        XCTAssertEqual(cache.record(reading), reading)
+        try FileManager.default.removeItem(at: file)
+        var restored = CodexUsageCache(defaults: defaults, directories: directoryList)
+        XCTAssertEqual(restored.snapshot, reading)
+        let missing = await reader.read(now: now, includingExpired: true)
+        XCTAssertFalse(missing.hasUsage)
+        XCTAssertEqual(restored.record(missing).fetchedAt, recordedAt)
+
+        try write([event(at: now, used: 7)], to: file)
+        let newer = await reader.read(now: now, includingExpired: true)
+        XCTAssertEqual(restored.record(newer).weekly?.remainingPercent, 93)
+        XCTAssertEqual(restored.record(reading), newer)
+        XCTAssertEqual(CodexUsageCache(defaults: defaults, directories: directoryList).snapshot, newer)
+        XCTAssertNil(CodexUsageCache(defaults: defaults, directories: [root.appendingPathComponent("other")]).snapshot)
     }
 
     func testCodexHomeSelectsOneDataRootWithoutCredentials() {

@@ -62,8 +62,15 @@ public struct AgentViewingTracker {
         source = next
     }
 
-    public mutating func update(sessions: [AgentSession], bundleIdentifier: String?, now: Date) -> Update {
+    public mutating func update(sessions: [AgentSession], bundleIdentifier: String?, now: Date,
+                                protectConcurrent: Bool = false) -> Update {
         activated(bundleIdentifier: bundleIdentifier, now: now)
+        // Foreground identifies the application, never which conversation was viewed.
+        if protectConcurrent, let source,
+           sessions.lazy.filter({ $0.source == source && !$0.isDesktopActivity }).prefix(2).count > 1 {
+            pending.removeAll()
+            return Update(acknowledgements: [], flashingSince: [:], nextDeadline: nil)
+        }
         var visible: [String: Pending] = [:]
         for session in sessions where session.source == source {
             guard let reminder = Reminder(session) else { continue }

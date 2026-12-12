@@ -20,6 +20,10 @@ struct MenuBarContentView: View {
                 if model.settings.showCodexUsageSummary, live.codexUsage != nil {
                     codexUsageBlock
                 }
+                if let message = model.usageWriteError {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 if model.settings.showTokenSummary { tokenSummaryRow }
                 DisclosureGroup("更多监控信息") {
                     VStack(spacing: 10) {
@@ -103,7 +107,9 @@ struct MenuBarContentView: View {
                 compactMetric(
                     title: "今日",
                     value: compactTodayLine
-                )
+                ).help(model.todayTotals.map {
+                    "输入 \($0.input) · 输出 \($0.output) · 缓存读 \($0.cacheRead) · 缓存写 \($0.cacheWrite)"
+                } ?? "正在读取今日用量")
                 compactMetric(title: "累计", value: formatUSD(model.totalCostUSD))
             }
         }
@@ -112,7 +118,7 @@ struct MenuBarContentView: View {
     }
 
     private var compactTodayLine: String {
-        let tokens = model.todayInputTokens + model.todayOutputTokens
+        guard let tokens = model.todayTotals?.tokens else { return "—" }
         return "\(compactTokenCount(tokens)) · \(formatUSD(model.todayCostUSD))"
     }
 
@@ -162,15 +168,19 @@ struct MenuBarContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
-                .help("重新读取本地 Codex 用量")
-                .accessibilityLabel("读取本地 Codex 用量")
+                .disabled(!model.isCodexClientRunning)
+                .help("刷新 Codex 用量")
+                .accessibilityLabel("刷新 Codex 用量")
             }
 
             if let usage = live.codexUsage, usage.fetchedAt != nil {
-                Text(CodexUsageFormatting.localRecordLine(usage))
+                Text(CodexUsageFormatting.localRecordLine(usage) + (model.isCodexClientRunning ? "" : " · 客户端已关闭，暂停更新"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
             if let usage = live.codexUsage, usage.hasUsage {
+                if let message = usage.errorMessage {
+                    Text(message).font(.caption2).foregroundStyle(.secondary)
+                }
                 VStack(spacing: 5) {
                     codexWindowRow(kind: .fiveHour, usage: usage)
                     codexWindowRow(kind: .weekly, usage: usage)
@@ -193,7 +203,7 @@ struct MenuBarContentView: View {
         let remaining = window?.remainingPercent ?? 0
         let tint = codexRemainingTint(remaining)
         let detail = window == nil
-            ? "本地记录无该窗口，或已过重置时间"
+            ? "当前读数无该窗口"
             : CodexUsageFormatting.resetLine(usage, kind: kind)
 
         return VStack(alignment: .leading, spacing: 3) {

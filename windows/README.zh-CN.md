@@ -15,7 +15,8 @@
 应用结果和历史记录中的应用会显示对应的 Windows 图标，图标后台读取并缓存。应用索引在程序启动时后台建立，此后每 3 小时自动更新。打开启动框直接使用内存中的现有索引，后台更新期间仍可搜索。
 
 - 输入应用中英文名称、拼音或首字母，按 ↑／↓ 选择，回车打开。索引覆盖开始菜单、桌面快捷方式和 Windows 应用，后台更新。拼音匹配使用系统 ICU，不可用时仍可使用原名称。
-- 安装并在当前 Windows 会话运行 [Everything](https://www.voidtools.com/)，文件和文件夹会自动加入搜索，支持 Everything 搜索语法。回车打开，Ctrl+Enter 在资源管理器中显示所在位置。
+- 粘贴完整文件路径后按回车，会在资源管理器中选中该文件。选择第二项「用默认应用打开」可打开文件本身。输入文件夹路径会直接进入该文件夹。这些操作无需 Everything。
+- 安装并在当前 Windows 会话运行 [Everything](https://www.voidtools.com/)，可按名称或 Everything 搜索语法查找文件和文件夹。对搜索结果按回车打开，Ctrl+Enter 在资源管理器中显示所在位置。
 - 输入 `sqrt(9)+2^3`，即时得到 `11`，回车复制结果。支持括号、幂、百分比及常用数学函数，`=` 可明确指定算式。
 - 输入 `baidu 内容`、`google 内容`、`bing 内容` 搜索，`github` 直达 GitHub，直接输入域名或 HTTP(S) 网址也可打开。
 - 输入 `tran+hello` 或 `tran hello world` 翻译。↑／↓ 选择翻译网站，回车打开；默认方式置顶，其余方式按使用次数排序。预设为 Google 翻译和 Bing 翻译，译为中文。
@@ -84,7 +85,7 @@ Windows 10 原生控件配图，使用示例任务，展示浅色／深色配色
 
 程序还显示 CPU、GPU、物理内存、网络收发速率、观察到的输出 tok/s 和 Codex 客户端写入本地日志的额度。GPU 数值使用 Windows 性能计数器，显示所有显卡中最繁忙的引擎；计数器不可用时显示「—」，后台读取可能需要数秒。网络速度按活动的非回环网卡求和，虚拟网卡可能导致重复计数。输出速度以约 60 秒内报告的输出 token 变化估算，不含输入和缓存；至少需要两次采样，且可能受到批量上报影响。额度显示记录时间；超过记录的重置时间后显示为不可用，直到客户端写入新记录。额度读取范围是 `sessions` 和 `archived_sessions` 中各最多 20 个最近文件的末尾 512 KiB，短于或等于 48 小时的窗口标为 `5h`，较长窗口标为 `周`。
 
-点击窗口中的「用量统计」可按今天、近 7 天或近 30 天查看本地 Codex 和 Claude Code 日志中的输入、缓存读取、缓存写入和输出 token，按日期、来源、模型与提供方分组。Codex 按会话累计数差分并去重；不完整日志的首个累计数只在能确认属于首次请求时计入，计数器重置后重新建立基线。Claude Code 按消息 ID 合并流式记录，并以该消息最新记录的日期归类；没有消息 ID 时只能按记录标识去重。超大记录会跳过，未上报的 token 分类无法识别，因此统计可能低于完整历史。后台读取不保存对话正文，也不访问网络。
+点击窗口中的「用量统计」可按今天、近 7 天或近 30 天查看本地 Codex 和 Claude Code 日志中的输入、缓存读取、缓存写入和输出 token，按日期、来源、模型与提供方分组。Codex 按会话累计数差分并去重；不完整日志的首个累计数只在能确认属于首次请求时计入，计数器重置后重新建立基线。Claude Code 按模型和区分大小写的消息 ID 合并流式记录。各类计数分别取最大值，日期归入读取到的最早有效用量记录所在的本地日期。缺少消息 ID 时优先使用记录标识。超大记录会跳过，未上报的 token 分类无法识别，因此统计可能低于完整历史。后台读取不保存对话正文，也不访问网络。
 
 同一视图也读取 OpenClaw 的 `model.completed` 和 Kimi 的 `usage.record` 用量事件；OpenClaw 优先采用最后一次调用的用量。事件必须有有效时间，未记录的 token 分类按零统计。不同文件中复制的事件没有可靠标识时可能被重复计入；相同路径不会重复读取。上述两种 Agent 的活动日志仍不能可靠判断任务状态。
 
@@ -117,7 +118,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\Configure-Clau
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\Configure-ClaudeHooks.ps1 -Remove
 ```
 
-移除操作保留其他 hooks 和已有状态文件。可使用以下命令验证本地解析和窗口初始化：
+移除操作保留其他 hooks 和已有状态文件。只验证用量解析、跨日合并、重复记录和单价刷新时，可在项目根目录运行 `pwsh -NoProfile -File windows/Test-Usage.ps1`。该脚本使用临时样例，无需 Windows 桌面。运行 `pwsh -NoProfile -File windows/Test-Package.ps1 -UsageOnly` 可以生成临时 ZIP，核对文件清单并从解压目录执行同一套用量测试。
+
+在 Windows 上运行完整的本地解析和窗口初始化检查。
 
 ```powershell
 powershell.exe -NoProfile -File .\windows\Test-Monitor.ps1

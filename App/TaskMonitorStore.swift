@@ -4,6 +4,7 @@ import TokcatKit
 /// Task views observe this store, not the menu-bar animation's 0.4-second updates.
 @MainActor
 final class TaskMonitorStore: ObservableObject {
+    @Published var requestedTaskID: String?
     @Published private(set) var sessions: [AgentSession] = []
     @Published private(set) var tasks: [AgentTaskRecord] = []
     @Published private(set) var enabledSources: Set<AgentSource> = AgentSource.defaultEnabled

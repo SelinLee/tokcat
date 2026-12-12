@@ -2,6 +2,70 @@ import XCTest
 @testable import TokcatKit
 
 final class ThroughputTrackerTests: XCTestCase {
+    private func measuredSession(_ id: String, source: AgentSource, start: Date, tokens: Int) -> AgentSession {
+        var session = AgentSession(event: .init(sessionID: id, source: source, timestamp: start, kind: .started))
+        session.apply(.init(sessionID: id, source: source, timestamp: start.addingTimeInterval(10),
+                            kind: .metadata, turnOutputTokens: tokens))
+        return session
+    }
+
+    func testMenuRateTracksAllLiveRowsBetweenUsageEvents() {
+        let start = Date()
+        let sessions = [
+            measuredSession("first", source: .codexCLI, start: start, tokens: 200),
+            measuredSession("second", source: .codexCLI, start: start, tokens: 400),
+            measuredSession("third", source: .workBuddy, start: start, tokens: 300)
+        ]
+        var tracker = ThroughputTracker()
+        let now = start.addingTimeInterval(20)
+        XCTAssertEqual(tracker.rates(now: now, sessions: sessions).tokensPerSecond, 45)
+        XCTAssertEqual(tracker.rates(now: now, sessions: sessions, enabledSources: [.codexCLI]).tokensPerSecond, 30)
+        XCTAssertEqual(tracker.rates(now: start.addingTimeInterval(70), sessions: sessions).tokensPerSecond, 0)
+    }
+
+    func testMenuRateCombinesDistinctSourcesWithoutDoubleCountingBilling() {
+        let start = Date()
+        let now = start.addingTimeInterval(10)
+        let session = measuredSession("one", source: .codexCLI, start: start, tokens: 200)
+        var tracker = ThroughputTracker()
+        tracker.record(events: [
+            .init(timestamp: now, source: .codexCLI, model: "a", inputTokens: 100_000, outputTokens: 200, costUSD: 1, dataOrigin: .ccSwitchProxy),
+            .init(timestamp: now, source: .kimi, model: "b", inputTokens: 9_000, outputTokens: 8, costUSD: 2)
+        ], now: now)
+        let rates = tracker.rates(now: now, sessions: [session])
+        XCTAssertEqual(rates.tokensPerSecond, 28)
+        XCTAssertEqual(rates.usdPerSecond, 3)
+        XCTAssertEqual(tracker.rates(now: now, sessions: [session], enabledSources: [.kimi]).tokensPerSecond, 8)
+        XCTAssertEqual(tracker.rates(now: now, sessions: [session], enabledSources: [.kimi]).usdPerSecond, 2)
+        XCTAssertEqual(tracker.rates(now: now, sessions: [session], enabledSources: [.ccSwitch]).usdPerSecond, 1)
+        XCTAssertEqual(tracker.rates(now: now, sessions: [session], enabledSources: []).usdPerSecond, 0)
+    }
+
+    func testDisabledSourceCannotKeepOlderSpendAlive() {
+        let now = Date()
+        var tracker = ThroughputTracker()
+        tracker.record(events: [
+            .init(timestamp: now.addingTimeInterval(-5), source: .kimi, model: "a",
+                  inputTokens: 2, outputTokens: 1, costUSD: 0.1),
+            .init(timestamp: now, source: .codexCLI, model: "b", inputTokens: 2, outputTokens: 1, costUSD: 0.4)
+        ], now: now)
+        XCTAssertEqual(tracker.rates(now: now, enabledSources: [.kimi]).usdPerSecond, 0)
+        XCTAssertEqual(tracker.rates(now: now, enabledSources: [.codexCLI]).usdPerSecond, 0.4)
+    }
+
+    func testFrozenAndWaitingRowsDoNotContributeToLiveRate() {
+        let start = Date()
+        let now = start.addingTimeInterval(11)
+        var tracker = ThroughputTracker()
+        tracker.record(events: [.init(timestamp: now, source: .codexCLI, model: "a",
+                                       inputTokens: 0, outputTokens: 200, costUSD: 0.01)], now: now)
+        for kind in [AgentSessionEvent.Kind.completed, .interrupted, .failed, .waitingForInput, .waitingForApproval] {
+            var session = measuredSession("one", source: .codexCLI, start: start, tokens: 200)
+            session.apply(.init(sessionID: "one", source: .codexCLI, timestamp: now, kind: kind))
+            XCTAssertEqual(tracker.rates(now: now, sessions: [session]).tokensPerSecond, 0, "\(kind)")
+        }
+    }
+
     func testAggregateRateIncludesOnlyOutputAcrossAgentsInTheSameWindow() {
         let now = Date()
         let events = [

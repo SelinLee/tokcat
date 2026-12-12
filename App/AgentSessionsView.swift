@@ -109,6 +109,18 @@ private struct AgentSessionRow: View {
                         .font(.subheadline.weight(.semibold)).lineLimit(2)
                         .help(task?.displayTitle ?? session.projectName)
                     Spacer(minLength: 0)
+                    if session.needsAttention {
+                        if let url = session.codexConversationURL {
+                            Button("打开会话") { NSWorkspace.shared.open(url) }
+                                .buttonStyle(.borderless).font(.caption).fixedSize()
+                        } else if let task, AgentConversationReader.supports(session) {
+                            Button("查看对话") { ConversationWindowController.show(task: task) }
+                                .buttonStyle(.borderless).font(.caption).fixedSize()
+                        } else if let path = session.projectPath {
+                            Button("打开项目") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                                .buttonStyle(.borderless).font(.caption).fixedSize()
+                        }
+                    }
                     if session.unread {
                         Button("已读", action: markRead).buttonStyle(.plain).font(.caption).foregroundStyle(.tint)
                             .help("标为已读并移除顶部栏状态点")
@@ -153,7 +165,8 @@ private struct AgentSessionRow: View {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(session.outputTokensPerSecond(at: now).map { String(format: "%.1f tok/s", $0) } ?? "— tok/s")
                             .font(.caption.weight(.medium)).monospacedDigit()
-                        Text("输出 · 近60秒").font(.system(size: 9)).foregroundStyle(.secondary)
+                        Text(session.state.isTerminal ? "输出 · 结束时" : "输出 · 近60秒")
+                            .font(.system(size: 9)).foregroundStyle(.secondary)
                     }
                     .fixedSize()
                     .help("按本会话最近60秒日志上报的输出 token 估算，包含推理输出，不含输入和缓存；短于60秒按已观测时长计算。用量分批更新，并非逐字实时速度。— 表示样本不足；结束后保留结束时读数。")

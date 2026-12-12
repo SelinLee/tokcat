@@ -258,7 +258,7 @@ tokcat ${VERSION} — macOS 多 Agent AI 任务监控、用量统计与可选桌
 - macOS 13+，架构以本机构建为准（通常 Apple Silicon）
 - 数据仅存本地；用量数据库：~/Library/Application Support/Tokcat/
 - 任务缓存与可选 Claude Code 本地 hooks：~/Library/Application Support/TokenCat/
-- Codex 额度来自客户端写入的本地日志，仅在客户端运行时显示；无需 API key
+- Codex 额度优先读取本地日志，缺失或过期时可通过桌面客户端查询。客户端退出后保留最近读数，无需 API key
 
 卸载：
 - 删除 tokcat.app

@@ -417,8 +417,32 @@ try {
             $controller.Window.Query.Text=$sample
             Assert-Launcher ($controller.Window.Results.Items.Count -gt 0) 'Typing an indexed application name must show a result in the real launcher window.'
         }
+        $fixture=Join-Path $testRoot '定位 测试 #1.txt'
+        [IO.File]::WriteAllText($fixture,'fixture')
+        $fileStart=[TokcatLauncherController].GetMethod('FileStartInfo',[Reflection.BindingFlags]'NonPublic,Static')
+        foreach ($skin in @('classic','cyber','radial')) {
+            $controller.Window.Appearance.Configure($skin,$false)
+            $controller.Window.Query.Text='"'+$fixture+'"'
+            $rows=$controller.Window.Results.Items
+            Assert-Launcher ($rows.Count -eq 2 -and $controller.Window.SubmissionResult.Kind -eq 'showPath' -and $rows[1].Kind -eq 'file') ('Direct path action order in '+$skin)
+            $reveal=$fileStart.Invoke($null,@($controller.Window.SubmissionResult.Value,$true))
+            Assert-Launcher ([IO.Path]::GetFileName($reveal.FileName) -eq 'explorer.exe' -and $reveal.Arguments -ceq ('/select,"'+$fixture+'"')) 'Enter selects the exact file in Explorer.'
+            $controller.Window.Results.SelectedIndex=1
+            $open=$fileStart.Invoke($null,@($controller.Window.SubmissionResult.Value,$false))
+            Assert-Launcher ($open.FileName -ceq $fixture -and $open.UseShellExecute -and -not $open.Arguments) 'The second choice uses the file association.'
+            $controller.Window.Query.Text=$testRoot
+            Assert-Launcher ($rows.Count -eq 1 -and $rows[0].Kind -eq 'showPath' -and $fileStart.Invoke($null,@($testRoot,$true)).FileName -ceq $testRoot) 'Enter opens a directory itself.'
+            $controller.Window.Query.Text=Join-Path $testRoot 'missing.txt'
+            $controller.SubmitSelection()
+            Assert-Launcher ($controller.Window.Visible -and $controller.Window.Hint.Text.Contains('找不到')) 'A missing path leaves the launcher open with an error.'
+        }
+        $controller.Window.Appearance.Configure('classic',$false)
+        Assert-Launcher ([TokcatLauncherResolver]::FilePath(([uri]$fixture).AbsoluteUri) -ceq $fixture) 'A file URI resolves to its Windows path.'
+        Assert-Launcher ([TokcatLauncherResolver]::FilePath('~\Desktop') -eq (Join-Path $env:USERPROFILE 'Desktop')) 'Home paths use the Windows profile.'
+        Assert-Launcher ([TokcatLauncherResolver]::FilePath('\\server\share\file.txt') -ceq '\\server\share\file.txt') 'UNC path recognition does not require network access.'
+        Assert-Launcher ($null -eq [TokcatLauncherResolver]::FilePath('C:\fixture\*.txt')) 'Wildcard input stays available to Everything.'
         if ($RequireEverything) {
-            $controller.Window.Query.Text='"'+$EverythingTestPath+'"'
+            $controller.Window.Query.Text='file:"'+$EverythingTestPath+'"'
             $deadline=[datetimeoffset]::UtcNow.AddSeconds(6)
             do {
                 [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10
