@@ -122,7 +122,7 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("在监控指标后显示 AI 任务状态点", isOn: binding(\.compactAIMenuBar))
-                Text("每个任务对应一个状态点，排在监控指标后方：运行时黄点呼吸，等待回答或授权时黄红交替，完成时绿点，失败时红点。前台完成提示闪烁 3 秒后消失，后台完成保留至查看。每列最多 3 个点，最多显示 6 个，其余显示 +N。")
+                Text("每个任务对应一个状态点。运行时黄点呼吸，等待回答或授权时黄红交替，完成时显示绿点，失败时显示红点。查看对应会话 3 秒后，完成或失败提醒自动消失。每列最多 3 个点，最多显示 6 个，其余显示 +N。")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("显示菜单栏图标", isOn: binding(\.menuBarShowCatIcon))
 
@@ -422,9 +422,9 @@ struct SettingsView: View {
         Form {
             AgentMonitoringSettings(model: model, notifications: binding(\.notifyAgentEvents))
             Section {
-                Toggle("同一工具有多个会话时保留未读提醒", isOn: binding(\.protectConcurrentReminders))
+                Toggle("保护未查看的会话提醒", isOn: binding(\.protectConcurrentReminders))
             } footer: {
-                Text("切换到应用无法确定你正在查看哪个会话。开启后请逐条标为已读，单会话仍在前台停留 3 秒后自动清除。")
+                Text("开启后，在 Codex 单窗口中查看对应对话 3 秒即可清除提醒。Codex 已读的同一轮完成提醒也会自动同步。无法确认对话或其他工具有多个状态点时，可手动标为已读。关闭后，应用在前台停留 3 秒就会清除该工具的所有完成和失败提醒。")
             }
             Section {
                 ForEach(AgentSource.allCases) { source in

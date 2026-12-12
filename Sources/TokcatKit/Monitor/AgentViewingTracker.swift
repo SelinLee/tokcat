@@ -1,15 +1,22 @@
 import Foundation
 
-/// Each unread completion or failure gets three seconds of visibility in its foreground agent.
-/// Generic terminals/editors are intentionally not mapped: focus there cannot identify an agent.
+/// A reminder needs three continuous seconds of the same evidence. Generic
+/// terminals and editors cannot identify the agent the user is viewing.
 public struct AgentViewingTracker {
     public static let acknowledgementDelay: TimeInterval = 3
     private var source: AgentSource?
+    private enum Evidence: Equatable {
+        case foreground
+        case codexWindow(UInt32)
+        case readReceipt
+    }
     private struct Pending {
-        var reminder: Reminder
-        var seenAt: Date
+        let reminder: Reminder
+        let evidence: Evidence
+        let seenAt: Date
     }
     private var pending: [String: Pending] = [:]
+    private var lastObservation: Date?
     public init() {}
 
     /// Identity includes the turn, result state and end time so a queued acknowledgement cannot
@@ -35,6 +42,7 @@ public struct AgentViewingTracker {
         public var acknowledgements: [Reminder]
         public var flashingSince: [String: Date]
         public var nextDeadline: Date?
+        public var trackingCodexWindow = false
     }
 
     public static func source(bundleIdentifier: String?) -> AgentSource? {
@@ -58,32 +66,64 @@ public struct AgentViewingTracker {
 
     public mutating func activated(bundleIdentifier: String?, now: Date) {
         let next = Self.source(bundleIdentifier: bundleIdentifier)
-        if next != source { pending.removeAll() }
+        if next != source {
+            pending = pending.filter { $0.value.evidence == .readReceipt }
+        }
         source = next
     }
 
     public mutating func update(sessions: [AgentSession], bundleIdentifier: String?, now: Date,
-                                protectConcurrent: Bool = false) -> Update {
+                                protectConcurrent: Bool = false, codex: CodexReadState = .init(),
+                                codexWindowID: UInt32? = nil) -> Update {
         activated(bundleIdentifier: bundleIdentifier, now: now)
-        // Foreground identifies the application, never which conversation was viewed.
-        if protectConcurrent, let source,
-           sessions.lazy.filter({ $0.source == source && !$0.isDesktopActivity }).prefix(2).count > 1 {
-            pending.removeAll()
-            return Update(acknowledgements: [], flashingSince: [:], nextDeadline: nil)
+        // Never count a long gap (e.g. sleep) as time spent looking at a window.
+        if let lastObservation, now.timeIntervalSince(lastObservation) > Self.acknowledgementDelay {
+            pending = pending.filter {
+                if case .codexWindow = $0.value.evidence { return false }
+                return true
+            }
         }
+        lastObservation = now
+        // Retained history, expired dots and the desktop activity placeholder
+        // cannot compete with a live reminder for the foreground.
+        let foreground = source
+        let ambiguous = protectConcurrent && foreground != nil && foreground != .codexCLI &&
+            sessions.lazy.filter {
+                $0.source == foreground && !$0.isDesktopActivity && $0.showsMenuBarDot(at: now)
+            }.prefix(2).count > 1
         var visible: [String: Pending] = [:]
-        for session in sessions where session.source == source {
+        for session in sessions {
             guard let reminder = Reminder(session) else { continue }
-            if let previous = pending[reminder.id], previous.reminder == reminder {
+            let evidence: Evidence
+            if protectConcurrent && session.source == .codexCLI {
+                // A single dot does not imply that this is the open conversation.
+                guard session.isNativeCodexThread else { continue }
+                if bundleIdentifier == "com.openai.codex", let window = codexWindowID,
+                   codex.routeSessionID == session.sessionID {
+                    evidence = .codexWindow(window)
+                } else if session.state == .completed, session.turnID != nil,
+                          codex.readReminders.contains(reminder) {
+                    // Exact native receipts can also arrive while another app is active.
+                    evidence = .readReceipt
+                } else {
+                    continue
+                }
+            } else {
+                guard session.source == foreground, !ambiguous else { continue }
+                evidence = .foreground
+            }
+            if let previous = pending[reminder.id], previous.reminder == reminder,
+               previous.evidence == evidence, previous.seenAt <= now {
                 visible[reminder.id] = previous
             } else {
-                visible[reminder.id] = Pending(reminder: reminder, seenAt: now)
+                visible[reminder.id] = Pending(reminder: reminder, evidence: evidence, seenAt: now)
             }
         }
         pending = visible
         var result = Update(acknowledgements: [], flashingSince: [:], nextDeadline: nil)
         for item in pending.values {
-            result.flashingSince[item.reminder.id] = item.seenAt
+            if item.evidence != .readReceipt { result.flashingSince[item.reminder.id] = item.seenAt }
+            if case .codexWindow = item.evidence { result.trackingCodexWindow = true }
             let deadline = item.seenAt.addingTimeInterval(Self.acknowledgementDelay)
             if now >= deadline { result.acknowledgements.append(item.reminder) }
             else { result.nextDeadline = min(result.nextDeadline ?? deadline, deadline) }

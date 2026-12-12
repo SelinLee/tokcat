@@ -13,17 +13,106 @@ final class AgentViewingTrackerTests: XCTestCase {
     }
 
     func testConcurrentModeKeepsOtherSessionsUnreadAndRestartsSingleTimer() {
-        let done = completed("done", at: 0)
-        let failure = completed("failed", at: 0, kind: .failed)
+        let done = completed("done", at: 0, source: .workBuddy)
+        var failure = completed("failed", at: 0, source: .workBuddy, kind: .failed)
         var tracker = AgentViewingTracker()
-        let bundle = "com.openai.codex"
+        let bundle = "com.tencent.workbuddy.mac"
         _ = tracker.update(sessions: [done], bundleIdentifier: bundle, now: time(0), protectConcurrent: true)
         let multi = tracker.update(sessions: [done, failure], bundleIdentifier: bundle, now: time(4), protectConcurrent: true)
         XCTAssertTrue(multi.acknowledgements.isEmpty)
         XCTAssertTrue(multi.flashingSince.isEmpty)
         XCTAssertNil(multi.nextDeadline)
-        let single = tracker.update(sessions: [done], bundleIdentifier: bundle, now: time(6), protectConcurrent: true)
+        failure.unread = false
+        let single = tracker.update(sessions: [done, failure], bundleIdentifier: bundle, now: time(6), protectConcurrent: true)
         XCTAssertEqual(single.nextDeadline, time(9))
+    }
+
+    func testUnrelatedCodexConversationCannotClearEvenASingleNativeReminder() {
+        let done = completed(UUID().uuidString, at: 0)
+        var tracker = AgentViewingTracker()
+        let unknown = tracker.update(sessions: [done], bundleIdentifier: "com.openai.codex",
+                                     now: time(0), protectConcurrent: true)
+        XCTAssertNil(unknown.nextDeadline)
+        XCTAssertTrue(tracker.update(sessions: [done], bundleIdentifier: "com.openai.codex",
+                                     now: time(6), protectConcurrent: true).acknowledgements.isEmpty)
+        let other = CodexReadState(routeSessionID: UUID().uuidString)
+        XCTAssertNil(tracker.update(sessions: [done], bundleIdentifier: "com.openai.codex", now: time(7),
+                                    protectConcurrent: true, codex: other, codexWindowID: 1).nextDeadline)
+    }
+
+    func testSwitchingConversationsWithinCodexRestartsOnlyTheVisibleReminder() {
+        let a = completed(UUID().uuidString, at: 0)
+        let b = completed(UUID().uuidString, at: 0)
+        var tracker = AgentViewingTracker()
+        func show(_ session: AgentSession, at seconds: Double) -> AgentViewingTracker.Update {
+            tracker.update(sessions: [a, b], bundleIdentifier: "com.openai.codex", now: time(seconds),
+                           protectConcurrent: true, codex: .init(routeSessionID: session.sessionID), codexWindowID: 9)
+        }
+        let opened = show(a, at: 0)
+        XCTAssertTrue(opened.trackingCodexWindow)
+        XCTAssertEqual(opened.flashingSince, [a.id: time(0)])
+        let switched = show(b, at: 2.9)
+        XCTAssertEqual(switched.flashingSince, [b.id: time(2.9)])
+        XCTAssertEqual(switched.nextDeadline, time(5.9))
+        XCTAssertTrue(show(b, at: 3).acknowledgements.isEmpty)
+        XCTAssertEqual(show(b, at: 5.9).acknowledgements.map(\.id), [b.id])
+    }
+
+    func testFocusMustStayOnOneKnownCodexWindowWithoutAnObservationGap() {
+        let task = completed(UUID().uuidString, at: 0, kind: .failed)
+        var tracker = AgentViewingTracker()
+        func sample(_ seconds: Double, _ window: UInt32?, _ bundle: String? = "com.openai.codex") -> AgentViewingTracker.Update {
+            tracker.update(sessions: [task], bundleIdentifier: bundle, now: time(seconds), protectConcurrent: true,
+                           codex: .init(routeSessionID: task.sessionID), codexWindowID: window)
+        }
+        XCTAssertNil(sample(0, 10, "com.openai.codex.helper").nextDeadline)
+        XCTAssertEqual(sample(1, 10).nextDeadline, time(4))
+        XCTAssertEqual(sample(3, 11).nextDeadline, time(6))
+        XCTAssertNil(sample(4, nil).nextDeadline)
+        XCTAssertEqual(sample(5, 11).nextDeadline, time(8))
+        XCTAssertNil(sample(6, 11, "com.apple.Terminal").nextDeadline)
+        XCTAssertEqual(sample(7, 11).nextDeadline, time(10))
+        XCTAssertEqual(sample(300, 11).nextDeadline, time(303))
+        XCTAssertEqual(sample(303, 11).acknowledgements.map(\.id), [task.id])
+    }
+
+    func testBackgroundReceiptMustRemainValidForTheExactCompletedTurn() throws {
+        let task = completed(UUID().uuidString, at: 0)
+        let failed = completed(UUID().uuidString, at: 0, kind: .failed)
+        let work = completed("work:" + UUID().uuidString, at: 0)
+        let sessions = [task, failed, work]
+        let receipts = CodexReadState(readReminders: sessions.compactMap(AgentViewingTracker.Reminder.init))
+        var tracker = AgentViewingTracker()
+        func sample(_ seconds: Double, _ state: CodexReadState, bundle: String? = nil) -> AgentViewingTracker.Update {
+            tracker.update(sessions: sessions, bundleIdentifier: bundle, now: time(seconds), protectConcurrent: true,
+                           codex: state)
+        }
+        let initial = sample(0, receipts)
+        XCTAssertTrue(initial.flashingSince.isEmpty)
+        XCTAssertFalse(initial.trackingCodexWindow)
+        XCTAssertEqual(initial.nextDeadline, time(3))
+        XCTAssertNil(sample(2, .init()).nextDeadline)
+        XCTAssertEqual(sample(3, receipts).nextDeadline, time(6))
+        XCTAssertTrue(sample(5.99, receipts, bundle: "com.openai.codex").acknowledgements.isEmpty)
+        XCTAssertEqual(sample(6, receipts, bundle: "com.apple.Terminal").acknowledgements,
+                       [try XCTUnwrap(AgentViewingTracker.Reminder(task))])
+        let next = completed(task.sessionID, at: 7, turn: "two")
+        let stale = tracker.update(sessions: [next], bundleIdentifier: nil, now: time(8),
+                                   protectConcurrent: true, codex: receipts)
+        XCTAssertTrue(stale.acknowledgements.isEmpty)
+        XCTAssertNil(stale.nextDeadline)
+    }
+
+    func testReceiptTimeCannotCarryOverToForegroundEvidence() {
+        let task = completed(UUID().uuidString, at: 0)
+        var tracker = AgentViewingTracker()
+        let state = CodexReadState(routeSessionID: task.sessionID, readReminders: [AgentViewingTracker.Reminder(task)!])
+        _ = tracker.update(sessions: [task], bundleIdentifier: nil, now: time(0), protectConcurrent: true, codex: state)
+        let first = tracker.update(sessions: [task], bundleIdentifier: "com.openai.codex", now: time(3),
+                                   protectConcurrent: true, codex: state, codexWindowID: 1)
+        XCTAssertTrue(first.acknowledgements.isEmpty)
+        XCTAssertEqual(first.flashingSince, [task.id: time(3)])
+        XCTAssertEqual(first.nextDeadline, time(6))
     }
 
     func testConcurrentPreferenceSurvivesUpgradeAndRoundTrip() throws {

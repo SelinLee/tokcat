@@ -219,7 +219,9 @@ The default macOS menu-bar column shows the combined output rate in `tok/s` abov
 | Hollow red | Running task with no new activity for 2 minutes; stays visible until activity resumes or the turn ends |
 | Hollow gray | Unknown state or interrupted; see details for context |
 
-The strip shows up to six dots, then `+N`. When a tool has a single session, bringing it to the foreground for three seconds marks its completion or failure as read. With multiple sessions in that tool, reminders stay unread by default. You can change this in Settings. Reduce Motion uses steady colors. CPU, GPU, memory, network, token throughput, spend rate and local Codex quota are optional.
+The strip shows up to six dots, then `+N`. Reduce Motion uses steady colors. CPU, GPU, memory, network, token throughput, spend rate and local Codex quota are optional.
+
+On the macOS `main` branch, reminder protection is on by default. Viewing a local conversation for three seconds in a single Codex window clears that conversation’s completion or failure dot. tokcat also clears a completion when Codex marks that exact turn as read. With multiple windows or an unknown conversation, bringing Codex to the foreground alone leaves the dots in place. For other tools, three seconds in the foreground clears a completion or failure when the tool has just one status dot. You can always mark reminders read in tokcat.
 
 ### Click for context
 

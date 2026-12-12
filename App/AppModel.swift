@@ -57,6 +57,10 @@ final class AppModel: ObservableObject {
     private var agentViewing = AgentViewingTracker()
     private var agentActivationObserver: NSObjectProtocol?
     private var viewedReminderTimer: Timer?
+    private var reminderRevision: UInt64 = 0
+    private var observingCodexReminders = false
+    // The SQLite connections are owned exclusively by sessionQueue.
+    nonisolated(unsafe) private let codexReadState = CodexReadStateReader()
     @Published var sessionMonitoringMessage: String?
     private var timer: Timer?
     private var menuBarAnimTimer: Timer?
@@ -207,6 +211,9 @@ final class AppModel: ObservableObject {
         liveMetrics.setCodexUsage(nil)
         if let agentActivationObserver { NSWorkspace.shared.notificationCenter.removeObserver(agentActivationObserver) }
         agentActivationObserver = nil
+        reminderRevision &+= 1
+        agentViewing = AgentViewingTracker()
+        stopObservingCodexReminders()
         viewedReminderTimer?.invalidate()
         viewedReminderTimer = nil
         sessionTimer?.invalidate()
@@ -300,9 +307,6 @@ final class AppModel: ObservableObject {
     }
 
     private func applySettingsSideEffects(from oldValue: AppSettings) {
-        if settings.protectConcurrentReminders != oldValue.protectConcurrentReminders {
-            acknowledgeViewedReminders()
-        }
         if settings.notifyAgentEvents && !oldValue.notifyAgentEvents {
             requestAgentNotifications()
         }
@@ -311,6 +315,10 @@ final class AppModel: ObservableObject {
             refreshLiveRates(now: Date())
             taskMonitor.update(sessions: liveMetrics.agentSessions, tasks: taskMonitor.tasks, enabled: settings.enabledAgents)
             pollSessions()
+        }
+        if settings.protectConcurrentReminders != oldValue.protectConcurrentReminders ||
+           oldValue.enabledAgentSources != settings.enabledAgentSources {
+            acknowledgeViewedReminders()
         }
         if oldValue.pollIntervalSeconds != settings.pollIntervalSeconds {
             rescheduleTimer()
@@ -707,6 +715,7 @@ final class AppModel: ObservableObject {
                 self.liveMetrics.setAgentSessions(sessions.filter { self.settings.enabledAgents.contains($0.source) })
                 self.taskMonitor.update(sessions: sessions, tasks: tasks, enabled: self.settings.enabledAgents)
                 self.refreshMenuBarActivity()
+                self.acknowledgeViewedReminders()
             }
         }
     }
@@ -716,17 +725,62 @@ final class AppModel: ObservableObject {
         acknowledgeViewedReminders()
     }
 
+    private func stopObservingCodexReminders() {
+        guard observingCodexReminders else { return }
+        observingCodexReminders = false
+        sessionQueue.async { [weak self] in self?.codexReadState.close() }
+    }
+
     private func acknowledgeViewedReminders() {
-        let update = agentViewing.update(sessions: liveMetrics.agentSessions,
-            bundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier, now: Date(),
-            protectConcurrent: settings.protectConcurrentReminders)
-        liveMetrics.setReminderFlashingSince(update.flashingSince)
+        guard sessionTimer != nil else { return }
+        reminderRevision &+= 1
         viewedReminderTimer?.invalidate()
         viewedReminderTimer = nil
+        let front = NSWorkspace.shared.frontmostApplication
+        let candidates = liveMetrics.agentSessions.filter {
+            $0.unread && ($0.state == .completed || $0.state == .failed) && $0.isNativeCodexThread
+        }
+        guard settings.protectConcurrentReminders, settings.enabledAgents.contains(.codexCLI),
+              !candidates.isEmpty else {
+            stopObservingCodexReminders()
+            applyViewedReminders(bundleID: front?.bundleIdentifier)
+            return
+        }
+
+        // Re-read on timer expiry too. Switching conversations within Codex
+        // does not generate a workspace activation notification.
+        observingCodexReminders = true
+        let revision = reminderRevision
+        let pid = front?.bundleIdentifier == "com.openai.codex" && front?.isHidden == false
+            ? front?.processIdentifier : nil
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            let state = self.codexReadState.read(sessions: candidates, includeRoute: pid != nil)
+            let window = pid.flatMap { process -> UInt32? in
+                guard candidates.contains(where: { $0.sessionID == state.routeSessionID }) else { return nil }
+                return CodexWindowFocus.singleWindowID(processID: process)
+            }
+            DispatchQueue.main.async {
+                guard revision == self.reminderRevision, self.settings.protectConcurrentReminders,
+                      self.settings.enabledAgents.contains(.codexCLI) else { return }
+                let current = NSWorkspace.shared.frontmostApplication
+                let sameWindowOwner = current?.processIdentifier == pid && current?.isHidden == false
+                self.applyViewedReminders(bundleID: current?.bundleIdentifier, codex: state,
+                                          window: sameWindowOwner ? window : nil)
+            }
+        }
+    }
+
+    private func applyViewedReminders(bundleID: String?, codex: CodexReadState = .init(), window: UInt32? = nil) {
+        let now = Date()
+        let update = agentViewing.update(sessions: liveMetrics.agentSessions, bundleIdentifier: bundleID,
+            now: now, protectConcurrent: settings.protectConcurrentReminders, codex: codex, codexWindowID: window)
+        liveMetrics.setReminderFlashingSince(update.flashingSince)
         if let deadline = update.nextDeadline {
-            // Each newly observed completion or failure gets a full three seconds, even if
-            // its agent has stayed in the foreground throughout the task.
-            let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+            // Sample the route during its short countdown. In the absence of
+            // a matching window, the existing two-second poll is sufficient.
+            let checkAt = update.trackingCodexWindow ? min(deadline, now.addingTimeInterval(0.5)) : deadline
+            let timer = Timer(fire: checkAt, interval: 0, repeats: false) { [weak self] _ in
                 Task { @MainActor in self?.acknowledgeViewedReminders() }
             }
             RunLoop.main.add(timer, forMode: .common)
