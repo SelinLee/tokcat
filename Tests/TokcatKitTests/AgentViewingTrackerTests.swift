@@ -115,6 +115,36 @@ final class AgentViewingTrackerTests: XCTestCase {
         XCTAssertEqual(first.nextDeadline, time(6))
     }
 
+    func testVisibleWindowAloneCannotAcknowledgeAnotherTurnOrFailure() throws {
+        let task = completed(UUID().uuidString, at: 0)
+        let failed = completed(UUID().uuidString, at: 0, kind: .failed)
+        let old = completed(task.sessionID, at: -1, turn: "previous")
+        let stale = try XCTUnwrap(AgentViewingTracker.Reminder(old))
+        let receipt = try XCTUnwrap(AgentViewingTracker.Reminder(task))
+        var tracker = AgentViewingTracker()
+        func sample(_ seconds: Double, _ route: String, _ receipts: [AgentViewingTracker.Reminder],
+                    bundle: String = "com.openai.codex") -> AgentViewingTracker.Update {
+            tracker.update(sessions: [task, failed], bundleIdentifier: bundle, now: time(seconds),
+                           protectConcurrent: true, codex: .init(routeSessionID: route, readReminders: receipts),
+                           codexVisibleWindowID: 7)
+        }
+        XCTAssertNil(sample(0, task.sessionID, [stale]).nextDeadline)
+        XCTAssertNil(sample(1, failed.sessionID, []).nextDeadline)
+        XCTAssertEqual(sample(2, task.sessionID, [receipt]).flashingSince, [task.id: time(2)])
+        let revoked = sample(4, task.sessionID, [])
+        XCTAssertTrue(revoked.flashingSince.isEmpty)
+        XCTAssertNil(revoked.nextDeadline)
+        XCTAssertTrue(sample(5, task.sessionID, [stale]).acknowledgements.isEmpty)
+        let background = sample(6, task.sessionID, [receipt], bundle: "com.apple.Terminal")
+        XCTAssertTrue(background.flashingSince.isEmpty)
+        XCTAssertEqual(background.nextDeadline, time(9))
+        XCTAssertEqual(sample(7, task.sessionID, [receipt]).nextDeadline, time(10))
+        let switched = sample(8, failed.sessionID, [receipt])
+        XCTAssertTrue(switched.flashingSince.isEmpty)
+        XCTAssertEqual(switched.nextDeadline, time(11))
+        XCTAssertEqual(sample(11, failed.sessionID, [receipt]).acknowledgements, [receipt])
+    }
+
     func testConcurrentPreferenceSurvivesUpgradeAndRoundTrip() throws {
         var settings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
         XCTAssertTrue(settings.protectConcurrentReminders)

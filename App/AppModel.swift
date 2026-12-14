@@ -756,9 +756,9 @@ final class AppModel: ObservableObject {
         sessionQueue.async { [weak self] in
             guard let self else { return }
             let state = self.codexReadState.read(sessions: candidates, includeRoute: pid != nil)
-            let window = pid.flatMap { process -> UInt32? in
+            let window = pid.flatMap { process -> CodexWindowFocus? in
                 guard candidates.contains(where: { $0.sessionID == state.routeSessionID }) else { return nil }
-                return CodexWindowFocus.singleWindowID(processID: process)
+                return CodexWindowFocus.current(processID: process)
             }
             DispatchQueue.main.async {
                 guard revision == self.reminderRevision, self.settings.protectConcurrentReminders,
@@ -771,15 +771,21 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func applyViewedReminders(bundleID: String?, codex: CodexReadState = .init(), window: UInt32? = nil) {
+    private func applyViewedReminders(bundleID: String?, codex: CodexReadState = .init(), window: CodexWindowFocus? = nil) {
         let now = Date()
         let update = agentViewing.update(sessions: liveMetrics.agentSessions, bundleIdentifier: bundleID,
-            now: now, protectConcurrent: settings.protectConcurrentReminders, codex: codex, codexWindowID: window)
+            now: now, protectConcurrent: settings.protectConcurrentReminders, codex: codex,
+            codexWindowID: window?.singleID, codexVisibleWindowID: window?.visibleID)
         liveMetrics.setReminderFlashingSince(update.flashingSince)
-        if let deadline = update.nextDeadline {
-            // Sample the route during its short countdown. In the absence of
-            // a matching window, the existing two-second poll is sufficient.
-            let checkAt = update.trackingCodexWindow ? min(deadline, now.addingTimeInterval(0.5)) : deadline
+        // Switching chats doesn't activate the app again. Sample the route
+        // while Codex is in front and has pending native reminders, including
+        // before the first matching route starts its three-second countdown.
+        var nextCheck = update.nextDeadline
+        if observingCodexReminders && bundleID == "com.openai.codex" {
+            let sample = now.addingTimeInterval(0.5)
+            nextCheck = min(nextCheck ?? sample, sample)
+        }
+        if let checkAt = nextCheck {
             let timer = Timer(fire: checkAt, interval: 0, repeats: false) { [weak self] _ in
                 Task { @MainActor in self?.acknowledgeViewedReminders() }
             }

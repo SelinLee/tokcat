@@ -1,17 +1,24 @@
 import CoreGraphics
 import Foundation
 
-/// Codex saves a profile-wide route. Only use it if the foreground process
-/// has one unambiguous conversation window. Never inspect window names or pixels.
-public enum CodexWindowFocus {
+/// Codex saves a profile-wide route. A hidden window might be an Electron
+/// helper or a real conversation. Never inspect window names or pixels.
+public struct CodexWindowFocus: Equatable, Sendable {
+    public let visibleID: CGWindowID
+    public let hasOtherWindows: Bool
+    public var singleID: CGWindowID? { hasOtherWindows ? nil : visibleID }
+
     public static func singleWindowID(processID: pid_t) -> CGWindowID? {
-        singleWindowID(processID: processID) { options in
+        current(processID: processID)?.singleID
+    }
+
+    public static func current(processID: pid_t) -> Self? {
+        current(processID: processID) { options in
             CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]
         }
     }
 
-    static func singleWindowID(processID: pid_t,
-                               windows: (CGWindowListOption) -> [[String: Any]]?) -> CGWindowID? {
+    static func current(processID: pid_t, windows: (CGWindowListOption) -> [[String: Any]]?) -> Self? {
         guard processID > 0,
               let visible = windows([.optionOnScreenOnly, .excludeDesktopElements]) else { return nil }
         var selected: CGWindowID?
@@ -35,6 +42,7 @@ public enum CodexWindowFocus {
         // own the saved route. Exclude thin, off-screen Electron helper strips.
         guard let selected, let all = windows([.excludeDesktopElements]) else { return nil }
         var found = false
+        var hasOtherWindows = false
         for entry in all where entry[kCGWindowOwnerPID as String] as? pid_t == processID {
             guard let layer = entry[kCGWindowLayer as String] as? Int else { return nil }
             guard layer == 0 else { continue }
@@ -43,11 +51,13 @@ public enum CodexWindowFocus {
             if id == selected {
                 guard large, entry[kCGWindowIsOnscreen as String] as? Bool == true else { return nil }
                 found = true
-            } else if large || entry[kCGWindowIsOnscreen as String] as? Bool == true {
+            } else if entry[kCGWindowIsOnscreen as String] as? Bool == true {
                 return nil
+            } else if large {
+                hasOtherWindows = true
             }
         }
-        return found ? selected : nil
+        return found ? Self(visibleID: selected, hasOtherWindows: hasOtherWindows) : nil
     }
 
     private static func isMainWindowSize(_ entry: [String: Any]) -> Bool? {

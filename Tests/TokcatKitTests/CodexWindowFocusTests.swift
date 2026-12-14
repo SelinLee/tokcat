@@ -20,11 +20,15 @@ final class CodexWindowFocusTests: XCTestCase {
         return entry
     }
 
-    private func selected(_ visible: [Window]?, all: [Window]?) -> CGWindowID? {
-        CodexWindowFocus.singleWindowID(processID: 42) { options in
+    private func focus(_ visible: [Window]?, all: [Window]?) -> CodexWindowFocus? {
+        CodexWindowFocus.current(processID: 42) { options in
             XCTAssertTrue(options.contains(.excludeDesktopElements))
             return options.contains(.optionOnScreenOnly) ? visible : all
         }
+    }
+
+    private func selected(_ visible: [Window]?, all: [Window]?) -> CGWindowID? {
+        focus(visible, all: all)?.singleID
     }
 
     func testSingleWindowIgnoresHiddenElectronStripsAndUnrelatedOverlays() {
@@ -42,7 +46,7 @@ final class CodexWindowFocusTests: XCTestCase {
         let main = window(10)
         let other = window(11, pid: 7)
         for visible in [[other, main], [other], []] {
-            let id = CodexWindowFocus.singleWindowID(processID: 42) { options in
+            let id = CodexWindowFocus.current(processID: 42) { options in
                 XCTAssertTrue(options.contains(.optionOnScreenOnly))
                 return visible
             }
@@ -52,9 +56,37 @@ final class CodexWindowFocusTests: XCTestCase {
 
     func testOtherConversationWindowBlocksEvenWhenOffscreen() {
         let main = window(10)
-        XCTAssertNil(selected([main, window(11)], all: [main, window(11)]))
+        XCTAssertNil(focus([main, window(11)], all: [main, window(11)]))
         XCTAssertNil(selected([main], all: [main, window(11, onscreen: false)]))
-        XCTAssertNil(selected([main], all: [window(11), main]))
+        XCTAssertNil(focus([main], all: [window(11), main]))
+    }
+
+    func testHiddenHelperAllowsFlashingOnlyForTheRoutedReadCompletion() throws {
+        let main = window(10)
+        let helper = window(11, width: 500, height: 500, onscreen: false)
+        let all = [helper, main, window(12, height: 30, onscreen: false)]
+        let window = try XCTUnwrap(focus([main], all: all))
+        XCTAssertEqual(window.visibleID, 10)
+        XCTAssertNil(window.singleID)
+        let now = Date()
+        let task = AgentSession(event: .init(sessionID: UUID().uuidString, source: .codexCLI,
+                                             timestamp: now, kind: .completed, turnID: "current"))
+        let receipt = try XCTUnwrap(AgentViewingTracker.Reminder(task))
+        let read = CodexReadState(routeSessionID: task.sessionID, readReminders: [receipt])
+        var tracker = AgentViewingTracker()
+        func sample(_ seconds: Double, _ state: CodexReadState) -> AgentViewingTracker.Update {
+            tracker.update(sessions: [task], bundleIdentifier: "com.openai.codex", now: now.addingTimeInterval(seconds),
+                           protectConcurrent: true, codex: state, codexWindowID: window.singleID,
+                           codexVisibleWindowID: window.visibleID)
+        }
+        XCTAssertNil(sample(0, .init(routeSessionID: task.sessionID)).nextDeadline)
+        let other = CodexReadState(routeSessionID: UUID().uuidString, readReminders: [receipt])
+        XCTAssertTrue(sample(1, other).flashingSince.isEmpty)
+        let opened = sample(2, read)
+        XCTAssertEqual(opened.flashingSince, [task.id: now.addingTimeInterval(2)])
+        XCTAssertEqual(opened.nextDeadline, now.addingTimeInterval(5))
+        XCTAssertTrue(sample(4.9, read).acknowledgements.isEmpty)
+        XCTAssertEqual(sample(5, read).acknowledgements, [receipt])
     }
 
     func testPopupsAndSmallWindowsCannotClaimFocus() {
@@ -77,7 +109,7 @@ final class CodexWindowFocusTests: XCTestCase {
 
     func testMissingOrMalformedMetadataFailsClosed() {
         let main = window(10)
-        XCTAssertNil(CodexWindowFocus.singleWindowID(processID: 0) { _ in
+        XCTAssertNil(CodexWindowFocus.current(processID: 0) { _ in
             XCTFail("Invalid process ID should not query WindowServer")
             return [main]
         })

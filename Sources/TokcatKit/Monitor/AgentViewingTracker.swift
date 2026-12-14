@@ -74,7 +74,7 @@ public struct AgentViewingTracker {
 
     public mutating func update(sessions: [AgentSession], bundleIdentifier: String?, now: Date,
                                 protectConcurrent: Bool = false, codex: CodexReadState = .init(),
-                                codexWindowID: UInt32? = nil) -> Update {
+                                codexWindowID: UInt32? = nil, codexVisibleWindowID: UInt32? = nil) -> Update {
         activated(bundleIdentifier: bundleIdentifier, now: now)
         // Never count a long gap (e.g. sleep) as time spent looking at a window.
         if let lastObservation, now.timeIntervalSince(lastObservation) > Self.acknowledgementDelay {
@@ -98,11 +98,14 @@ public struct AgentViewingTracker {
             if protectConcurrent && session.source == .codexCLI {
                 // A single dot does not imply that this is the open conversation.
                 guard session.isNativeCodexThread else { continue }
-                if bundleIdentifier == "com.openai.codex", let window = codexWindowID,
+                let read = session.state == .completed && session.turnID != nil && codex.readReminders.contains(reminder)
+                // A single visible window is enough to animate a confirmed read,
+                // but never to acknowledge an unread turn on another Space.
+                if bundleIdentifier == "com.openai.codex",
+                   let window = codexWindowID ?? (read ? codexVisibleWindowID : nil),
                    codex.routeSessionID == session.sessionID {
                     evidence = .codexWindow(window)
-                } else if session.state == .completed, session.turnID != nil,
-                          codex.readReminders.contains(reminder) {
+                } else if read {
                     // Exact native receipts can also arrive while another app is active.
                     evidence = .readReceipt
                 } else {
