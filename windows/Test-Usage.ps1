@@ -93,6 +93,23 @@ try {
         Assert-UsageEqual $codex.Count 1 'Combined Codex group'
         Assert-UsageEqual ([math]::Round($codex[0].EstimatedUSD * 1000000)) (4 * $rate) 'Edited rates on refresh'
     }
+    $byProject = @(
+        '{"type":"session_meta","payload":{"id":"projects","model":"gpt-5","cwd":"C:/first"}}',
+        $codexRows[2],
+        '{"type":"turn_context","payload":{"cwd":"C:/second"}}',
+        $codexRows[3]
+    )
+    [IO.File]::WriteAllLines($separate, $byProject, $utf8)
+    [IO.File]::SetLastWriteTime($separate, $now.LocalDateTime)
+    $usage = Get-CodexUsage $root 1 $prices $now
+    $projects = @(Get-UsageBreakdown $usage.Rows Project)
+    Assert-UsageEqual $projects.Count 3 'Two working directories and one unknown project'
+    Assert-UsageEqual ($projects | Where-Object Label -eq 'C:/second').Input 4 'Only cumulative differences follow a project switch'
+    Assert-UsageEqual (Get-UsageBreakdown $usage.Rows Date).Output 6 'Regrouping preserves totals'
+    [IO.File]::WriteAllLines($path, @($rows[0],$rows[1].Replace('"type":"assistant"','"type":"assistant","cwd":"C:/first"')), $utf8)
+    [IO.File]::SetLastWriteTime($path, $now.LocalDateTime)
+    $claude = Get-ClaudeUsage $root 2 $prices $now
+    Assert-UsageEqual (Get-UsageBreakdown $claude.Rows Project | Where-Object Label -eq 'C:/first').Output 16 'Claude streaming retains the original project'
     Write-Output 'Usage timestamp, stream, model, duplicate and pricing checks passed.'
 } finally {
     $env:APPDATA = $savedAppData

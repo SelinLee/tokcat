@@ -238,7 +238,23 @@ function Update-SystemDisplay([bool]$Sample = $true) {
     $taskbarWidget.SetMetricColumns($script:taskbarDots, $rows, $values)
 }
 
+function Update-LauncherTasks {
+    $tasks = @(foreach ($session in $script:latestSessions) {
+        if ($session.Source -notin @('Codex','Codex Work','Claude Code','WorkBuddy','WorkBuddy AI','DeepSeek Harness')) { continue }
+        $key = $session.Source + ':' + $session.Id
+        $state = Get-SessionDisplayState $session ([datetimeoffset]::UtcNow)
+        [TokcatLauncherTask]@{
+            Key=$key; Title=$session.Title; Project=$session.Project; Model=$session.Model
+            Detail=(Get-DesktopStateLabel $state) + ' · ' + $session.Source + ' · ' + $session.Phase
+            Pending=($state -in @('waiting','approval') -or ($state -eq 'failed' -and $script:unread.ContainsKey($key)))
+            Active=($state -in @('running','stalled'))
+        }
+    })
+    $launcher.SetTasks($tasks)
+}
+
 function Save-CurrentReminders {
+    Update-LauncherTasks
     if (-not $script:reminderError) {
         try { Sync-ReminderStore $script:latestSessions $script:unread $script:savedReminders ([datetimeoffset]::UtcNow); Write-ReminderStore $script:reminderPath $script:savedReminders } catch { $script:reminderError = $true }
     }
@@ -344,6 +360,15 @@ function Update-Sessions($Snapshot = $null) {
     } finally { $script:scanning = $false }
 }
 
+$launcher.Add_OpenTask({
+    param($key)
+    $form.Show(); $form.WindowState = 'Normal'; $form.ShowSettings($false); $form.Activate()
+    $form.Search.Clear(); $form.SourceFilter.SelectedIndex = 0; $form.StateFilter.SelectedIndex = 0
+    $list.SelectedItems.Clear()
+    $row = $list.Items[$key]
+    if ($row) { $row.Selected = $true; $row.Focused = $true; $row.EnsureVisible(); $list.Focus() }
+    Set-DesktopSelection
+})
 $open.Add_Click({ $form.Show(); $form.WindowState = 'Normal'; $form.Activate() })
 $refresh.Add_Click({ Update-Sessions })
 $form.RefreshButton.Add_Click({ Update-Sessions })
@@ -487,6 +512,13 @@ if ($SmokeTest) {
         if (-not $form.LauncherSettingsHost.Visible -or (Invoke-LauncherCheck $testWindow get_Visible ([Func[bool]])) -or -not $launcherPage.Preview.Launcher.Visible) { $script:smokeError = 'The launcher sidebar did not open its embedded preview and settings.' }
         $launcherPage.OpenLauncher.PerformClick()
         if (-not (Invoke-LauncherCheck $testWindow get_Visible ([Func[bool]])) -or -not $testWindow.Query.IsHandleCreated) { $script:smokeError = 'The launcher preview page did not open the real launcher.' }
+        Invoke-LauncherCheck $testWindow.Query set_Text ([Action[string]]) @('task Codex')
+        $taskResult = Invoke-LauncherCheck $testWindow.Results get_SelectedItem ([Func[object]])
+        if (-not $taskResult -or $taskResult.Kind -ne 'task') { $script:smokeError = 'Launcher did not receive the dashboard tasks.' }
+        Invoke-LauncherCheck $testController SubmitSelection ([Action])
+        [Windows.Forms.Application]::DoEvents()
+        if ($list.SelectedItems.Count -ne 1 -or $list.SelectedItems[0].Name -ne $taskResult.Value) { $script:smokeError = 'Task search opened the wrong dashboard row.' }
+        $launcher.Show()
         Invoke-LauncherCheck $testWindow.Query set_Text ([Action[string]]) @('sqrt(9)+2^3')
         $answer = Invoke-LauncherCheck $testWindow.Results get_SelectedItem ([Func[object]])
         if ($answer.Value -ne '11') { $script:smokeError = 'Quick launcher did not calculate through the packaged entry point.' }

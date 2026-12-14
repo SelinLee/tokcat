@@ -4,6 +4,30 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 
+// A dashboard snapshot contains only local search and display fields.
+// Never pass the query to the application, file or network providers.
+public sealed class TokcatLauncherTask
+{
+    public string Key, Title, Detail, Project, Model;
+    public bool Pending, Active;
+
+    public static TokcatLauncherResult[] Search(string input, IEnumerable<TokcatLauncherTask> tasks)
+    {
+        var words = input.Trim().Split((char[])null, 2, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return null;
+        bool pending = words[0] == "待处理";
+        if (!pending && words[0] != "任务" && !words[0].Equals("task", StringComparison.OrdinalIgnoreCase)) return null;
+        string text = words.Length == 2 ? words[1].Trim() : "";
+        return tasks.Where(t => (!pending || t.Pending) &&
+            string.Join(" ", t.Title, t.Detail, t.Project, t.Model).IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0)
+            .OrderBy(t => t.Pending ? 0 : t.Active ? 1 : 2).Take(6)
+            .Select(t => new TokcatLauncherResult {
+                Kind = "task", Key = "task:" + t.Key, Value = t.Key, Title = t.Title,
+                Detail = t.Detail + (string.IsNullOrEmpty(t.Project) ? "" : " · " + t.Project)
+            }).ToArray();
+    }
+}
+
 public static class TokcatLauncherRanking
 {
     public static TokcatLauncherResult[] FileActions(string path)

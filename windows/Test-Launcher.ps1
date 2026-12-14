@@ -417,6 +417,27 @@ try {
             $controller.Window.Query.Text=$sample
             Assert-Launcher ($controller.Window.Results.Items.Count -gt 0) 'Typing an indexed application name must show a result in the real launcher window.'
         }
+        $controller.SetTasks([TokcatLauncherTask[]]@(
+            @{Key='c'; Title='older'; Model='gpt-5'; Project='C:\demo'},
+            @{Key='b'; Title='busy'; Active=$true; Project='C:\demo'},
+            @{Key='a'; Title='waiting'; Pending=$true; Project='C:\demo'}
+        ))
+        foreach ($skin in @('classic','cyber','radial')) {
+            $controller.Window.Appearance.Configure($skin,$false)
+            $controller.Window.Query.Text='Task   DEMO'
+            Assert-Launcher ((@($controller.Window.Results.Items).Value -join ',') -eq 'a,b,c') 'Task search prioritizes attention, then live tasks.'
+            $controller.Window.Query.Text='任务 gpt-5'
+            Assert-Launcher ($controller.Window.SubmissionResult.Value -eq 'c') 'Task search includes models.'
+            $controller.Window.Query.Text='待处理'
+            Assert-Launcher ($controller.Window.Results.Items.Count -eq 1 -and $controller.Window.SubmissionResult.Value -eq 'a') 'Pending filters other tasks.'
+            $controller.Window.Query.Text='任务 unmatched-private-text'
+            Assert-Launcher ($controller.Window.Results.Items.Count -eq 0 -and $controller.Window.RadialSearchResults.Length -eq 0) 'Private queries have no web fallback.'
+            $controller.Window.Query.Text='任务 demo'
+            $controller.SubmitSelection()
+            $controller.Show()
+            Assert-Launcher ($controller.Window.Results.Items.Count -eq 0) 'Task searches never enter history.'
+        }
+        Assert-Launcher ($null -eq [TokcatLauncherTask]::Search('taskmgr',[TokcatLauncherTask[]]@())) 'A program name is not a task query.'
         $fixture=Join-Path $testRoot '定位 测试 #1.txt'
         [IO.File]::WriteAllText($fixture,'fixture')
         $fileStart=[TokcatLauncherController].GetMethod('FileStartInfo',[Reflection.BindingFlags]'NonPublic,Static')

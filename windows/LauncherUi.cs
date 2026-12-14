@@ -661,6 +661,8 @@ public sealed class TokcatLauncherController : IDisposable
     string catalogError;
     string observedInput;
     public readonly TokcatLauncherWindow Window;
+    TokcatLauncherTask[] tasks = new TokcatLauncherTask[0];
+    public event Action<string> OpenTask;
     public event EventHandler OpenSettings;
     public event EventHandler StatusChanged;
     public string Status { get; private set; }
@@ -831,6 +833,12 @@ public sealed class TokcatLauncherController : IDisposable
         UpdateResults();
     }
 
+    public void SetTasks(TokcatLauncherTask[] snapshot)
+    {
+        tasks = snapshot;
+        if (Window.Visible && TokcatLauncherTask.Search(Window.Query.DisplayText, tasks) != null) UpdateResults();
+    }
+
     void UpdateResults()
     {
         if (disposed) return;
@@ -845,6 +853,15 @@ public sealed class TokcatLauncherController : IDisposable
             if (scanning) hint = "正在读取应用列表…";
             else if (catalogError != null) hint = catalogError;
             Window.SetResults(Window.Appearance.IsRadial ? new TokcatLauncherResult[0] : TokcatLauncherRanking.History(settings), hint);
+            return;
+        }
+        var matches = TokcatLauncherTask.Search(text, tasks);
+        if (matches != null)
+        {
+            ClearDictionaryQuery();
+            ClearFileQuery();
+            Window.RadialSearchResults = new TokcatLauncherResult[0];
+            Window.SetResults(matches, matches.Length == 0 ? "没有匹配的任务" : "Enter 打开任务 · 仅在本机搜索");
             return;
         }
         var translation = TokcatLauncherTranslationInput.Parse(text);
@@ -1059,6 +1076,12 @@ public sealed class TokcatLauncherController : IDisposable
         }
         var result = radialResult;
         if (result == null) return;
+        if (result.Kind == "task")
+        {
+            Window.Hide();
+            if (OpenTask != null) OpenTask(result.Value);
+            return;
+        }
         if (result.IsFileAction) { ExecuteFileAction(result, result.Kind == "showPath"); return; }
         string input = Window.Query.DisplayText.Trim();
         if (result.Kind == "fill")
@@ -1193,6 +1216,11 @@ public sealed class TokcatLauncherHost : IDisposable
     readonly Control dispatcher;
     volatile bool closing;
     public event EventHandler StatusChanged, OpenSettings;
+    public event Action<string> OpenTask;
+    public void SetTasks(TokcatLauncherTask[] snapshot)
+    {
+        if (!closing) dispatcher.BeginInvoke((Action)delegate { controller.SetTasks(snapshot); });
+    }
     public string Status { get { return controller.Status; } }
 
     public TokcatLauncherHost(Control dashboard, string path, Color[] palette, bool enableHotKey)
@@ -1213,6 +1241,9 @@ public sealed class TokcatLauncherHost : IDisposable
                     started = new TokcatLauncherController(path, palette, enableHotKey);
                     var editorHandle = started.Window.Handle;
                     started.StatusChanged += delegate { NotifyDashboard(StatusChanged); };
+                    started.OpenTask += key => NotifyDashboard(delegate {
+                        if (OpenTask != null) OpenTask(key);
+                    });
                     started.OpenSettings += delegate { NotifyDashboard(OpenSettings); };
                 }
                 catch (Exception error) { failure = error; }
@@ -1311,7 +1342,7 @@ public sealed class TokcatLauncherSettingsWindow : Form
         automaticText.Checked = settings.AutoTextColor; automaticText.SetBounds(24, 66, 660, 30);
         skin.SelectedIndexChanged += delegate { if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
         automaticText.CheckedChanged += delegate { if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
-        var hint = new Label { Text = "粘贴路径可定位或打开文件；运行 Everything 后可按名称搜索\n中文输入法组字即时匹配；tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑ 直接选中上方结果\n结果中用四个方向键选择，Enter 执行\n按住 Ctrl 指向，松开执行；Ctrl+滚轮阅读释义；Esc 收起", Location = new Point(24, 246), Size = new Size(650, 108) };
+        var hint = new Label { Text = "粘贴路径可定位或打开文件；运行 Everything 后可按名称搜索\n任务 关键词、待处理 · tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑ 直接选中上方结果\n结果中用四个方向键选择，Enter 执行\n按住 Ctrl 指向，松开执行；Ctrl+滚轮阅读释义；Esc 收起", Location = new Point(24, 246), Size = new Size(650, 108) };
         var clear = new Button { Text = "清空历史与使用权重", Location = new Point(24, 360), Size = new Size(200, 32) };
         clear.Click += delegate { settings.History.Clear(); settings.Usage.Clear(); ClearsHistory = true; clear.Text = "保存后清空历史与权重"; };
         general.Controls.AddRange(new Control[] { enabled, caption, shortcut, skinCaption, skin, automaticText, hint, clear });
