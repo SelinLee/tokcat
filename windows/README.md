@@ -31,9 +31,9 @@ The visible wheel owns a separate message pump and follows mouse events independ
 
 IME composition refreshes matches using the current uncommitted spelling/candidate, including committed text mixed with pending pinyin. Enter remains available for IME candidate selection. The wheel is capped at three radii including the input circle: at most nine choices, preserving the highest-ranked choices and Web search. Keep typing to narrow overflow. `Test-LauncherInput.ps1` covers live preedit, cancellation/commit, mixed input and the three-ring cap.
 
-Paste a full file path and press Enter to select the file in Explorer. Choose the second action to open it with its default application. A folder path opens the folder itself. Direct paths work without Everything.
+Paste an absolute Windows path, a file URL, or a path starting with ~ to act on a file or folder directly. Quotes around a path are optional. For files, Enter reveals the file in Explorer by default, and a second action opens it in the default app. For folders, Enter opens the folder in Explorer. These actions work without Everything.
 
-Install and run [Everything](https://www.voidtools.com/) in your Windows session to search for files and folders by name or with Everything search syntax. For these search results, Enter opens the selected file or folder, and Ctrl+Enter reveals its location in Explorer.
+Install and run [Everything](https://www.voidtools.com/) in your Windows session to search for files and folders by name or with Everything filters. Enter opens an indexed result, and Ctrl+Enter reveals its location in Explorer.
 
 Type expressions such as `sqrt(9)+2^3` for a live result and press Enter to copy it. Enter `baidu query`, `google query`, `bing query`, `github`, or an HTTP(S) URL to open a website. Prefix a PowerShell command with `>` to execute it in a terminal. `setup` opens monitoring settings.
 

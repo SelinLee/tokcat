@@ -12,7 +12,7 @@ public static class TokcatImeInputTest {
         Msg msg;
         if(PeekMessage(out msg, IntPtr.Zero, 0, 0, 1)) { TranslateMessage(ref msg); DispatchMessage(ref msg); }
     }
-    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr handle,int message,IntPtr first,IntPtr second);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr handle,int message,IntPtr first,IntPtr second);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle,int message,IntPtr first,IntPtr second);
 }
 '@
@@ -33,6 +33,50 @@ $testRoot=Join-Path $tempParent ('tokcat-input-test-'+[guid]::NewGuid().ToString
 $palette=[Drawing.Color[]]@([Drawing.Color]::Black,[Drawing.Color]::FromArgb(32,35,40),[Drawing.Color]::White,[Drawing.Color]::Silver,[Drawing.Color]::DarkCyan)
 $controller=$null
 try {
+    foreach($skin in @('classic','cyber','radial')) {
+        $keyboardWindow=[TokcatLauncherWindow]::new($palette)
+        $keyEvents=@{Submitted=0;ContainingFolder=0;Characters=0}
+        try {
+            $keyboardWindow.Appearance.Configure($skin,$false)
+            $keyboardWindow.Query.Text='hello'
+            $keyboardWindow.add_Submitted({
+                $keyEvents.Submitted++
+                $keyboardWindow.Hide()
+                # Shell execution can enter a nested message loop before the
+                # original KeyDown handler returns to suppress WM_CHAR.
+                [Windows.Forms.Application]::DoEvents()
+            })
+            $keyboardWindow.add_ContainingFolderRequested({$keyEvents.ContainingFolder++})
+            $keyboardWindow.Query.add_KeyPress({$keyEvents.Characters++})
+            foreach($scanCode in @(0x001c0001,0x011c0001)) {
+                $keyboardWindow.Show();[void]$keyboardWindow.Query.Focus()
+                [void][TokcatImeInputTest]::PostMessage($keyboardWindow.Query.Handle,0x0100,[IntPtr]13,[IntPtr]$scanCode)
+                [void][TokcatImeInputTest]::PostMessage($keyboardWindow.Query.Handle,0x0101,[IntPtr]13,[IntPtr]($scanCode -bor -1073741824))
+                [Windows.Forms.Application]::DoEvents()
+                Assert-Input ($keyEvents.Submitted -eq 1 -and $keyEvents.Characters -eq 0 -and -not $keyboardWindow.Visible) "$skin Enter must submit once without sending a carriage return to the native editor."
+                $keyEvents.Submitted=0
+            }
+            $keyboardWindow.Show();[void]$keyboardWindow.Query.Focus()
+            $command=$keyboardWindow.GetType().GetMethod('ProcessCmdKey',[Reflection.BindingFlags]'Instance,NonPublic')
+            $message=[Windows.Forms.Message]::Create($keyboardWindow.Query.Handle,0x0100,[IntPtr]13,[IntPtr]0x001c0001)
+            $handled=$command.Invoke($keyboardWindow,[object[]]@($message,([Windows.Forms.Keys]::Control -bor [Windows.Forms.Keys]::Enter)))
+            Assert-Input ($handled -and $keyEvents.ContainingFolder -eq 1 -and $keyEvents.Submitted -eq 0) "$skin Ctrl+Enter must retain its containing-folder action."
+            foreach($imeMessage in @(0x010D,0x0282)) {
+                [void][TokcatImeInputTest]::SendMessage($keyboardWindow.Query.Handle,$imeMessage,[IntPtr]5,[IntPtr]1)
+                $handled=$command.Invoke($keyboardWindow,[object[]]@($message,[Windows.Forms.Keys]::Enter))
+                Assert-Input ($keyboardWindow.Query.Composing -and -not $handled -and $keyEvents.Submitted -eq 0) "$skin Enter must remain available to composition and candidate-only IMEs."
+                [void][TokcatImeInputTest]::SendMessage($keyboardWindow.Query.Handle,0x010E,[IntPtr]::Zero,[IntPtr]::Zero)
+            }
+            $keyboardWindow.IsPreview=$true
+            $handled=$command.Invoke($keyboardWindow,[object[]]@($message,[Windows.Forms.Keys]::Enter))
+            Assert-Input (-not $handled -and $keyEvents.Submitted -eq 0) 'Preview windows must not execute Enter actions.'
+            $keyboardWindow.IsPreview=$false
+            [void][TokcatImeInputTest]::SendMessage($keyboardWindow.Query.Handle,0x0102,[IntPtr]120,[IntPtr]::Zero)
+            Assert-Input ($keyEvents.Characters -eq 1 -and $keyboardWindow.Query.Text.Contains('x')) 'Ordinary character input must still reach the editor.'
+        } finally { $keyboardWindow.Dispose() }
+    }
+    Write-Output 'Native Enter, keypad Enter, Ctrl+Enter and IME routing passed for all three skins.'
+
     $settings=[TokcatLauncherSettings]::new();$settings.Skin='radial'
     $settingsPath=Join-Path $testRoot 'launcher.json';$settings.Save($settingsPath)
     $controller=[TokcatLauncherController]::new($settingsPath,$palette,$false)

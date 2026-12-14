@@ -259,6 +259,24 @@ public sealed class TokcatLauncherWindow : Form
         SendMessage(Handle, 0x00A1, new IntPtr(2), new IntPtr(coordinates));
     }
 
+    protected override bool ProcessCmdKey(ref Message message, Keys keyData)
+    {
+        // A shell action can pump messages before KeyDown returns. Consume Enter
+        // before Windows queues a carriage return for the single-line editor.
+        if ((keyData & Keys.KeyCode) == Keys.Enter && message.HWnd == Query.Handle && !IsPreview && !Query.Composing)
+        {
+            SubmitFromKeyboard((keyData & Keys.Control) != 0);
+            return true;
+        }
+        return base.ProcessCmdKey(ref message, keyData);
+    }
+
+    void SubmitFromKeyboard(bool openContainingFolder)
+    {
+        if (!openContainingFolder) Submit();
+        else if (ContainingFolderRequested != null) ContainingFolderRequested(this, EventArgs.Empty);
+    }
+
     void QueryKeyDown(object sender, KeyEventArgs e)
     {
         if (IsPreview) return;
@@ -281,11 +299,7 @@ public sealed class TokcatLauncherWindow : Form
             e.Handled = true; e.SuppressKeyPress = true; return;
         }
         if (e.KeyCode == Keys.Escape) Hide();
-        else if (e.KeyCode == Keys.Enter && e.Control)
-        {
-            if (ContainingFolderRequested != null) ContainingFolderRequested(this, EventArgs.Empty);
-        }
-        else if (e.KeyCode == Keys.Enter) Submit();
+        else if (e.KeyCode == Keys.Enter) SubmitFromKeyboard(e.Control);
         else if (e.KeyCode == Keys.Up && (Query.TextLength == 0 || BrowsingHistory))
         {
             if (HistoryOlder != null) HistoryOlder(this, EventArgs.Empty);
@@ -435,6 +449,7 @@ public sealed class TokcatLauncherResult
     public bool ExactApplication;
     public double RadialWeight = 1;
     public TokcatLauncherApp App;
+    public bool IsFileAction { get { return Kind == "file" || Kind == "showPath" || Kind == "file-open"; } }
     public override string ToString() { return Title + " " + Detail; }
 }
 
@@ -633,6 +648,7 @@ public sealed class TokcatLauncherController : IDisposable
     bool dictionaryPending, prefersWebTranslation;
     string requestedTranslation;
     readonly TokcatEverythingSearch fileSearch;
+    readonly Action<ProcessStartInfo> openFileInShell;
     TokcatEverythingFile[] fileResults = new TokcatEverythingFile[0];
     string pendingFileQuery, completedFileQuery, fileError;
     TokcatLauncherSettings settings;
@@ -650,8 +666,14 @@ public sealed class TokcatLauncherController : IDisposable
     public string Status { get; private set; }
 
     public TokcatLauncherController(string path, Color[] palette, bool enableHotKey)
+        : this(path, palette, enableHotKey, start => Process.Start(start))
+    {
+    }
+
+    public TokcatLauncherController(string path, Color[] palette, bool enableHotKey, Action<ProcessStartInfo> openFileInShell)
     {
         this.path = path; this.palette = palette; this.enableHotKey = enableHotKey;
+        this.openFileInShell = openFileInShell;
         try { settings = TokcatLauncherSettings.Load(path); }
         catch (Exception error) { settings = new TokcatLauncherSettings(); configurationValid = false; Status = "设置读取失败 · " + error.Message; }
         Window = new TokcatLauncherWindow(palette);
@@ -832,27 +854,21 @@ public sealed class TokcatLauncherController : IDisposable
             UpdateTranslation(translation);
             return;
         }
+        string path = TokcatLauncherResolver.FilePath(text);
+        if (path != null)
+        {
+            ClearDictionaryQuery();
+            ClearFileQuery();
+            Window.RadialSearchResults = new TokcatLauncherResult[0];
+            Window.Radial.CancelAim();
+            Window.SetResults(TokcatLauncherRanking.FileActions(path), "Enter 执行 · Ctrl+Enter 在资源管理器中显示");
+            return;
+        }
         if (Window.Appearance.IsRadial && requestedTranslation == text)
         {
             ClearFileQuery(); UpdateTranslation(TokcatLauncherTranslationInput.Parse("tran+" + text)); return;
         }
         ClearDictionaryQuery();
-        string filePath = TokcatLauncherResolver.FilePath(text);
-        if (filePath != null)
-        {
-            ClearFileQuery();
-            Window.Radial.CancelAim();
-            Window.RadialSearchResults = new TokcatLauncherResult[0];
-            var actions = new List<TokcatLauncherResult> {
-                new TokcatLauncherResult { Title = "在资源管理器中显示", Kind = "showPath", Value = filePath, Detail = filePath, Key = "showPath:" + filePath }
-            };
-            // Defer access to a network share until the user submits the path.
-            bool canOpenFile = filePath.StartsWith(@"\\") ? !filePath.EndsWith(@"\") : File.Exists(filePath);
-            if (canOpenFile)
-                actions.Add(new TokcatLauncherResult { Title = "用默认应用打开", Kind = "file", Value = filePath, Detail = filePath, Key = "file:" + filePath });
-            Window.SetResults(actions, canOpenFile ? "选择操作 · Enter 执行" : "Enter 在资源管理器中显示");
-            return;
-        }
         if (pendingFileQuery != text)
         {
             ClearFileQuery(); pendingFileQuery = text; fileDebounce.Start();
@@ -979,15 +995,29 @@ public sealed class TokcatLauncherController : IDisposable
     {
         var result = Window.SubmissionResult;
         if (result == null) return;
-        if (result.Kind != "file") { SubmitSelection(); return; }
+        if (result.IsFileAction) ExecuteFileAction(result, true);
+        else SubmitSelection();
+    }
+
+    void ExecuteFileAction(TokcatLauncherResult result, bool reveal)
+    {
+        string target = result.Value;
+        string input = Window.Query.DisplayText.Trim();
+        if (input.Length == 0) input = result.Input ?? result.Title;
         try
         {
-            Process.Start(SelectInExplorer(result.Value));
-            string input = Window.Query.DisplayText.Trim();
-            settings.Remember(input.Length == 0 ? result.Input : input, null, result.Kind, result.Value, result.Key);
-            Save(); Window.Hide();
+            var start = reveal && result.Kind == "file" ? SelectInExplorer(target) : FileStartInfo(target, reveal);
+            Window.Hide();
+            openFileInShell(start);
+            string kind = result.Kind == "file-open" ? "showPath" : result.Kind;
+            string key = result.Kind == "file-open" ? "showPath:" + target : result.Key;
+            settings.Remember(input, null, kind, target, key); Save();
         }
-        catch (Exception error) { Window.SetHint("无法打开位置 · " + error.Message, true); }
+        catch (Exception error)
+        {
+            Window.Show(); Window.Activate(); Window.Query.Focus();
+            Window.SetHint("无法打开该路径 · " + error.Message, true);
+        }
     }
 
     static ProcessStartInfo SelectInExplorer(string path)
@@ -1029,6 +1059,7 @@ public sealed class TokcatLauncherController : IDisposable
         }
         var result = radialResult;
         if (result == null) return;
+        if (result.IsFileAction) { ExecuteFileAction(result, result.Kind == "showPath"); return; }
         string input = Window.Query.DisplayText.Trim();
         if (result.Kind == "fill")
         {
@@ -1058,10 +1089,6 @@ public sealed class TokcatLauncherController : IDisposable
                 case "calculation": Clipboard.SetText(result.Value); break;
                 case "translation":
                 case "website": Process.Start(new ProcessStartInfo(result.Value) { UseShellExecute = true }); break;
-                case "showPath":
-                case "file":
-                    Process.Start(FileStartInfo(result.Value, result.Kind == "showPath"));
-                    break;
                 case "terminal":
                     string executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
                     string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(result.Value));
@@ -1284,7 +1311,7 @@ public sealed class TokcatLauncherSettingsWindow : Form
         automaticText.Checked = settings.AutoTextColor; automaticText.SetBounds(24, 66, 660, 30);
         skin.SelectedIndexChanged += delegate { if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
         automaticText.CheckedChanged += delegate { if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
-        var hint = new Label { Text = "运行 Everything 后可搜索文件，Ctrl+Enter 打开所在位置\n中文输入法组字即时匹配；tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑ 直接选中上方结果\n结果中用四个方向键选择，Enter 执行\n按住 Ctrl 指向，松开执行；Ctrl+滚轮阅读释义；Esc 收起", Location = new Point(24, 246), Size = new Size(650, 108) };
+        var hint = new Label { Text = "粘贴路径可定位或打开文件；运行 Everything 后可按名称搜索\n中文输入法组字即时匹配；tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑ 直接选中上方结果\n结果中用四个方向键选择，Enter 执行\n按住 Ctrl 指向，松开执行；Ctrl+滚轮阅读释义；Esc 收起", Location = new Point(24, 246), Size = new Size(650, 108) };
         var clear = new Button { Text = "清空历史与使用权重", Location = new Point(24, 360), Size = new Size(200, 32) };
         clear.Click += delegate { settings.History.Clear(); settings.Usage.Clear(); ClearsHistory = true; clear.Text = "保存后清空历史与权重"; };
         general.Controls.AddRange(new Control[] { enabled, caption, shortcut, skinCaption, skin, automaticText, hint, clear });

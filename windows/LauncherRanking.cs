@@ -6,6 +6,24 @@ using System.Text.RegularExpressions;
 
 public static class TokcatLauncherRanking
 {
+    public static TokcatLauncherResult[] FileActions(string path)
+    {
+        // Defer network access until submission.
+        bool network = path.StartsWith(@"\\");
+        bool isFolder = network ? path.EndsWith(@"\") : Directory.Exists(path);
+        var reveal = new TokcatLauncherResult
+        {
+            Title = isFolder ? "在资源管理器中打开" : "在资源管理器中显示", Detail = path,
+            Kind = "showPath", Value = path, Key = "showPath:" + path, RadialWeight = 1.8
+        };
+        if (isFolder || (!network && !File.Exists(path))) return new[] { reveal };
+        return new[] { reveal, new TokcatLauncherResult
+        {
+            Title = "用默认应用打开", Detail = path,
+            Kind = "file-open", Value = path, Key = "file-open:" + path, RadialWeight = 0.8
+        } };
+    }
+
     public static TokcatLauncherResult[] Build(string input, TokcatLauncherSettings settings,
         IEnumerable<TokcatLauncherMatch> applications, IEnumerable<TokcatEverythingFile> files,
         bool sourcesSettled, TokcatLauncherHistory recalled)
@@ -148,7 +166,7 @@ public static class TokcatLauncherRanking
         {
             Title = entry.Application == null ? entry.Text : entry.Application.Name,
             Detail = "历史记录 · " + entry.Text, App = entry.Application,
-            Kind = entry.Kind == "translation" ? "fill" : entry.Kind ?? (entry.Application == null ? "fill" : "application"),
+            Kind = entry.Kind == "file-reveal" ? "showPath" : entry.Kind == "translation" ? "fill" : entry.Kind ?? (entry.Application == null ? "fill" : "application"),
             Value = entry.Kind == "translation" ? entry.Text : entry.Value ?? (entry.Application == null ? entry.Text : entry.Application.Target), Key = entry.ActionKey, Input = entry.Text
         };
     }
