@@ -249,21 +249,24 @@ function Update-AgentDots {
     $now = [datetimeoffset]::UtcNow
     $foreground = if ($SmokeTest -or -not $script:unread.Count) { '' } else { [TokcatForegroundAgent]::CurrentSource() }
     $codex = $null
-    if (-not $SmokeTest -and $script:unread.Count -and $now -ge $script:nextCodexRead) {
+    if (-not $SmokeTest -and $script:unread.Count -and ($foreground -eq 'Codex' -or $now -ge $script:nextCodexRead)) {
         $native = @(foreach ($s in $script:latestSessions) {
             if ($s.Source -eq 'Codex' -and $s.State -in @('completed','failed') -and $script:unread.ContainsKey('Codex:' + $s.Id)) { $s }
         })
         if ($native.Count) {
             if (-not $script:codexReader) { $script:codexReader = New-AgentSnapshotReader $PSScriptRoot }
-            $window = if ($foreground -eq 'Codex') { [TokcatForegroundAgent]::SingleCodexWindow() } else { 0 }
+            $focus = if ($foreground -eq 'Codex') { [TokcatForegroundAgent]::CurrentCodexFocus() }
+            $window = 0L; $visibleWindow = 0L
+            if ($focus) { $window = $focus.SingleWindow; $visibleWindow = $focus.VisibleWindow }
             $ids = [string[]]@(foreach ($s in $native) { if ($s.State -eq 'completed' -and $s.TurnId) { $s.Id } })
-            $codex = Receive-CodexReadState $script:codexReader $CodexHome $ids $window $now
+            $codex = Receive-CodexReadState $script:codexReader $CodexHome $ids $window $now $visibleWindow
         }
     }
     $viewed = Update-ViewedReminders $script:latestSessions $script:unread $script:viewedReminders $foreground $now $codex
-    # Recheck at the animation cadence only during a countdown. Unmatched
-    # reminders may remain in the tray all day.
-    if ($codex -and -not (@($script:viewedReminders.Keys) -like 'Codex:*')) {
+    # Keep sampling foreground chat switches even before a countdown starts.
+    # Only throttle unmatched background reminders.
+    if ($foreground -eq 'Codex') { $script:nextCodexRead = [datetimeoffset]::MinValue }
+    elseif ($codex -and -not (@($script:viewedReminders.Keys) -like 'Codex:*')) {
         $script:nextCodexRead = $now.AddSeconds(2)
     }
     if ($viewed.Changed) { Save-CurrentReminders }

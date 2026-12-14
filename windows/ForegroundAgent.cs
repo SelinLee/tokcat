@@ -53,7 +53,15 @@ public static class TokcatForegroundAgent {
         return !owned && width>=320 && height>=200 && (style & WS_VISIBLE)!=0 &&
             (style & (WS_POPUP|WS_CHILD|WS_DISABLED))==0 && (exStyle & (WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))==0;
     }
-    public static long SingleCodexWindow() {
+    public sealed class CodexFocus {
+        public readonly long VisibleWindow, SingleWindow;
+        public CodexFocus(long visible, bool hasOtherWindows) {
+            VisibleWindow = visible;
+            SingleWindow = hasOtherWindows ? 0 : visible;
+        }
+    }
+
+    public static CodexFocus CurrentCodexFocus() {
         IntPtr front=GetForegroundWindow();
         uint process, cloaked;
         Rect rect;
@@ -62,25 +70,33 @@ public static class TokcatForegroundAgent {
             DwmGetWindowAttribute(front,DWMWA_CLOAKED,out cloaked,4)!=0 || cloaked!=0 ||
             !GetWindowRect(front,out rect) || !IsConversationWindow(GetWindowLong(front,GWL_STYLE),
                 GetWindowLong(front,GWL_EXSTYLE),GetWindow(front,GW_OWNER)!=IntPtr.Zero,
-                rect.Right-rect.Left,rect.Bottom-rect.Top)) return 0;
+                rect.Right-rect.Left,rect.Bottom-rect.Top)) return null;
 
-        // The saved route spans windows. Include minimized and virtual-desktop
-        // windows in this check, even when DWM has cloaked them.
-        bool found=false;
+        // The saved route spans windows. A second visible window makes the
+        // route ambiguous. A hidden conversation allows receipt-backed flashes only.
+        bool found=false, hidden=false;
         bool unique=EnumWindows(delegate(IntPtr window, IntPtr context) {
             if (window==front) { found=true; return true; }
             uint owner;
             if (GetWindowThreadProcessId(window,out owner)==0 || owner!=process) return true;
-            if (IsWindowVisible(window) || IsIconic(window)) return false;
-            // Hidden Electron helper windows have no usable conversation area.
+            if (IsIconic(window)) { hidden=true; return true; }
+            if (IsWindowVisible(window)) {
+                uint otherCloaked;
+                if (DwmGetWindowAttribute(window,DWMWA_CLOAKED,out otherCloaked,4)!=0 || otherCloaked==0) return false;
+                hidden=true;
+                return true;
+            }
+            // Ignore thin or non-activating Electron helpers.
             Rect other;
             if (!GetWindowRect(window,out other)) return false;
-            return other.Right-other.Left<320 || other.Bottom-other.Top<200 ||
-                (GetWindowLong(window,GWL_EXSTYLE) & (WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))!=0;
+            if (other.Right-other.Left>=320 && other.Bottom-other.Top>=200 &&
+                (GetWindowLong(window,GWL_EXSTYLE) & (WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))==0) hidden=true;
+            return true;
         },IntPtr.Zero);
         uint current;
-        return unique && found && GetForegroundWindow()==front && GetWindowThreadProcessId(front,out current)!=0 &&
-            current==process && IsWindowVisible(front) && !IsIconic(front) ? front.ToInt64() : 0;
+        if (!unique || !found || GetForegroundWindow()!=front || GetWindowThreadProcessId(front,out current)==0 ||
+            current!=process || !IsWindowVisible(front) || IsIconic(front)) return null;
+        return new CodexFocus(front.ToInt64(), hidden);
     }
     public static bool AnimationsEnabled { get { bool enabled; return !SystemParametersInfo(0x1042,0,out enabled,0) || enabled; } }
 }

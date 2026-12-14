@@ -76,10 +76,13 @@ function Update-ViewedReminders([object[]]$Sessions, [hashtable]$Unread, [hashta
         if ($session.Source -eq 'Codex') {
             $guid=[guid]::Empty
             if (-not $Codex -or $session.Id.Length -ne 36 -or -not [guid]::TryParseExact($session.Id,'D',[ref]$guid)) { continue }
-            if ($ForegroundSource -eq 'Codex' -and $Codex.Window -and $Codex.Route -ceq $session.Id) {
-                $evidence='window:' + $Codex.Window
-            } elseif ($session.State -eq 'completed' -and $Codex.Receipts.ContainsKey($session.Id) -and
-                      [string]::Equals($Codex.Receipts[$session.Id],$session.TurnId,[StringComparison]::Ordinal)) {
+            $read = $session.State -eq 'completed' -and $session.TurnId -and $Codex.Receipts.ContainsKey($session.Id) -and
+                [string]::Equals($Codex.Receipts[$session.Id],$session.TurnId,[StringComparison]::Ordinal)
+            $window = $Codex.Window
+            if (-not $window -and $read) { $window = Get-Field $Codex 'VisibleWindow' }
+            if ($ForegroundSource -eq 'Codex' -and $window -and $Codex.Route -ceq $session.Id) {
+                $evidence='window:' + $window
+            } elseif ($read) {
                 $evidence='receipt'
             } else { continue }
         } elseif ($session.Source -eq 'Codex Work' -or -not $ForegroundSource -or $session.Source -ne $ForegroundSource) {

@@ -10,8 +10,8 @@ function Session([string]$Id,[string]$Source='Codex',[string]$State='completed',
 }
 function Dots($Sessions,$Unread,[double]$Time,$Flashing=@{},[bool]$ReduceMotion=$false) { return Get-TaskbarDotPresentation @($Sessions) $Unread $Flashing (At $Time) $ReduceMotion }
 
-function Sample([string]$Route,[long]$Window=10,$Receipts=@{}) {
-    return [pscustomobject]@{ Route=$Route; Window=$Window; Receipts=$Receipts }
+function Sample([string]$Route,[long]$Window=10,$Receipts=@{},[long]$VisibleWindow=$Window) {
+    return [pscustomobject]@{ Route=$Route; Window=$Window; VisibleWindow=$VisibleWindow; Receipts=$Receipts }
 }
 $a='01900000-0000-7000-8000-00000000000a'; $b='01900000-0000-7000-8000-00000000000b'
 $first=Session $a; $second=Session $b 'Codex' 'failed' 13
@@ -76,6 +76,26 @@ $null=Update-ViewedReminders @($first,$second) $unread $pending '' (At 110) $rec
 Check $unread.ContainsKey($firstKey) $false 'exact receipt clears only the corresponding completion'
 Check $unread.ContainsKey($secondKey) $true 'failure remains'
 Check (Dots @($first) $unread 110).States.Count 0 'read completion loses its dot'
+
+# One visible window and another hidden conversation are not a unique window.
+$unread=@{$firstKey=$true; $secondKey=$true}; $pending=@{}
+$confirmed=Sample $a 0 @{$a='two'} 7
+$null=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 0) (Sample $a 0 @{$a='one'} 7)
+$null=Update-ViewedReminders @($first,$second) $unread $pending 'Codex' (At 1) (Sample $b 0 @{$b='one'} 7)
+Check $pending.Count 0 'hidden windows protect unread turns and failures'
+$update=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 2) $confirmed
+Check $update.FlashingSince[$firstKey] (At 2) 'exact completion receipt allows a visible flash'
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 4) (Sample $a 0 @{} 7)
+Check $pending.Count 0 'revoked receipt cancels the visible countdown'
+$null=Update-ViewedReminders @($first) $unread $pending '' (At 5) $confirmed
+$update=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 7) $confirmed
+Check $update.FlashingSince[$firstKey] (At 7) 'switching into the chat starts a full three seconds'
+$update=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 9) (Sample $b 0 @{$a='two'} 7)
+Check $update.FlashingSince.Count 0 'switching away stops the flash'
+Check $pending[$firstKey].SeenAt (At 9) 'background receipt restarts the countdown'
+$null=Update-ViewedReminders @($first) $unread $pending 'Codex' (At 12) (Sample $b 0 @{$a='two'} 7)
+Check $unread.ContainsKey($firstKey) $false 'only the exact read is cleared'
+Check $unread.ContainsKey($secondKey) $true 'failed turn survives'
 
 $task=Session 'task' 'WorkBuddy'; $other=Session 'other' 'WorkBuddy'
 $unread=@{'WorkBuddy:task'=$true; 'WorkBuddy:other'=$true}; $pending=@{}
