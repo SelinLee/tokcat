@@ -4,6 +4,38 @@ import Foundation
 /// tool result. The returned cursor stops before an unfinished trailing record.
 /// The caller publishes its parser state and cursor together on success.
 enum JSONLStream {
+    /// Search complete records newest first. Skip the unfinished suffix and
+    /// discard oversized lines without accumulating an entire image or tool result.
+    static func lastRecord<T>(_ handle: FileHandle, through end: UInt64, maxLineBytes: Int = 1_048_576,
+                              decode: (Data) -> T?) throws -> T? {
+        var position = end
+        var pending = Data()
+        var discardLine = true
+        let delimiter = Data([10])
+        while position > 0 {
+            try Task.checkCancellation()
+            let count = Int(min(position, 65_536))
+            position -= UInt64(count)
+            try handle.seek(toOffset: position)
+            guard var bytes = try handle.read(upToCount: count), bytes.count == count else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            bytes.append(pending)
+            var upper = bytes.endIndex
+            // The previous chunk's suffix contains no delimiter. Search only
+            // the newly read bytes, even for a record spanning many chunks.
+            while let newline = bytes.range(of: delimiter, options: .backwards, in: 0..<min(count, upper)) {
+                let line = bytes[newline.upperBound..<upper]
+                if !discardLine, line.count <= maxLineBytes, let value = decode(line) { return value }
+                discardLine = false
+                upper = newline.lowerBound
+            }
+            if upper > maxLineBytes { discardLine = true }
+            pending = discardLine ? Data() : Data(bytes[..<upper])
+        }
+        return discardLine ? nil : decode(pending)
+    }
+
     @discardableResult
     static func scan(_ url: URL, from start: UInt64 = 0, to end: UInt64? = nil,
                      maxLineBytes: Int = 4 * 1024 * 1024,

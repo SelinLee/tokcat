@@ -133,6 +133,26 @@ public final class AgentSessionMonitor {
                 }
                 guard let newline = data.lastIndex(of: 10) else { continue }
                 var lines = data.prefix(through: newline).split(separator: 10)
+                if bootstrap, start > 0, let firstNewline = data.firstIndex(of: 10) {
+                    let id = AgentSource.codexCLI.rawValue + ":" + parser.sessionID
+                    if let partial = sessions[id] {
+                        // Repair the turn that owned the cached activity, even
+                        // if newer turns have since been appended to this log.
+                        if partial.turnID == nil, partial.startedAt == nil, !partial.state.isTerminal,
+                           let anchor = try? parser.recoverTurn(in: handle, through: size,
+                                                               noLaterThan: partial.lifecycleTime),
+                           anchor.kind == .started, anchor.turnID != nil {
+                            sessions[id] = history.restoreCodexTurn(partial, start: anchor)
+                        }
+                    } else {
+                        // Include the line straddling the cutoff, even when it
+                        // is the start itself. Never decode a multi-MB image.
+                        let boundary = start + skipped + UInt64(firstNewline + 1)
+                        if let anchor = try? parser.recoverTurn(in: handle, through: boundary) {
+                            ingest(anchor, historical: true, replay: true, alerts: &alerts, logPath: path)
+                        }
+                    }
+                }
                 if (skipped > 0 || (bootstrap && start > 0)) && !lines.isEmpty { lines.removeFirst() }
                 for line in lines {
                     guard let event = parser.parse(Data(line)) else { continue }

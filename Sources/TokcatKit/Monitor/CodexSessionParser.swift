@@ -43,6 +43,27 @@ public struct CodexSessionParser {
         return CodexSessionParser(sessionID: filename)
     }
 
+    /// A large image can push both task_started and turn_context out of the
+    /// initial tail. Restore the last explicit start and honor its own outcome,
+    /// not a late completion from a previous turn.
+    mutating func recoverTurn(in file: FileHandle, through end: UInt64,
+                              noLaterThan cutoff: Date = .distantFuture) throws -> AgentSessionEvent? {
+        let marker = Data(#""event_msg""#.utf8)
+        var outcomes: [String?: AgentSessionEvent] = [:]
+        return try JSONLStream.lastRecord(file, through: end) { data -> AgentSessionEvent? in
+            guard data.range(of: marker) != nil else { return nil }
+            var probe = self
+            guard let event = probe.parse(data), event.timestamp <= cutoff else { return nil }
+            if event.kind.isEnding, outcomes[event.turnID] == nil { outcomes[event.turnID] = event }
+            guard event.kind == .started else { return nil }
+            self = probe
+            if let outcome = outcomes[event.turnID] ?? outcomes[nil], outcome.timestamp >= event.timestamp {
+                return outcome
+            }
+            return event
+        }
+    }
+
     public mutating func parse(_ data: Data) -> AgentSessionEvent? {
         guard let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = record["type"] as? String,

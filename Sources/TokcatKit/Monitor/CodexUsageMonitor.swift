@@ -348,28 +348,7 @@ public actor CodexLocalUsageReader {
     private func latestSnapshot(in url: URL, size: UInt64) throws -> CodexUsageSnapshot? {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        var position = size
-        var pending = Data()
-        var discardLine = true // EOF may contain an unfinished JSON record.
-        let maximumLineBytes = 1_048_576
-        while position > 0 {
-            try Task.checkCancellation()
-            let count = Int(min(position, 65_536))
-            position -= UInt64(count)
-            try handle.seek(toOffset: position)
-            var bytes = try handle.read(upToCount: count) ?? Data()
-            bytes.append(pending)
-            while let newline = bytes.lastIndex(of: 10) {
-                let line = bytes.suffix(from: newline + 1)
-                if !discardLine, line.count <= maximumLineBytes,
-                   let snapshot = CodexUsageParser.parseEvent(Data(line)) { return snapshot }
-                discardLine = false
-                bytes = Data(bytes.prefix(upTo: newline))
-            }
-            if bytes.count > maximumLineBytes { discardLine = true }
-            pending = discardLine ? Data() : bytes
-        }
-        return discardLine ? nil : CodexUsageParser.parseEvent(pending)
+        return try JSONLStream.lastRecord(handle, through: size, decode: CodexUsageParser.parseEvent)
     }
 }
 

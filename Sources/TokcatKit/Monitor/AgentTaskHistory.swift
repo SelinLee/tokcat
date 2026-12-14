@@ -90,6 +90,36 @@ public struct AgentTaskHistory {
         for record in records { self.records[record.id] = record }
     }
 
+    /// Older monitors could file a turn's activity under :partial and its
+    /// eventual outcome under the real turn ID on a subsequent restart.
+    mutating func restoreCodexTurn(_ partial: AgentSession, start: AgentSessionEvent) -> AgentSession {
+        var session = partial
+        session.turnID = start.turnID
+        session.startedAt = start.startedAt ?? start.timestamp
+        session.projectPath = session.projectPath ?? start.projectPath
+        let key = AgentTaskRecord.key(for: session)
+        var record = records.removeValue(forKey: AgentTaskRecord.key(for: partial)) ?? AgentTaskRecord(session: partial)
+        if let existing = records[key], existing.session.lifecycleTime >= partial.lifecycleTime {
+            session = existing.session
+            session.startedAt = session.startedAt ?? start.startedAt ?? start.timestamp
+            session.projectPath = session.projectPath ?? partial.projectPath ?? start.projectPath
+            record.title = record.title ?? existing.title
+            record.logPath = record.logPath ?? existing.logPath
+            record.modelName = record.modelName ?? existing.modelName
+            record.turnTokens = existing.turnTokens ?? record.turnTokens
+            record.timeline = Array((record.timeline + existing.timeline.filter {
+                $0.timestamp > partial.lifecycleTime || $0.state?.isTerminal == true
+            }).suffix(60))
+            record.lastEventAt = existing.lastEventAt
+            record.lastEventFingerprint = existing.lastEventFingerprint
+            record.concurrentEvents = existing.concurrentEvents
+        }
+        record.id = key
+        record.session = session
+        records[key] = record
+        return session
+    }
+
     public mutating func observe(_ session: AgentSession, event: AgentSessionEvent?, logPath: String? = nil) {
         if let incoming = event?.turnID, let current = session.turnID, incoming != current { return }
         let key = AgentTaskRecord.key(for: session)

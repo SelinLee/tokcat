@@ -81,6 +81,94 @@ final class AgentSessionMonitorTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(again.poll(enabled: [.codexCLI]).sessions.first).unread)
     }
 
+    private func codexMonitor(logs: URL, support: URL) -> AgentSessionMonitor {
+        AgentSessionMonitor(codexDirectory: logs, supportDirectory: support, recentRoots: [],
+                            workBuddyDatabase: nil, workBuddyAIDatabase: nil, deepSeekHarnessDirectories: nil,
+                            claudeSessionsDirectory: nil)
+    }
+
+    private func appendImageTurn(_ file: URL, at start: Date) throws {
+        try append(file, at: start, type: "session_meta", payload: ["id": "s", "cwd": "/demo"])
+        try append(file, at: start, payload: ["type": "task_started", "turn_id": "current"])
+        try append(file, at: start, type: "turn_context", payload: ["turn_id": "current"])
+        try append(file, at: start, type: "response_item", payload: ["type": "message", "role": "user",
+            "content": [["type": "input_image", "image_url": String(repeating: "x", count: 3_800_000)]]])
+    }
+
+    func testImageOutsideBootstrapTailKeepsTurnThroughLateEndAndLiveCompletion() throws {
+        let (logs, support, file) = try fixture()
+        let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 300)
+        try appendImageTurn(file, at: start)
+        let monitor = codexMonitor(logs: logs, support: support)
+        let initial = monitor.poll(enabled: [.codexCLI])
+        XCTAssertEqual(initial.sessions.first?.turnID, "current")
+        XCTAssertEqual(initial.sessions.first?.startedAt, start)
+        XCTAssertTrue(initial.alerts.isEmpty)
+        try append(file, at: start.addingTimeInterval(1), type: "response_item",
+                   payload: ["type": "message", "role": "assistant"])
+        try append(file, at: start.addingTimeInterval(2), payload: ["type": "task_complete", "turn_id": "old"])
+        let stillRunning = monitor.poll(enabled: [.codexCLI])
+        XCTAssertEqual(stillRunning.sessions.first?.displayState(at: Date()), .stalled)
+        XCTAssertTrue(stillRunning.alerts.isEmpty)
+        try append(file, at: Date().addingTimeInterval(1), payload: ["type": "task_complete", "turn_id": "current"])
+        let done = monitor.poll(enabled: [.codexCLI])
+        XCTAssertEqual(done.sessions.first?.state, .completed)
+        XCTAssertEqual(done.alerts.map(\.turnID), ["current"])
+        XCTAssertEqual(done.tasks.map(\.session.turnID), ["current"])
+        XCTAssertTrue(monitor.poll(enabled: [.codexCLI]).alerts.isEmpty)
+    }
+
+    func testRestartRepairsPartialImageTurnWithoutLosingHistoryOrNotifying() throws {
+        for alreadyArchived in [false, true] {
+            let (logs, support, file) = try fixture()
+            let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 300)
+            try appendImageTurn(file, at: start)
+            let reply = start.addingTimeInterval(5)
+            try append(file, at: reply, type: "response_item", payload: ["type": "message", "role": "assistant"])
+            let end = reply.addingTimeInterval(1)
+            try append(file, at: end, payload: ["type": "task_complete", "turn_id": "current"])
+            let partial = AgentSession(event: .init(sessionID: "s", source: .codexCLI, timestamp: reply,
+                                                    kind: .activity, phase: "生成回复"))
+            var record = AgentTaskRecord(session: partial, title: "图片任务", logPath: file.path)
+            record.toolCalls = 4
+            record.timeline = [.init(timestamp: reply, label: "生成回复", state: .running)]
+            var records = [record]
+            if alreadyArchived {
+                let completed = AgentSession(event: .init(sessionID: "s", source: .codexCLI, timestamp: end,
+                    kind: .completed, turnID: "current", startedAt: start), historical: true)
+                records.append(AgentTaskRecord(session: completed))
+            }
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            try JSONEncoder().encode([partial]).write(to: support.appendingPathComponent("agent-sessions.json"))
+            try JSONEncoder().encode(records).write(to: support.appendingPathComponent("agent-task-history.json"))
+            for _ in 0..<2 {
+                let restored = codexMonitor(logs: logs, support: support).poll(enabled: [.codexCLI])
+                let session = try XCTUnwrap(restored.sessions.first)
+                XCTAssertEqual(session.state, .completed)
+                XCTAssertEqual(session.turnID, "current")
+                XCTAssertEqual(session.startedAt, start)
+                XCTAssertFalse(session.showsMenuBarDot(at: Date()))
+                XCTAssertEqual(restored.tasks.map(\.id), ["codexCLI:s:current"])
+                XCTAssertEqual(restored.tasks.first?.toolCalls, 4)
+                XCTAssertEqual(restored.tasks.first?.title, "图片任务")
+                XCTAssertTrue(restored.alerts.isEmpty)
+            }
+        }
+    }
+
+    func testLargeTrailingOutputDoesNotReviveAnAlreadyFinishedTurn() throws {
+        let (logs, support, file) = try fixture()
+        let start = Date().addingTimeInterval(-300)
+        try append(file, at: start, type: "session_meta", payload: ["id": "s"])
+        try append(file, at: start, payload: ["type": "task_started", "turn_id": "finished"])
+        try append(file, at: start.addingTimeInterval(1), payload: ["type": "task_complete", "turn_id": "finished"])
+        try append(file, at: start.addingTimeInterval(2), type: "response_item", payload: [
+            "type": "function_call_output", "output": String(repeating: "x", count: 800_000)])
+        let result = codexMonitor(logs: logs, support: support).poll(enabled: [.codexCLI])
+        XCTAssertFalse(result.sessions.contains { $0.showsMenuBarDot(at: Date()) })
+        XCTAssertTrue(result.alerts.isEmpty)
+    }
+
     func testOversizedPartialToolOutputDoesNotBlockLaterCompletion() throws {
         let (logs, support, file) = try fixture()
         let now = Date().addingTimeInterval(-100)
