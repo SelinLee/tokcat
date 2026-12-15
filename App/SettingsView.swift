@@ -522,6 +522,13 @@ struct SettingsView: View {
                 Text("默认 Control + 空格。输入应用名称后回车打开；输入算式实时显示结果，回车复制；以 > 开头时在终端执行；输入 tran+内容 翻译，单词优先查询系统词典，网页翻译可在「翻译」中设置。空白时按 ↑ 调出历史，再用 ↑ ↓ 切换；Esc 或点击外部收起。")
             }
 
+            Section("Skydive") {
+                Toggle("启用 sky 指令", isOn: binding(\.skydiveEnabled))
+                if settings.skydiveEnabled {
+                    SkydiveSettings(launcher: model.applicationLauncher)
+                }
+            }
+
             Section {
                 HStack {
                     Text("刷新间隔")
@@ -651,6 +658,33 @@ private struct LauncherBackdropPermissionSetting: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             hasAccess = CGPreflightScreenCaptureAccess()
+        }
+    }
+}
+
+private struct SkydiveSettings: View {
+    @ObservedObject var launcher: ApplicationLauncherController
+    @State private var trusted = AXIsProcessTrusted()
+
+    var body: some View {
+        if launcher.hasSkydiveKeywordConflict {
+            Text("命令或网站已占用 sky。请先改名或停用该条目，再使用 Skydive。")
+                .font(.caption).foregroundStyle(.orange)
+        } else {
+            Text("输入 sky 打开 Skydive，输入 sky 加空格和指令后按回车直接发送。指令不会写入 tokcat 历史。")
+                .font(.caption).foregroundStyle(.secondary)
+            LabeledContent("tokcat 辅助功能") {
+                if trusted {
+                    Text("已授权").foregroundStyle(.secondary)
+                } else {
+                    Button("允许辅助功能…") { trusted = SkydiveBridge.requestPermission() }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                trusted = AXIsProcessTrusted()
+            }
+            Text("首次使用请在 ChatGPT 侧栏完成 Skydive 设置。若 ⌃ 空格冲突，可在 ChatGPT 中将 Skydive 快捷键改为 ⌃⌥ 空格。")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

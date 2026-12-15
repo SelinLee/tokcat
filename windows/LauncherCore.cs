@@ -397,21 +397,29 @@ public static class TokcatLauncherResolver
 {
     public static string FilePath(string input)
     {
-        string text = (input ?? "").Trim();
-        if (text.Length >= 2 && (text[0] == '"' || text[0] == '\'') && text[text.Length - 1] == text[0])
-            text = text.Substring(1, text.Length - 2);
-        if (text.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        string path = (input ?? "").Trim();
+        if (path.Length >= 2 && (path[0] == '"' || path[0] == '\'') && path[path.Length - 1] == path[0])
+            path = path.Substring(1, path.Length - 2);
+        if (path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
         {
             Uri uri;
-            if (!Uri.TryCreate(text, UriKind.Absolute, out uri) || !uri.IsFile) return null;
-            text = uri.LocalPath;
+            if (!Uri.TryCreate(path, UriKind.Absolute, out uri) || !uri.IsFile ||
+                uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.UserInfo.Length != 0) return null;
+            path = uri.LocalPath;
+            if (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(uri.AbsolutePath, @"^/[A-Za-z]:/"))
+                path = Uri.UnescapeDataString(uri.AbsolutePath.Substring(1));
         }
-        text = text.Replace('/', '\\');
-        if (text == "~" || text.StartsWith(@"~\"))
-            text = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + text.Substring(1);
-        if (text.StartsWith(@"\\.\") || text.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
-            text.IndexOf('*') >= 0 || text.IndexOf('?') >= 0) return null;
-        return Regex.IsMatch(text, @"^[A-Za-z]:\\") || text.StartsWith(@"\\") ? text : null;
+        if (path == "~" || path.StartsWith(@"~\") || path.StartsWith("~/"))
+            path = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + path.Substring(1);
+        path = path.Replace('/', '\\');
+        bool drive = Regex.IsMatch(path, @"^[A-Za-z]:\\");
+        if ((!drive && !Regex.IsMatch(path, @"^\\\\[^\\]+\\[^\\]+")) ||
+            path.StartsWith(@"\\.\", StringComparison.Ordinal) ||
+            path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || path.IndexOfAny(new[] { '*', '?' }) >= 0 ||
+            path.IndexOf(':', drive ? 2 : 0) >= 0) return null;
+        try { return Path.GetFullPath(path); }
+        catch (ArgumentException) { return null; }
+        catch (IOException) { return null; }
     }
 
     public static Uri HttpUrl(string input, bool allowBareDomain)

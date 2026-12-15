@@ -417,6 +417,27 @@ try {
             $controller.Window.Query.Text=$sample
             Assert-Launcher ($controller.Window.Results.Items.Count -gt 0) 'Typing an indexed application name must show a result in the real launcher window.'
         }
+        $controller.SetTasks([TokcatLauncherTask[]]@(
+            @{Key='c'; Title='older'; Model='gpt-5'; Project='C:\demo'},
+            @{Key='b'; Title='busy'; Active=$true; Project='C:\demo'},
+            @{Key='a'; Title='waiting'; Pending=$true; Project='C:\demo'}
+        ))
+        foreach ($skin in @('classic','cyber','radial')) {
+            $controller.Window.Appearance.Configure($skin,$false)
+            $controller.Window.Query.Text='Task   DEMO'
+            Assert-Launcher ((@($controller.Window.Results.Items).Value -join ',') -eq 'a,b,c') 'Task search prioritizes attention, then live tasks.'
+            $controller.Window.Query.Text='任务 gpt-5'
+            Assert-Launcher ($controller.Window.SubmissionResult.Value -eq 'c') 'Task search includes models.'
+            $controller.Window.Query.Text='待处理'
+            Assert-Launcher ($controller.Window.Results.Items.Count -eq 1 -and $controller.Window.SubmissionResult.Value -eq 'a') 'Pending filters other tasks.'
+            $controller.Window.Query.Text='任务 unmatched-private-text'
+            Assert-Launcher ($controller.Window.Results.Items.Count -eq 0 -and $controller.Window.RadialSearchResults.Length -eq 0) 'Private queries have no web fallback.'
+            $controller.Window.Query.Text='任务 demo'
+            $controller.SubmitSelection()
+            $controller.Show()
+            Assert-Launcher ($controller.Window.Results.Items.Count -eq 0) 'Task searches never enter history.'
+        }
+        Assert-Launcher ($null -eq [TokcatLauncherTask]::Search('taskmgr',[TokcatLauncherTask[]]@())) 'A program name is not a task query.'
         $fixture=Join-Path $testRoot '定位 测试 #1.txt'
         [IO.File]::WriteAllText($fixture,'fixture')
         $fileStart=[TokcatLauncherController].GetMethod('FileStartInfo',[Reflection.BindingFlags]'NonPublic,Static')
@@ -424,7 +445,7 @@ try {
             $controller.Window.Appearance.Configure($skin,$false)
             $controller.Window.Query.Text='"'+$fixture+'"'
             $rows=$controller.Window.Results.Items
-            Assert-Launcher ($rows.Count -eq 2 -and $controller.Window.SubmissionResult.Kind -eq 'showPath' -and $rows[1].Kind -eq 'file') ('Direct path action order in '+$skin)
+            Assert-Launcher ($rows.Count -eq 2 -and $controller.Window.SubmissionResult.Kind -eq 'showPath' -and $rows[1].Kind -eq 'file-open') ('Direct path action order in '+$skin)
             $reveal=$fileStart.Invoke($null,@($controller.Window.SubmissionResult.Value,$true))
             Assert-Launcher ([IO.Path]::GetFileName($reveal.FileName) -eq 'explorer.exe' -and $reveal.Arguments -ceq ('/select,"'+$fixture+'"')) 'Enter selects the exact file in Explorer.'
             $controller.Window.Results.SelectedIndex=1
@@ -450,7 +471,7 @@ try {
                 [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10
                 $matchedFiles=@($controller.Window.Results.Items | Where-Object { $_.Kind -eq 'file' -and $_.Value -eq $EverythingTestPath })
             } while ($matchedFiles.Count -eq 0 -and [datetimeoffset]::UtcNow -lt $deadline)
-            Assert-Launcher ($matchedFiles.Count -eq 1) 'Typing an indexed file path publishes a file result through the real launcher window.'
+            Assert-Launcher ($matchedFiles.Count -eq 1) 'An Everything filter publishes an indexed file result through the real launcher window.'
         }
         $controller.Window.Query.Text='sqrt(9)+2^3'
         $row=$controller.Window.Results.Items[0]
@@ -482,6 +503,67 @@ try {
         $saved=[TokcatLauncherSettings]::Load($uiPath)
         Assert-Launcher ($saved.History.Count -eq 1 -and $saved.Usage[0].Count -eq 2) 'Choosing history increments usage without duplicating the same input.'
     } finally { $controller.Dispose() }
+
+    $fileFolder=Join-Path $testRoot 'Path with spaces'
+    [void][IO.Directory]::CreateDirectory($fileFolder)
+    $fileName='测 试, #100%20.txt'
+    $filePath=Join-Path $fileFolder $fileName
+    [IO.File]::WriteAllText($filePath,'path action fixture')
+    $fileUrl=([uri]$fileFolder).AbsoluteUri.TrimEnd('/') + '/' + [uri]::EscapeDataString($fileName)
+    $localhostUrl=$fileUrl.Replace('file:///','file://localhost/')
+    $missingPath=Join-Path $fileFolder 'missing.txt'
+    Assert-Launcher ([TokcatLauncherResolver]::FilePath($localhostUrl) -ceq $filePath) 'A localhost file URL decodes the path exactly once.'
+    Assert-Launcher ([TokcatLauncherResolver]::FilePath('~') -eq [Environment]::GetFolderPath('UserProfile')) 'The home shortcut expands to the user profile.'
+    Assert-Launcher ([TokcatLauncherResolver]::FilePath('file://server/share/document.txt') -eq '\\server\share\document.txt') 'A Windows file URL can name a UNC path.'
+    foreach ($search in @('C:relative.txt','C:\fixture\*.txt','file:"C:\fixture\document.txt"','https://example.org')) {
+        Assert-Launcher ($null -eq [TokcatLauncherResolver]::FilePath($search)) ('Non-path queries keep their existing behavior: '+$search)
+    }
+    foreach ($skin in @('classic','cyber','radial')) {
+        $fileSettingsPath=Join-Path $testRoot ('path-'+$skin+'.json')
+        $fileSettings=[TokcatLauncherSettings]::new()
+        $fileSettings.Skin=$skin
+        $fileSettings.Save($fileSettingsPath)
+        $fileCalls=[Collections.Generic.List[object]]::new()
+        $fileAction=[Action[Diagnostics.ProcessStartInfo]]{ param($start) $fileCalls.Add($start) }
+        $fileController=[TokcatLauncherController]::new($fileSettingsPath,$palette,$false,$fileAction)
+        try {
+            $fileWindow=$fileController.Window
+            $keyDown=$fileWindow.GetType().GetMethod('QueryKeyDown',[Reflection.BindingFlags]'Instance,NonPublic')
+            $fileController.Show()
+            $fileWindow.Query.Text='"'+$filePath+'"'
+            $actions=@($fileWindow.Results.Items)
+            Assert-Launcher (($actions.Kind -join ',') -eq 'showPath,file-open' -and
+                $actions[0].Value -ceq $filePath -and $fileWindow.SubmissionResult.Kind -eq 'showPath') "$skin defaults to revealing a quoted path and only offers file actions."
+            [void]$keyDown.Invoke($fileWindow,[object[]]@($fileWindow.Query,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Enter)))
+            Assert-Launcher ($fileCalls.Count -eq 1 -and $fileCalls[0].Arguments -ceq ('/select,"'+$filePath+'"') -and
+                -not $fileWindow.Visible) "$skin Return reveals the original file."
+
+            $fileController.Show()
+            $fileWindow.Query.Text=$fileUrl
+            Assert-Launcher ($fileWindow.Results.Items[1].Value -ceq $filePath) "$skin recognizes a file URL with spaces, Chinese text, # and percent escapes."
+            if ($skin -eq 'radial') {
+                $fileWindow.Radial.PerformAccessibleItem($fileWindow.Results.Items[1].Key)
+            } else {
+                [void]$keyDown.Invoke($fileWindow,[object[]]@($fileWindow.Query,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Down)))
+                [void]$keyDown.Invoke($fileWindow,[object[]]@($fileWindow.Query,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Enter)))
+            }
+            Assert-Launcher ($fileCalls.Count -eq 2 -and $fileCalls[1].FileName -ceq $filePath -and -not $fileCalls[1].Arguments -and
+                -not $fileWindow.Visible) "$skin can explicitly open the file in its default app."
+
+            $fileController.Show()
+            $fileWindow.Query.Text="'"+$fileFolder+"'"
+            Assert-Launcher ($fileWindow.Results.Items.Count -eq 1 -and $fileWindow.SubmissionResult.Kind -eq 'showPath') "$skin offers a single action for a folder."
+            $fileController.SubmitSelection()
+            Assert-Launcher ($fileCalls.Count -eq 3 -and $fileCalls[2].FileName -ceq $fileFolder -and -not $fileCalls[2].Arguments) "$skin opens the folder itself."
+            $fileController.Show()
+            $fileWindow.Query.Text=$missingPath
+            $fileController.SubmitSelection()
+            $savedFiles=[TokcatLauncherSettings]::Load($fileSettingsPath)
+            Assert-Launcher ($fileCalls.Count -eq 3 -and $fileWindow.Visible -and $fileWindow.RadialError -and
+                $savedFiles.History.Count -eq 3 -and $savedFiles.History[1].Text -ceq $fileUrl -and
+                $savedFiles.History[1].Kind -eq 'showPath') "$skin reports a missing target and only remembers successful paths."
+        } finally { $fileController.Dispose() }
+    }
 
     $positionPath=Join-Path $testRoot 'position.json'
     $positionController=[TokcatLauncherController]::new($positionPath,$palette,$false)

@@ -13,13 +13,15 @@
     $sourceLabel = New-Object Windows.Forms.Label; $sourceLabel.Text = '数据来源：'; $sourceLabel.AutoSize = $true; $sourceLabel.Padding = New-Object Windows.Forms.Padding(4,8,0,0)
     $source = New-Object Windows.Forms.ComboBox; $source.DropDownStyle = 'DropDownList'; $source.Width = 160
     [void]$source.Items.AddRange(@('Agent 本地日志','CC Switch 代理')); $source.SelectedIndex = if ($TestProxy) { 1 } else { 0 }
+    $groupBy = New-Object Windows.Forms.ComboBox; $groupBy.DropDownStyle = 'DropDownList'; $groupBy.Width = 118
+    [void]$groupBy.Items.AddRange(@('明细','按日期','按项目','按模型','按提供方','按来源')); $groupBy.SelectedIndex = 0
     $refresh = [TokcatUi]::Button('重新读取', 'refresh', $false); $refresh.Width = 120
     $editPrices = [TokcatUi]::Button('编辑参考单价', 'record', $false); $editPrices.Width = 150
-    $controls.Controls.Add($caption); $controls.Controls.Add($period); $controls.Controls.Add($sourceLabel); $controls.Controls.Add($source); $controls.Controls.Add($refresh); $controls.Controls.Add($editPrices)
+    $controls.Controls.Add($caption); $controls.Controls.Add($period); $controls.Controls.Add($sourceLabel); $controls.Controls.Add($source); $controls.Controls.Add($groupBy); $controls.Controls.Add($refresh); $controls.Controls.Add($editPrices)
     [TokcatUi]::StyleToolbar($controls)
     $list = New-Object Windows.Forms.ListView
     $list.Dock = 'Fill'; [TokcatUi]::StyleList($list)
-    foreach ($column in @(@('日期',110),@('来源',105),@('模型',180),@('提供方',120),@('输入',105),@('缓存读取',105),@('缓存写入',105),@('输出',105),@('参考估价 USD',130),@('未计价 tokens',130))) { [void]$list.Columns.Add($column[0], $column[1]) }
+    foreach ($column in @(@('日期',110),@('来源',105),@('模型',180),@('提供方',120),@('输入',105),@('缓存读取',105),@('缓存写入',105),@('输出',105),@('参考估价 USD',130),@('未计价 tokens',130),@('项目',240))) { [void]$list.Columns.Add($column[0], $column[1]) }
     foreach ($index in 4..9) { $list.Columns[$index].TextAlign = 'Right' }
     $summary = New-Object Windows.Forms.Label
     $summary.Dock = 'Bottom'; $summary.Height = 90; $summary.Padding = New-Object Windows.Forms.Padding(14,12,14,6); $summary.ForeColor = [TokcatUi]::Secondary
@@ -28,12 +30,37 @@
     $heading = [TokcatUi]::Label('用量统计  /  USAGE', 18, [TokcatUi]::Text)
     $heading.Dock = 'Top'; $heading.Height = 66; $heading.Padding = New-Object Windows.Forms.Padding(14,16,0,0)
     $window.Controls.Add($heading)
-    $context = [pscustomobject]@{ Worker=$null; Handle=$null; Done=$false; Error=$null; Deadline=[datetimeoffset]::UtcNow.AddSeconds(45) }
+    $context = [pscustomobject]@{ Worker=$null; Rows=@(); Handle=$null; Done=$false; Error=$null; Deadline=[datetimeoffset]::UtcNow.AddSeconds(45) }
     $poll = New-Object Windows.Forms.Timer; $poll.Interval = 300
     $resolvePrice = ${function:Get-UsagePricePath}
+    $breakdown = ${function:Get-UsageBreakdown}
+    $render = {
+        $index = $groupBy.SelectedIndex
+        $rows = $context.Rows
+        if ($index) { $rows = @(& $breakdown $rows @('','Date','Project','Model','Provider','Source')[$index]) }
+        $list.BeginUpdate()
+        try {
+            $list.Items.Clear()
+            $list.Columns[0].Text = if ($index) { $groupBy.Text.Substring(1) } else { '日期' }
+            foreach ($i in 0..3) { $list.Columns[$i].Width = if ($index) { @(350,0,0,0)[$i] } else { @(110,105,180,120)[$i] } }
+            $list.Columns[10].Width = if ($index) { 0 } else { 240 }
+            foreach ($row in $rows) {
+                $labels = if ($index) { @($row.Label,'','','') } else { @($row.Date,$row.Source,$row.Model,$row.Provider) }
+                $item = New-Object Windows.Forms.ListViewItem([string]$labels[0])
+                $estimated = if ($row.UnpricedTokens -gt 0 -and $row.EstimatedUSD -gt 0) { ('${0:N4} + 未计价' -f $row.EstimatedUSD) } elseif ($row.UnpricedTokens -gt 0) { '未计价' } else { ('${0:N4}' -f $row.EstimatedUSD) }
+                foreach ($value in @($labels[1], $labels[2], $labels[3], ('{0:N0}' -f $row.Input), ('{0:N0}' -f $row.Cache), ('{0:N0}' -f $row.CacheWrite), ('{0:N0}' -f $row.Output), $estimated, ('{0:N0}' -f $row.UnpricedTokens))) { [void]$item.SubItems.Add([string]$value) }
+                if (-not $index) {
+                    $project = if ($row.PSObject.Properties['Project'] -and $row.Project) { $row.Project } else { '未标注' }
+                    [void]$item.SubItems.Add([string]$project)
+                }
+                [void]$list.Items.Add($item)
+            }
+        } finally { $list.EndUpdate() }
+    }.GetNewClosure()
+    $groupBy.Add_SelectedIndexChanged($render)
     $start = {
         if ($context.Worker) { $context.Worker.Dispose(); $context.Worker = $null; $context.Handle = $null }
-        $context.Done = $false; $context.Error = $null; $summary.Text = '正在后台读取本地 Agent 日志…'; $list.Items.Clear()
+        $context.Done = $false; $context.Rows = @(); $context.Error = $null; $summary.Text = '正在后台读取本地 Agent 日志…'; $list.Items.Clear()
         $period.Enabled = $false; $source.Enabled = $false; $refresh.Enabled = $false
         $days = @(1,7,30)[$period.SelectedIndex]
         $proxyView = $source.SelectedIndex -eq 1
@@ -65,15 +92,16 @@
                 if ($TestMode -and $TestProxy -and $result.Present -and @($result.Rows | Where-Object { $_.Model -eq 'gpt-x' -and $_.Input -eq 103 }).Count -eq 0) { throw '代理用量窗口没有显示测试数据。' }
                 if ($TestMode -and $TestProxy -and -not $result.Present -and @($result.Rows).Count -ne 0) { throw '缺少代理数据库时不应显示数据。' }
                 $inputTotal = [long]0; $cacheTotal = [long]0; $cacheWriteTotal = [long]0; $outputTotal = [long]0; $cost = [double]0; $unpriced = [long]0
-                $list.BeginUpdate(); $list.Items.Clear()
                 foreach ($row in $result.Rows) {
                     $inputTotal += $row.Input; $cacheTotal += $row.Cache; $cacheWriteTotal += $row.CacheWrite; $outputTotal += $row.Output; $cost += $row.EstimatedUSD; $unpriced += $row.UnpricedTokens
-                    $item = New-Object Windows.Forms.ListViewItem([string]$row.Date)
-                    $estimated = if ($row.UnpricedTokens -gt 0 -and $row.EstimatedUSD -gt 0) { ('${0:N4} + 未计价' -f $row.EstimatedUSD) } elseif ($row.UnpricedTokens -gt 0) { '未计价' } else { ('${0:N4}' -f $row.EstimatedUSD) }
-                    foreach ($value in @($row.Source, $row.Model, $row.Provider, ('{0:N0}' -f $row.Input), ('{0:N0}' -f $row.Cache), ('{0:N0}' -f $row.CacheWrite), ('{0:N0}' -f $row.Output), $estimated, ('{0:N0}' -f $row.UnpricedTokens))) { [void]$item.SubItems.Add([string]$value) }
-                    [void]$list.Items.Add($item)
                 }
-                $list.EndUpdate()
+                $context.Rows = $result.Rows
+                & $render
+                if ($TestMode) {
+                    $groupBy.SelectedIndex = 2
+                    if ($context.Rows.Count -and -not $list.Items.Count) { throw '项目分组为空。' }
+                    $groupBy.SelectedIndex = 0
+                }
                 if ($source.SelectedIndex -eq 1) {
                     $summary.Text = "输入 $inputTotal · 缓存读取 $cacheTotal · 缓存写入 $cacheWriteTotal · 输出 $outputTotal · 代理记录费用 $('${0:N4}' -f $cost) · 无有效费用 $unpriced`nCC Switch 代理记录单独统计，可能与 Agent 日志重复；上报费用不代表实际账单。" + $(if (-not $result.Present) { ' 未找到数据库。' } else { '' }) + $(if ($result.Truncated) { ' 仅显示最近 100000 条。' } else { '' }) + $(if ($result.Invalid) { " 跳过无效记录 $($result.Invalid) 条。" } else { '' })
                 } else {

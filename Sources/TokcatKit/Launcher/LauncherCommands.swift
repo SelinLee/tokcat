@@ -81,3 +81,15 @@ public enum LauncherConfigurationValidation {
         return nil
     }
 }
+
+/// An empty instruction opens the composer. Never treat its contents as a shell command.
+public struct LauncherSkydiveRequest: Equatable, Sendable {
+    public let instruction: String
+    public var title: String { instruction.isEmpty ? "打开 Skydive" : "发送到 Skydive" }
+
+    public init?(_ input: String) {
+        let parts = input.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard parts.first?.lowercased() == "sky" else { return nil }
+        instruction = parts.count == 2 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+}

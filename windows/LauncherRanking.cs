@@ -4,8 +4,50 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 
+// A dashboard snapshot contains only local search and display fields.
+// Never pass the query to the application, file or network providers.
+public sealed class TokcatLauncherTask
+{
+    public string Key, Title, Detail, Project, Model;
+    public bool Pending, Active;
+
+    public static TokcatLauncherResult[] Search(string input, IEnumerable<TokcatLauncherTask> tasks)
+    {
+        var words = input.Trim().Split((char[])null, 2, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return null;
+        bool pending = words[0] == "待处理";
+        if (!pending && words[0] != "任务" && !words[0].Equals("task", StringComparison.OrdinalIgnoreCase)) return null;
+        string text = words.Length == 2 ? words[1].Trim() : "";
+        return tasks.Where(t => (!pending || t.Pending) &&
+            string.Join(" ", t.Title, t.Detail, t.Project, t.Model).IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0)
+            .OrderBy(t => t.Pending ? 0 : t.Active ? 1 : 2).Take(6)
+            .Select(t => new TokcatLauncherResult {
+                Kind = "task", Key = "task:" + t.Key, Value = t.Key, Title = t.Title,
+                Detail = t.Detail + (string.IsNullOrEmpty(t.Project) ? "" : " · " + t.Project)
+            }).ToArray();
+    }
+}
+
 public static class TokcatLauncherRanking
 {
+    public static TokcatLauncherResult[] FileActions(string path)
+    {
+        // Defer network access until submission.
+        bool network = path.StartsWith(@"\\");
+        bool isFolder = network ? path.EndsWith(@"\") : Directory.Exists(path);
+        var reveal = new TokcatLauncherResult
+        {
+            Title = isFolder ? "在资源管理器中打开" : "在资源管理器中显示", Detail = path,
+            Kind = "showPath", Value = path, Key = "showPath:" + path, RadialWeight = 1.8
+        };
+        if (isFolder || (!network && !File.Exists(path))) return new[] { reveal };
+        return new[] { reveal, new TokcatLauncherResult
+        {
+            Title = "用默认应用打开", Detail = path,
+            Kind = "file-open", Value = path, Key = "file-open:" + path, RadialWeight = 0.8
+        } };
+    }
+
     public static TokcatLauncherResult[] Build(string input, TokcatLauncherSettings settings,
         IEnumerable<TokcatLauncherMatch> applications, IEnumerable<TokcatEverythingFile> files,
         bool sourcesSettled, TokcatLauncherHistory recalled)
@@ -148,7 +190,7 @@ public static class TokcatLauncherRanking
         {
             Title = entry.Application == null ? entry.Text : entry.Application.Name,
             Detail = "历史记录 · " + entry.Text, App = entry.Application,
-            Kind = entry.Kind == "translation" ? "fill" : entry.Kind ?? (entry.Application == null ? "fill" : "application"),
+            Kind = entry.Kind == "file-reveal" ? "showPath" : entry.Kind == "translation" ? "fill" : entry.Kind ?? (entry.Application == null ? "fill" : "application"),
             Value = entry.Kind == "translation" ? entry.Text : entry.Value ?? (entry.Application == null ? entry.Text : entry.Application.Target), Key = entry.ActionKey, Input = entry.Text
         };
     }

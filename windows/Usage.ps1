@@ -91,7 +91,7 @@ function Get-CodexUsage([string]$CodexHome, [int]$Days, [string]$PricePath, [dat
         $directory = Join-Path $CodexHome $folder
         if (-not (Test-Path -LiteralPath $directory)) { continue }
         foreach ($file in @(Get-ChildItem -LiteralPath $directory -Filter '*.jsonl' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $start })) {
-            $id = $null; $model = ''; $provider = ''
+            $id = $null; $model = ''; $provider = ''; $project = ''
             try {
                 foreach ($line in [TokcatCodexLogReader]::Read($file.FullName)) {
                     if (-not ($line.Contains('"session_meta"') -or $line.Contains('"turn_context"') -or $line.Contains('"token_count"'))) { continue }
@@ -101,17 +101,22 @@ function Get-CodexUsage([string]$CodexHome, [int]$Days, [string]$PricePath, [dat
                         $id = Get-Field $payload 'id'
                         if (-not $id) { $id = Get-Field $payload 'session_id' }
                         $provider = [string](Get-Field $payload 'model_provider')
+                        $project = [string](Get-Field $payload 'cwd')
                         $model = [string](Get-Field $payload 'model')
                         continue
                     }
-                    if ($type -eq 'turn_context') { $nextModel = Get-Field $payload 'model'; if ($nextModel -is [string]) { $model = $nextModel }; continue }
+                    if ($type -eq 'turn_context') {
+                        $nextModel = Get-Field $payload 'model'; if ($nextModel -is [string]) { $model = $nextModel }
+                        $cwd = Get-Field $payload 'cwd'; if ($cwd -is [string] -and $cwd) { $project = $cwd }
+                        continue
+                    }
                     if ($type -ne 'event_msg' -or (Get-Field $payload 'type') -ne 'token_count' -or -not $id) { continue }
                     $time = ConvertTo-UsageTimestamp (Get-Field $row 'timestamp')
                     if ($null -eq $time -or $time -gt $Now.AddMinutes(5)) { continue }
                     $info = Get-Field $payload 'info'; $totals = Get-UsageCounts (Get-Field $info 'total_token_usage')
                     if ($null -eq $totals) { continue }
                     $last = Get-UsageCounts (Get-Field $info 'last_token_usage')
-                    $observations.Add([pscustomobject]@{ Id=[string]$id; At=$time; Sequence=$observations.Count; Model=$model; Provider=$provider; Total=$totals; Last=$last })
+                    $observations.Add([pscustomobject]@{ Id=[string]$id; At=$time; Sequence=$observations.Count; Project=$project; Model=$model; Provider=$provider; Total=$totals; Last=$last })
                 }
                 $filesScanned++
             } catch { $readErrors++ }
@@ -134,8 +139,8 @@ function Get-CodexUsage([string]$CodexHome, [int]$Days, [string]$PricePath, [dat
         if ($null -eq $delta -or $entry.At.LocalDateTime -lt $start -or $entry.At -gt $Now -or ($delta.Input + $delta.Cache + $delta.Output) -eq 0) { continue }
         $day = $entry.At.LocalDateTime.ToString('yyyy-MM-dd'); $modelName = if ($entry.Model) { $entry.Model } else { '未知模型' }
         $providerName = if ($entry.Provider) { $entry.Provider } else { '未标注' }
-        $key = $day + "`n" + $modelName + "`n" + $providerName
-        if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Date=$day; Source='Codex'; Model=$modelName; Provider=$providerName; Input=[long]0; Cache=[long]0; CacheWrite=[long]0; Output=[long]0; EstimatedUSD=[double]0; UnpricedTokens=[long]0 } }
+        $key = $day + "`n" + $modelName + "`n" + $providerName + "`n" + $entry.Project
+        if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Date=$day; Source='Codex'; Project=$entry.Project; Model=$modelName; Provider=$providerName; Input=[long]0; Cache=[long]0; CacheWrite=[long]0; Output=[long]0; EstimatedUSD=[double]0; UnpricedTokens=[long]0 } }
         $group = $groups[$key]; $group.Input += $delta.Input; $group.Cache += $delta.Cache; $group.Output += $delta.Output
         $price = Get-CachedUsagePrice $PriceLookup $entry.Model $entry.Provider
         if ($null -eq $price) { $group.UnpricedTokens += $delta.Input + $delta.Cache + $delta.Output }
@@ -178,6 +183,7 @@ function Get-ClaudeUsage([string]$UserDirectory, [int]$Days, [string]$PricePath,
                     $id = ([string]$id).Trim()
                     if ($id.StartsWith('session:', [StringComparison]::OrdinalIgnoreCase)) { $id = $id.Substring(8).Trim() }
                     if (-not $id) { $id = $file.FullName + ':' + $lineNumber }
+                    $project = [string](Get-Field $row 'cwd')
                     $requestKey = $model + [char]0 + $id
                     # Anchor to the earliest valid usage report, even if the update
                     # arrives after midnight or the files are enumerated in reverse.
@@ -195,10 +201,11 @@ function Get-ClaudeUsage([string]$UserDirectory, [int]$Days, [string]$PricePath,
                         $values.cache_read_input_tokens = [math]::Max($values.cache_read_input_tokens, $old.Cache)
                         $values.cache_creation_input_tokens = [math]::Max($values.cache_creation_input_tokens, $old.CacheWrite)
                         $values.output_tokens = [math]::Max($values.output_tokens, $old.Output)
+                        if ($old.Project -and (-not $project -or $old.At -le $at)) { $project = $old.Project }
                         if ($old.At -lt $at) { $at = $old.At }
                         $total = $values.input_tokens + $values.cache_read_input_tokens + $values.cache_creation_input_tokens + $values.output_tokens
                     }
-                    $requests[$requestKey] = [pscustomobject]@{ At=$at; Model=$model; Input=$values.input_tokens; Cache=$values.cache_read_input_tokens; CacheWrite=$values.cache_creation_input_tokens; Output=$values.output_tokens; Total=$total }
+                    $requests[$requestKey] = [pscustomobject]@{ At=$at; Project=$project; Model=$model; Input=$values.input_tokens; Cache=$values.cache_read_input_tokens; CacheWrite=$values.cache_creation_input_tokens; Output=$values.output_tokens; Total=$total }
                 }
                 $filesScanned++
             } catch { $readErrors++ }
@@ -206,8 +213,8 @@ function Get-ClaudeUsage([string]$UserDirectory, [int]$Days, [string]$PricePath,
     }
     $groups = @{}
     foreach ($entry in $requests.Values) {
-        $day = $entry.At.LocalDateTime.ToString('yyyy-MM-dd'); $key = $day + "`n" + $entry.Model
-        if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Date=$day; Source='Claude Code'; Model=$entry.Model; Provider='未标注'; Input=[long]0; Cache=[long]0; CacheWrite=[long]0; Output=[long]0; EstimatedUSD=[double]0; UnpricedTokens=[long]0 } }
+        $day = $entry.At.LocalDateTime.ToString('yyyy-MM-dd'); $key = $day + "`n" + $entry.Model + "`n" + $entry.Project
+        if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Date=$day; Source='Claude Code'; Project=$entry.Project; Model=$entry.Model; Provider='未标注'; Input=[long]0; Cache=[long]0; CacheWrite=[long]0; Output=[long]0; EstimatedUSD=[double]0; UnpricedTokens=[long]0 } }
         $group = $groups[$key]; $group.Input += $entry.Input; $group.Cache += $entry.Cache; $group.CacheWrite += $entry.CacheWrite; $group.Output += $entry.Output
         $price = Get-CachedUsagePrice $PriceLookup $entry.Model ''
         if ($null -eq $price -or ($entry.CacheWrite -gt 0 -and $null -eq $price.CacheWrite)) { $group.UnpricedTokens += $entry.Total }
@@ -430,4 +437,21 @@ function Get-CCSwitchUsage([string]$UserDirectory, [int]$Days, [datetimeoffset]$
         else { $group.UnpricedTokens += $total }
     }
     return [pscustomobject]@{ Rows=@($groups.Values | Sort-Object Date,Source,Model,Provider); FilesScanned=1; ReadErrors=0; Present=$true; Truncated=$truncated; Invalid=$invalid }
+}
+
+# Group already priced observations without rereading logs or combining provider rates.
+function Get-UsageBreakdown([object[]]$Rows, [ValidateSet('Date','Project','Model','Provider','Source')][string]$Field) {
+    $groups = @{}
+    foreach ($row in $Rows) {
+        $property = $row.PSObject.Properties[$Field]
+        $label = if ($property -and $property.Value) { [string]$property.Value } else { '未标注' }
+        if (-not $groups.ContainsKey($label)) {
+            $groups[$label] = [pscustomobject]@{
+                Label=$label; Input=0L; Cache=0L; CacheWrite=0L; Output=0L; EstimatedUSD=0.0; UnpricedTokens=0L
+            }
+        }
+        $group = $groups[$label]
+        foreach ($key in 'Input','Cache','CacheWrite','Output','EstimatedUSD','UnpricedTokens') { $group.$key += $row.$key }
+    }
+    $groups.Values | Sort-Object Label
 }

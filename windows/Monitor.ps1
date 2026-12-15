@@ -30,7 +30,7 @@ function Read-SharedLines([string]$Path, [int]$MaxBytes = 524288, [bool]$Tail = 
     }
 }
 
-function Convert-CodexSession([string]$Path, [bool]$FullScan = $false) {
+function Convert-CodexSession([string]$Path) {
     $first = @(Read-SharedLines $Path 1048576 $false)
     if ($first.Count -eq 0 -or -not $first[0]) { return $null }
     try { $meta = $first[0] | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
@@ -43,10 +43,23 @@ function Convert-CodexSession([string]$Path, [bool]$FullScan = $false) {
     if (-not $id) { $id = [IO.Path]::GetFileNameWithoutExtension($Path) }
     $session = [ordered]@{ Id = $id; Source = 'Codex'; Path = $Path; Project = (Get-Field $metadata 'cwd'); Model = $null; State = 'unknown'; Phase = ''; Updated = [datetimeoffset]::MinValue; Started = $null; OutputTokens = $null; OutputScope = $null; TurnId = $null }
     $pending = @{}; $nativeUsage = $false
-    if ($FullScan) {
-        if (-not ('TokcatCodexLogReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CodexLogReader.cs') }
-        $lines = [TokcatCodexLogReader]::Read($Path)
-    } else { $lines = @(Read-SharedLines $Path) }
+    if (-not ('TokcatCodexLogReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CodexLogReader.cs') }
+    $length = (Get-Item -LiteralPath $Path).Length
+    $start = 0L
+    if ($length -gt 524288) {
+        # A late end for an older turn may be the only event after a large image.
+        # Replay from the latest actual start, using the same snapshot boundary.
+        $offset = [TokcatCodexLogReader]::FindLast($Path, $length, '"task_started"', {
+            param($json)
+            try { $row = ConvertFrom-Json -InputObject $json -ErrorAction Stop } catch { return $false }
+            $time = [datetimeoffset]::MinValue
+            return (Get-Field $row 'type') -eq 'event_msg' -and
+                (Get-Field (Get-Field $row 'payload') 'type') -eq 'task_started' -and
+                [datetimeoffset]::TryParse([string](Get-Field $row 'timestamp'), [ref]$time)
+        })
+        if ($offset -gt 0) { $start = $offset }
+    }
+    $lines = [TokcatCodexLogReader]::Read($Path, $start, $length)
     foreach ($line in $lines) {
         if (-not $line.Trim()) { continue }
         try { $record = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
@@ -98,7 +111,6 @@ function Convert-CodexSession([string]$Path, [bool]$FullScan = $false) {
             }
         }
     }
-    if ($session.State -eq 'unknown' -and -not $FullScan -and (Get-Item -LiteralPath $Path).Length -gt 524288) { return Convert-CodexSession $Path $true }
     if ($session.State -eq 'unknown') { $session.Updated = [datetimeoffset]([IO.File]::GetLastWriteTimeUtc($Path)); $session.Phase = '日志中没有可读取的状态事件' }
     return [pscustomobject]$session
 }
@@ -174,24 +186,26 @@ function Get-CodexRouteId([string]$Json) {
 }
 
 # Runs in a dedicated worker. A slow log scan must not block the short viewing timer.
-function Get-CodexReadState([string]$CodexHome, [string[]]$ThreadIds, [long]$Window) {
+function Get-CodexReadState([string]$CodexHome, [string[]]$ThreadIds, [long]$Window, [long]$VisibleWindow=$Window) {
     $sampledAt = [datetimeoffset]::UtcNow
     $route = $null
-    if ($Window) { $route = Get-CodexRouteId ([TokcatWorkCatalog]::ReadCodexRoute($CodexHome)) }
+    if ($VisibleWindow) { $route = Get-CodexRouteId ([TokcatWorkCatalog]::ReadCodexRoute($CodexHome)) }
     $receipts = [TokcatWorkCatalog]::ReadCodexReceipts($CodexHome, $ThreadIds)
-    return [pscustomobject]@{ Window=$Window; Route=$route; Receipts=$receipts; SampledAt=$sampledAt }
+    return [pscustomobject]@{ Window=$Window; VisibleWindow=$VisibleWindow; Route=$route; Receipts=$receipts; SampledAt=$sampledAt }
 }
 
-function Receive-CodexReadState($Reader, [string]$CodexHome, [string[]]$ThreadIds, [long]$Window, [datetimeoffset]$Now) {
+function Receive-CodexReadState($Reader, [string]$CodexHome, [string[]]$ThreadIds, [long]$Window, [datetimeoffset]$Now, [long]$VisibleWindow=$Window) {
     # Never reuse a previous result when a query fails or the UI has been asleep.
     try { $sample = Receive-AgentSnapshot $Reader } catch { $sample = $null }
-    if (-not $Reader.Handle -and ($Window -or $ThreadIds.Count)) {
+    if (-not $Reader.Handle -and ($VisibleWindow -or $ThreadIds.Count)) {
         $Reader.Worker.Commands.Clear(); $Reader.Worker.Streams.Error.Clear()
-        [void]$Reader.Worker.AddCommand('Get-CodexReadState').AddParameter('CodexHome',$CodexHome).AddParameter('ThreadIds',$ThreadIds).AddParameter('Window',$Window)
+        [void]$Reader.Worker.AddCommand('Get-CodexReadState').AddParameter('CodexHome',$CodexHome).AddParameter('ThreadIds',$ThreadIds).AddParameter('Window',$Window).AddParameter('VisibleWindow',$VisibleWindow)
         $Reader.Handle = $Reader.Worker.BeginInvoke()
     }
     if (-not $sample -or $sample.SampledAt -gt $Now -or ($Now-$sample.SampledAt).TotalSeconds -gt 1) { return $null }
-    if ($sample.Window -ne $Window) { $sample.Window = 0; $sample.Route = $null }
+    if ($sample.Window -ne $Window -or $sample.VisibleWindow -ne $VisibleWindow) {
+        $sample.Window = 0; $sample.VisibleWindow = 0; $sample.Route = $null
+    }
     return $sample
 }
 
@@ -536,6 +550,7 @@ function Convert-CodexQuotaEvent($Record) {
 }
 
 function Get-CodexQuota([string]$CodexHome) {
+    if (-not ('TokcatCodexLogReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CodexLogReader.cs') }
     $latest = $null; $seen = @{}
     foreach ($folder in @('sessions','archived_sessions')) {
         $directory = Join-Path $CodexHome $folder
@@ -550,11 +565,14 @@ function Get-CodexQuota([string]$CodexHome) {
                     $meta = $first[0] | ConvertFrom-Json -ErrorAction Stop
                     $provider = Get-Field (Get-Field $meta 'payload') 'model_provider'
                     if (-not $provider -or $provider -eq 'openai') {
-                        foreach ($line in @(Read-SharedLines $file.FullName)) {
-                            if (-not $line.Contains('"rate_limits"')) { continue }
-                            try { $record = $line | ConvertFrom-Json -ErrorAction Stop; $candidate = Convert-CodexQuotaEvent $record } catch { continue }
-                            if ($candidate -and ($null -eq $snapshot -or $candidate.ObservedAt -gt $snapshot.ObservedAt)) { $snapshot = $candidate }
-                        }
+                        $match = @{ Snapshot=$null }
+                        [void][TokcatCodexLogReader]::FindLast($file.FullName, $file.Length, '"rate_limits"', {
+                            param($json)
+                            try { $match.Snapshot = Convert-CodexQuotaEvent (ConvertFrom-Json -InputObject $json -ErrorAction Stop) }
+                            catch { return $false }
+                            return $null -ne $match.Snapshot
+                        })
+                        $snapshot = $match.Snapshot
                     }
                     $script:quotaCache[$file.FullName] = @{ Length=$file.Length; Modified=$file.LastWriteTimeUtc; Snapshot=$snapshot }
                 }

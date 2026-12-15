@@ -145,6 +145,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var applicationLauncherEnabled: Bool
     public var applicationLauncherShortcut: LauncherShortcut
     public var applicationLauncherSkin: LauncherSkin
+    public var skydiveEnabled: Bool
 
 
     public var desktopPetDockPosition: PetDockPosition
@@ -220,6 +221,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         applicationLauncherEnabled: Bool = true,
         applicationLauncherShortcut: LauncherShortcut = .controlSpace,
         applicationLauncherSkin: LauncherSkin = .classic,
+        skydiveEnabled: Bool = true,
         desktopPetDockPosition: PetDockPosition = .bottomRight,
         desktopCompanionAppearance: CompanionAppearance = .biti,
         desktopCompanionHeadDisplay: CompanionHeadDisplay = .activityTicker,
@@ -251,6 +253,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.applicationLauncherEnabled = applicationLauncherEnabled
         self.applicationLauncherShortcut = applicationLauncherShortcut
         self.applicationLauncherSkin = applicationLauncherSkin
+        self.skydiveEnabled = skydiveEnabled
         self.desktopPetDockPosition = desktopPetDockPosition.fixedPosition
         self.desktopCompanionAppearance = desktopCompanionAppearance
         self.desktopCompanionHeadDisplay = desktopCompanionHeadDisplay
@@ -375,7 +378,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case compactAIMenuBar, notifyAgentEvents, protectConcurrentReminders
-        case applicationLauncherEnabled, applicationLauncherShortcut, applicationLauncherSkin
+        case applicationLauncherEnabled, applicationLauncherShortcut, applicationLauncherSkin, skydiveEnabled
         case showCPU, showMemory, showNetwork, showThermal, showGPU
         case menuBarMetricColumns
         case menuBarShowCPU, menuBarShowMemory, menuBarShowNetwork, menuBarShowTokenRate, menuBarShowThermal, menuBarShowGPU
@@ -405,6 +408,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let shortcut = try? container.decode(LauncherShortcut.self, forKey: .applicationLauncherShortcut)
         if let shortcut, shortcut.isValid { applicationLauncherShortcut = shortcut }
         else { applicationLauncherShortcut = .controlSpace }
+        skydiveEnabled = try container.decodeIfPresent(Bool.self, forKey: .skydiveEnabled) ?? true
         applicationLauncherSkin = (try? container.decode(LauncherSkin.self, forKey: .applicationLauncherSkin)) ?? .classic
         desktopPetDockPosition = (try container.decodeIfPresent(PetDockPosition.self, forKey: .desktopPetDockPosition) ?? .bottomRight).fixedPosition
         desktopCompanionAppearance = try container.decodeIfPresent(CompanionAppearance.self, forKey: .desktopCompanionAppearance) ?? .biti
@@ -505,6 +509,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         try container.encode(showDesktopPet, forKey: .showDesktopPet)
         try container.encode(applicationLauncherEnabled, forKey: .applicationLauncherEnabled)
         try container.encode(applicationLauncherShortcut, forKey: .applicationLauncherShortcut)
+        try container.encode(skydiveEnabled, forKey: .skydiveEnabled)
         try container.encode(applicationLauncherSkin, forKey: .applicationLauncherSkin)
         try container.encode(desktopPetDockPosition, forKey: .desktopPetDockPosition)
         try container.encode(desktopCompanionAppearance, forKey: .desktopCompanionAppearance)

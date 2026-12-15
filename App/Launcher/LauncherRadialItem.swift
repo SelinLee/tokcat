@@ -5,7 +5,7 @@ struct LauncherRadialItem: Identifiable {
     enum Action {
         case application(LauncherApplication), file(LauncherFileAction, URL), web(LauncherWebRequest)
         case task(AgentTaskRecord)
-        case settings, terminal, command(LauncherCustomCommand), calculation
+        case settings, terminal, skydive, command(LauncherCustomCommand), calculation
         case translate, definition, webTranslations
     }
 
@@ -45,6 +45,10 @@ extension ApplicationLauncherController {
         }
         if isTranslationMode || (prefersWebTranslation && dictionaryInput != nil) {
             return radialTranslationItems
+        }
+        if let request = skydiveRequest {
+            return [.init(id: "skydive", title: request.title, detail: request.instruction,
+                          symbol: "sparkles", action: .skydive)]
         }
         if isTerminalMode {
             guard terminalCommand?.isEmpty == false else { return [] }
@@ -94,7 +98,7 @@ extension ApplicationLauncherController {
     }
 
     private var radialSearchItem: LauncherRadialItem? {
-        guard hasQuery, taskSearch == nil, fileURL == nil else { return nil }
+        guard hasQuery, taskSearch == nil, skydiveRequest == nil, fileURL == nil else { return nil }
         let engine = defaultSearchEngine ?? LauncherWebShortcut.defaults[0]
         let content = (translationInput?.text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let request = engine.request(for: content) else { return nil }
@@ -133,6 +137,7 @@ extension ApplicationLauncherController {
         case .web(let request): openWebRequest(request)
         case .settings: openSettings()
         case .terminal: executeTerminalCommand()
+        case .skydive: executeSkydive()
         case .command(let command): executeCustomCommand(command)
         case .calculation: copyCalculationResult()
         case .translate: revealDictionaryDefinition()

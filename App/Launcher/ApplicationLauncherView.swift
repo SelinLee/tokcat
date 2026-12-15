@@ -94,6 +94,11 @@ struct ApplicationLauncherView: View {
                     }
                 } else if controller.isTranslationMode {
                     translationContent
+                } else if let request = controller.skydiveRequest {
+                    actionRow(icon: "sparkles", title: request.title,
+                              detail: request.instruction.isEmpty ? "在 sky 后加空格和指令，可直接发送" : request.instruction) {
+                        controller.executeSkydive()
+                    }
                 } else if let command = controller.customCommand {
                     actionRow(icon: command.action == .emptyTrash ? "trash" : command.action == .quitApplications ? "power" : "terminal",
                               title: command.displayName,
@@ -224,6 +229,7 @@ struct ApplicationLauncherView: View {
             if controller.showsDictionaryDefinition { return "   ↩ 复制释义    esc 收起" }
             return controller.translationRequests.isEmpty ? "esc 收起" : "   ↩ 网页翻译    esc 收起"
         }
+        if let request = controller.skydiveRequest { return "   ↩ \(request.title)    esc 收起" }
         if controller.customCommand != nil { return "   ↩ 执行命令    esc 收起" }
         if controller.webRequest != nil { return "   ↩ 打开网页    esc 收起" }
         if controller.suggestedSearch != nil { return "   ↩ 搜索    esc 收起" }

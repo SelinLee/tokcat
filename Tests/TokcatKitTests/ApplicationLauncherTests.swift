@@ -56,10 +56,12 @@ final class ApplicationLauncherTests: XCTestCase {
     func testShortcutDefaultsCustomRoundTripAndLegacySettings() throws {
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
         XCTAssertTrue(legacy.applicationLauncherEnabled)
+        XCTAssertTrue(legacy.skydiveEnabled)
         XCTAssertEqual(legacy.applicationLauncherShortcut, .controlSpace)
         XCTAssertEqual(LauncherShortcut.controlSpace.title, "⌃ Space")
         var settings = legacy
         settings.applicationLauncherEnabled = false
+        settings.skydiveEnabled = false
         settings.applicationLauncherShortcut = LauncherShortcut(keyCode: 35,
             modifiers: LauncherShortcut.command | LauncherShortcut.shift, key: "P")
         XCTAssertTrue(settings.applicationLauncherShortcut.isValid)

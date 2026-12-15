@@ -84,6 +84,32 @@ try {
     )
     [IO.File]::WriteAllText($longLog, ($longRows -join "`n") + "`n", (New-Object Text.UTF8Encoding($false)))
     Assert-Equal (Convert-CodexSession $longLog).State 'waiting' 'long log recovers the turn start and skips oversized record'
+    # The only end visible in a 512 KiB tail belongs to an earlier turn.
+    $late='{"timestamp":"2026-10-28T01:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"old"}}'
+    [IO.File]::AppendAllText($longLog, $late + "`n")
+    $active=Convert-CodexSession $longLog
+    Assert-Equal $active.State 'waiting' 'a late old end cannot complete the current image turn'
+    Assert-Equal $active.TurnId 'long-turn' 'recover turn identity before large input'
+    Assert-Equal $active.Started ([datetimeoffset]'2026-10-28T01:00:00Z') 'original start time survives recovery'
+    $seenImage=@{}; $unreadImage=@{}; $imageLaunch=$active.Started
+    Update-ReminderStates @($active) $seenImage $unreadImage $false $imageLaunch
+    $end=$late.Replace('"old"','"long-turn"')
+    [IO.File]::AppendAllText($longLog, $end + "`n" + $largePadding + "`n" + $longRows[1])
+    $finishedImage=Convert-CodexSession $longLog
+    Assert-Equal $finishedImage.State 'completed' 'large trailing output and unfinished start cannot revive a turn'
+    Assert-Equal $finishedImage.TurnId 'long-turn' 'completion matches recovered turn'
+    Assert-Equal @(Get-NewSessionAlerts @($finishedImage) $seenImage $true $imageLaunch).Count 1 'live completion alerts once'
+    Update-ReminderStates @($finishedImage) $seenImage $unreadImage $true $imageLaunch
+    Assert-Equal @(Get-NewSessionAlerts @($finishedImage) $seenImage $true $imageLaunch).Count 0 'replay does not alert twice'
+    $restartUnread=@{}
+    Restore-Reminders @($finishedImage) @{} $restartUnread @{ 'Codex:long'=[pscustomobject]@{ State='completed'; Updated=$finishedImage.Updated; TurnId='old' } }
+    Update-ReminderStates @($finishedImage) @{} $restartUnread $false $imageLaunch
+    Assert-Equal $restartUnread.Count 0 'restart drops the stale dot without a new historical alert'
+
+    # Split a valid start across reverse blocks, with a misleading nested marker after it.
+    $padding='{"type":"ignored","payload":{"type":"task_started"},"data":"' + ('x' * 65320) + '"}'
+    [IO.File]::WriteAllText($longLog, (@($longRows[0],$largePadding,$longRows[1],$padding,$late) -join "`n") + "`n")
+    Assert-Equal (Convert-CodexSession $longLog).State 'running' 'only a real event can anchor a split turn'
     # Keep the later session-list test scoped to its original single fixture.
     Remove-Item -LiteralPath $longLog -Force
     $usageLog = Join-Path $sessions 'rollout-usage.jsonl'
@@ -217,6 +243,16 @@ INSERT INTO thread_read_receipts VALUES('work:other',NULL,'r1','Turn-A');
         Assert-Equal $sample.Route $null 'window change discards an in-flight route'
         Assert-Equal $sample.Receipts[$threadA] 'Turn-A' 'independent receipt survives a window change'
         Assert-Equal ($readWorker.Handle.AsyncWaitHandle.WaitOne(10000)) $true 'last sample finishes'
+        $null = Receive-CodexReadState $readWorker $workRoot $requested 0 ([datetimeoffset]::UtcNow) 43
+        Assert-Equal ($readWorker.Handle.AsyncWaitHandle.WaitOne(10000)) $true 'visible window sample finishes'
+        $sample = Receive-CodexReadState $readWorker $workRoot $requested 0 ([datetimeoffset]::UtcNow) 43
+        Assert-Equal $sample.Route $threadA 'read route when other windows are hidden'
+        Assert-Equal $sample.Window 0 'hidden windows prevent unconfirmed acknowledgements'
+        Assert-Equal $sample.VisibleWindow 43 'preserve visible foreground identity'
+        Assert-Equal ($readWorker.Handle.AsyncWaitHandle.WaitOne(10000)) $true 'visible resample finishes'
+        $sample = Receive-CodexReadState $readWorker $workRoot $requested 0 ([datetimeoffset]::UtcNow) 44
+        Assert-Equal $sample.Route $null 'changing visible windows invalidates a pending route'
+        Assert-Equal ($readWorker.Handle.AsyncWaitHandle.WaitOne(10000)) $true 'switched sample finishes'
         $sample = Receive-CodexReadState $readWorker $workRoot @() 0 ([datetimeoffset]::UtcNow.AddSeconds(5))
         Assert-Equal $sample $null 'discard delayed samples after sleep'
     } finally { Close-AgentSnapshotReader $readWorker }
@@ -421,6 +457,7 @@ INSERT INTO thread_read_receipts VALUES('work:other',NULL,'r1','Turn-A');
         ('{"type":"event_msg","timestamp":"' + $quotaNow.AddSeconds(1).ToString('o') + '","payload":{"type":"token_count","rate_limits":{"limit_id":"other","primary":{"used_percent":99,"window_minutes":300}}}}')
     )
     [IO.File]::WriteAllText($quotaFile, ($quotaRows -join "`n") + "`n", (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::AppendAllText($quotaFile, $largePadding + "`n" + $quotaRows[1].Replace('":25,','":90,'))
     $quota = Get-CodexQuota $quotaRoot
     Assert-Equal $quota.FiveHour.Remaining 75 'Codex quota remaining'
     Assert-Equal (Format-CodexQuota $quota $quotaNow) '5h 75% / 周 —' 'expired quota remains unavailable'
