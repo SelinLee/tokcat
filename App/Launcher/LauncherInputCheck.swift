@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Combine
 import SwiftUI
 import TokcatKit
 
@@ -23,6 +24,7 @@ enum LauncherInputCheck {
         let chrome = LauncherApplication(url: URL(fileURLWithPath: "/Applications/Chrome.app"), name: "Google Chrome")
         var openedURLs: [URL] = []
         var revealedURLs: [URL] = []
+        var skyInstructions: [String] = []
         let historyStore = LauncherHistoryStore(defaults: defaults)
         let history = LauncherHistory(entries: [
             LauncherHistoryEntry(text: "微信", application: wechat),
@@ -36,6 +38,7 @@ enum LauncherInputCheck {
             webShortcutStore: LauncherWebShortcutStore(defaults: defaults),
             translationStore: LauncherTranslationStore(defaults: defaults),
             usageStore: usageStore, dictionaryLookup: { _ in nil },
+            sendToSkydive: { skyInstructions.append($0) },
             revealInFinder: { revealedURLs.append($0) },
             openURL: { openedURLs.append($0); return true })
         controller.configurePreview(applications: [wechat, weibo, chrome], query: "", skin: skin)
@@ -194,6 +197,30 @@ enum LauncherInputCheck {
         func pressReturn() {
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         }
+        let beforeSky = historyStore.load()
+        for text in ["sky", "SKY  整理  桌面"] {
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: notFound)
+            settle()
+            precondition(controller.skydiveRequest != nil && controller.suggestedSearch == nil
+                         && controller.results.isEmpty && controller.webRequest == nil && controller.dictionaryInput == nil)
+            if skin == .radial { precondition(controller.radialItems.map(\.id) == ["skydive"]) }
+            pressReturn()
+            settle()
+        }
+        precondition(skyInstructions == ["", "整理  桌面"] && openedURLs.isEmpty && historyStore.load() == beforeSky)
+        let preferences = CurrentValueSubject<AppSettings, Never>(
+            AppSettings(applicationLauncherEnabled: false, applicationLauncherSkin: skin, skydiveEnabled: false))
+        controller.start(settings: preferences.eraseToAnyPublisher())
+        precondition(controller.skydiveRequest == nil)
+        preferences.value.skydiveEnabled = true
+        precondition(controller.skydiveRequest != nil)
+        precondition(controller.saveCustomCommands([.init(keyword: "sky", script: "pwd")]) == nil)
+        precondition(controller.hasSkydiveKeywordConflict && controller.skydiveRequest == nil)
+        precondition(controller.saveCustomCommands([]) == nil)
+        precondition(controller.skydiveRequest != nil)
+        controller.stop()
+        print("Verified \(skin) Skydive routing, history isolation and opt-out")
         enterPath(file.path, actions: [.finder, .defaultApp])
         pressReturn()
         precondition(revealedURLs.map(\.path) == [file.path] && openedURLs.isEmpty)

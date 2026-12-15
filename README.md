@@ -71,6 +71,8 @@ Press **Control + Space** for a compact rounded input field. Matches or results 
 | `sqrt(9)+2^3` | See the result `11` live | Copy the result |
 | `tran+hello` / `tran hello` | Show a system dictionary definition for a word; offer web translators for phrases or missing entries | Copy the definition or open the selected translator |
 | `> pwd` | Terminal commands | Open Terminal and execute |
+| `sky` | ChatGPT Skydive on macOS | Open the composer |
+| `sky Summarize this page` | Pass the text after the space to Skydive | Send the instruction immediately |
 | `baidu artificial intelligence` | Web search; `google` and `bing` work too | Search in your default browser |
 | `example.com` | Recognize a domain or full HTTP(S) URL | Open the website |
 | `待处理` | Find tasks waiting for an answer or approval and unread failures locally | Open the selected task |
@@ -79,6 +81,8 @@ Press **Control + Space** for a compact rounded input field. Matches or results 
 | `empty` | Editable preset for emptying Trash | Confirm, then empty Trash |
 | `gg` | Editable preset for quitting other apps | Confirm by default, then request quitting |
 
+- **Skydive** works in all three skins. Toggle it in **Settings → General → Skydive**. First set up [Skydive in ChatGPT for Mac](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) and allow tokcat in **System Settings → Privacy & Security → Accessibility**. If both apps use Control + Space, change the Skydive shortcut in ChatGPT.
+- **Sending instructions** uses macOS Accessibility. tokcat checks the target and text before submitting, leaves existing drafts intact, and excludes Skydive requests from launcher history and web search. An enabled custom command or website named `sky` takes precedence. Changes to the ChatGPT interface may affect this integration.
 - **History appears in the input itself:** the latest 50 entries stay on your Mac. Press **↑** in an empty field, then **↑ / ↓** to browse. Each entry replaces the input text so you can edit it or press Return to reuse it.
 - **Frequently used options rank higher:** successful app launches add a bounded frequency boost to text matching, while exact names stay first. Recent use breaks frequency ties. Translation keeps the configured default first and ranks alternatives by frequency. Counts persist locally across restarts, separately from the 50 recent inputs. Clear history and frequency in General settings to reset them. Older versions did not retain counts; accumulation starts after upgrading.
 - **Remembered position:** Classic and Cyber Floating can be dragged by the background or search icon. Reopening or restarting preserves the location; display changes keep it visible.

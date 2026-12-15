@@ -2,6 +2,15 @@ import XCTest
 @testable import TokcatKit
 
 final class LauncherActionsTests: XCTestCase {
+    func testSkydiveRequiresAWholeKeywordAndPreservesLiteralInstructions() {
+        XCTAssertEqual(LauncherSkydiveRequest("  SKY  ")?.instruction, "")
+        XCTAssertEqual(LauncherSkydiveRequest("Sky　 整理  下载文件夹 🐟 ")?.instruction, "整理  下载文件夹 🐟")
+        XCTAssertEqual(LauncherSkydiveRequest("sky\t> echo '$HOME'")?.instruction, "> echo '$HOME'")
+        for text in ["", "sk", "skype", "skydive", "sky.com", "sky+run", "> sky test", "tran sky"] {
+            XCTAssertNil(LauncherSkydiveRequest(text), text)
+        }
+    }
+
     func testSetupAndDefaultCommandValidation() {
         XCTAssertEqual(LauncherInput("  SETUP  "), .settings)
         XCTAssertNil(LauncherConfigurationValidation.error(commands: LauncherCustomCommand.defaults, websites: LauncherWebShortcut.defaults))

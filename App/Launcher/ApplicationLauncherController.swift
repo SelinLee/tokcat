@@ -15,6 +15,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     private struct Preferences: Equatable {
         let enabled: Bool
         let shortcut: LauncherShortcut
+        let skydiveEnabled: Bool
     }
     @Published private(set) var shortcutError: String?
     @Published private(set) var skin: LauncherSkin = .classic
@@ -72,6 +73,9 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     private var enabled = true
     private var shortcut = LauncherShortcut.controlSpace
     private var recordingShortcut = false
+    private var skydiveEnabled = true
+    private var skydiveTask: Task<Void, Never>?
+    private let sendToSkydive: @MainActor (String) async throws -> Void
     private var running = false
     private var pendingApplications: Set<String> = []
     private var scanGeneration = 0
@@ -124,6 +128,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
          translationStore: LauncherTranslationStore = LauncherTranslationStore(),
          usageStore: LauncherUsageStore = LauncherUsageStore(),
          dictionaryLookup: @escaping @Sendable (String) -> String? = { LauncherSystemDictionary.definition(for: $0) },
+         sendToSkydive: @escaping @MainActor (String) async throws -> Void = SkydiveBridge.send,
          revealInFinder: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
          openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
         self.historyStore = historyStore
@@ -141,6 +146,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         self.translationSettings = translationStore.load()
         self.dictionaryLookup = dictionaryLookup
         self.openURL = openURL
+        self.sendToSkydive = sendToSkydive
         self.revealInFinder = revealInFinder
         super.init()
         radialMotion.onSettled = { [weak self] in
@@ -157,6 +163,14 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
 
     var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var hasHistory: Bool { historyCount > 0 || !usage.isEmpty }
+    var hasSkydiveKeywordConflict: Bool {
+        customCommands.contains { $0.enabled && $0.keyword.lowercased() == "sky" }
+            || webShortcuts.contains { $0.enabled && $0.keyword.lowercased() == "sky" }
+    }
+    var skydiveRequest: LauncherSkydiveRequest? {
+        guard skydiveEnabled, let request = LauncherSkydiveRequest(query), !hasSkydiveKeywordConflict else { return nil }
+        return request
+    }
     var terminalCommand: String? {
         if case .terminal(let command) = LauncherInput(query) { return command }
         return nil
@@ -173,7 +187,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         return customCommands.first { $0.enabled && $0.keyword.caseInsensitiveCompare(keyword) == .orderedSame }
     }
     var webRequest: LauncherWebRequest? {
-        guard taskSearch == nil, !isTranslationMode, fileURL == nil else { return nil }
+        guard taskSearch == nil, skydiveRequest == nil, !isTranslationMode, fileURL == nil else { return nil }
         return LauncherWebSearch.request(for: query, shortcuts: webShortcuts)
     }
     var searchEngines: [LauncherWebShortcut] { webShortcuts.filter { $0.isSearch && $0.request(for: "test") != nil } }
@@ -185,7 +199,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     var translationInput: LauncherTranslationInput? { LauncherTranslationInput(query) }
     var isTranslationMode: Bool { translationInput != nil }
     var dictionaryInput: LauncherTranslationInput? {
-        guard taskSearch == nil else { return nil }
+        guard taskSearch == nil, skydiveRequest == nil else { return nil }
         if let input = translationInput { return input }
         guard skin == .radial, hasQuery, !isTerminalMode, !isSettingsMode,
               fileURL == nil, customCommand == nil, webRequest == nil, !isCalculatorMode,
@@ -237,7 +251,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         running = true
         hotKey.onPress = { [weak self] in self?.toggle() }
         subscription = settings
-            .map { Preferences(enabled: $0.applicationLauncherEnabled, shortcut: $0.applicationLauncherShortcut) }
+            .map { Preferences(enabled: $0.applicationLauncherEnabled, shortcut: $0.applicationLauncherShortcut,
+                               skydiveEnabled: $0.skydiveEnabled) }
             .removeDuplicates()
             .sink { [weak self] preferences in self?.apply(preferences) }
         skinSubscription = settings
@@ -276,6 +291,11 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     }
 
     private func apply(_ preferences: Preferences) {
+        if skydiveEnabled != preferences.skydiveEnabled {
+            skydiveEnabled = preferences.skydiveEnabled
+            cancelSkydive()
+            updateResults()
+        }
         enabled = preferences.enabled
         shortcut = preferences.shortcut
         registerHotKey()
@@ -284,6 +304,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     }
 
     func stop() {
+        cancelSkydive()
         running = false
         scanGeneration += 1
         subscription?.cancel()
@@ -319,6 +340,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     }
 
     func show() {
+        cancelSkydive()
         stopRadialTracking()
         radialAnchor = NSEvent.mouseLocation
         radialIsFollowing = true
@@ -469,7 +491,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             taskResults = search.matches(sessions: taskMonitor.sessions, tasks: taskMonitor.tasks,
                                          enabled: taskMonitor.enabledSources)
         } else if !taskResults.isEmpty { taskResults = [] }
-        let hasAction = taskSearch != nil || !fileActions.isEmpty || isTerminalMode || isSettingsMode || isTranslationMode || customCommand != nil || webRequest != nil
+        let hasAction = taskSearch != nil || skydiveRequest != nil || !fileActions.isEmpty || isTerminalMode
+            || isSettingsMode || isTranslationMode || customCommand != nil || webRequest != nil
         calculation = hasAction || recalledApplication != nil ? nil : LauncherCalculator.evaluate(query)
         results = hasQuery && !hasAction && !isCalculatorMode ? index.search(query, usage: usage) : []
         if !hasAction, let historyCursor, history.entries.indices.contains(historyCursor),
@@ -679,6 +702,31 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
                     self.recordUsage(.application(application.id))
                 }
             }
+        }
+    }
+
+    private func cancelSkydive() {
+        skydiveTask?.cancel()
+        skydiveTask = nil
+    }
+
+    func executeSkydive() {
+        guard let request = skydiveRequest, skydiveTask == nil else { return }
+        let requestID = presentationID
+        dismiss(restoreFocus: true)
+        // Keep the instruction out of launcher history, including after a failed handoff.
+        let send = sendToSkydive
+        skydiveTask = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                try await send(request.instruction)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                let message = self.skin == .radial ? error.localizedDescription
+                    : error.localizedDescription.replacingOccurrences(of: "\n", with: " ")
+                self.reportError(message, requestID: requestID)
+            }
+            if !Task.isCancelled { self?.skydiveTask = nil }
         }
     }
 
@@ -925,6 +973,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
                 performFileAction(fileActions[selectedIndex], at: url)
             }
             else if isSettingsMode { openSettings() }
+            else if skydiveRequest != nil { executeSkydive() }
             else if isTerminalMode { executeTerminalCommand() }
             else if isTranslationMode {
                 if showsDictionaryDefinition { copyDictionaryDefinition() }
