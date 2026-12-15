@@ -19,8 +19,6 @@ public final class AgentSessionMonitor {
     private var history = AgentTaskHistory()
     private var taskArchive: SessionArchive<AgentTaskRecord>
     private let codexTitles: CodexSessionTitleReader
-    private let desktopActivity = CodexDesktopActivityReader()
-    private var unattributedCodexActivity: AgentSession?
     private let recentReader: RecentAgentTaskReader
     private let claudeOutputReader = ClaudeOutputReader()
     /// Sources that publish their own state instead of being inferred from logs.
@@ -264,12 +262,6 @@ public final class AgentSessionMonitor {
         history.prune(now: now)
         firstPoll = false
         previousEnabled = enabled
-        unattributedCodexActivity = nil
-        if enabled.contains(.codexCLI), let launch = codexDesktopLaunchedAt,
-           !sessions.values.contains(where: { $0.source == .codexCLI &&
-               ($0.displayState(at: now) == .running || $0.state.isWaiting) }) {
-            unattributedCodexActivity = desktopActivity.read(now: now, launchedAt: launch)
-        }
         save()
         let visible = snapshot(enabled: enabled)
         return PollResult(sessions: visible, alerts: alerts.values.filter {
@@ -444,9 +436,7 @@ public final class AgentSessionMonitor {
     }
 
     public func snapshot(enabled: Set<AgentSource>) -> [AgentSession] {
-        var visible = sessions.values.filter { enabled.contains($0.source) }
-        if enabled.contains(.codexCLI), let unattributedCodexActivity { visible.append(unattributedCodexActivity) }
-        return visible.sorted {
+        sessions.values.filter { enabled.contains($0.source) }.sorted {
             if $0.lastActivityAt != $1.lastActivityAt { return $0.lastActivityAt > $1.lastActivityAt }
             return $0.id < $1.id
         }

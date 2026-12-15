@@ -84,12 +84,11 @@ public struct AgentViewingTracker {
             }
         }
         lastObservation = now
-        // Retained history, expired dots and the desktop activity placeholder
-        // cannot compete with a live reminder for the foreground.
+        // Only visible dots compete with a live reminder for the foreground.
         let foreground = source
         let ambiguous = protectConcurrent && foreground != nil && foreground != .codexCLI &&
             sessions.lazy.filter {
-                $0.source == foreground && !$0.isDesktopActivity && $0.showsMenuBarDot(at: now)
+                $0.source == foreground && $0.showsMenuBarDot(at: now)
             }.prefix(2).count > 1
         var visible: [String: Pending] = [:]
         for session in sessions {

@@ -40,9 +40,6 @@ struct TaskDashboardContent: View {
         _requestedTaskID = requestedTaskID
     }
 
-    private var hasDesktopActivity: Bool {
-        (source == nil || source == .codexCLI) && sessions.contains(where: \.isDesktopActivity)
-    }
     private var pending: [AgentSession] {
         SessionPresentation.visibleTasks(sessions).filter {
             $0.needsAttention && (source == nil || $0.source == source)
@@ -51,7 +48,7 @@ struct TaskDashboardContent: View {
     private var live: [AgentSession] {
         if pendingOnly { return pending }
         return SessionPresentation.visibleTasks(sessions).filter {
-            !$0.isDesktopActivity && !$0.state.isTerminal && $0.showsInTaskMonitorList(at: now)
+            !$0.state.isTerminal && $0.showsInTaskMonitorList(at: now)
                 && (source == nil || $0.source == source)
         }
     }
@@ -151,13 +148,9 @@ struct TaskDashboardContent: View {
                 Spacer()
                 if live.count > 3 { Button(showAllLive ? "收起" : "全部展开") { showAllLive.toggle() }.buttonStyle(.plain).foregroundStyle(.tint).font(.caption) }
             }
-            if !pendingOnly && hasDesktopActivity {
-                Label("Codex 桌面端正在工作，暂无法定位会话。", systemImage: "desktopcomputer")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
             if live.isEmpty && pendingOnly {
                 empty("没有待处理任务", detail: "等待回答、等待授权和未读失败会显示在这里。")
-            } else if live.isEmpty && !hasDesktopActivity {
+            } else if live.isEmpty {
                 empty("当前没有实时任务", detail: "Claude Code、Codex、WorkBuddy、WorkBuddy AI 和 DeepSeek Harness 自动读取本地状态；Claude 详细事件可在设置中启用 hooks。")
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 10)], spacing: 10) {

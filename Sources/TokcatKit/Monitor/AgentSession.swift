@@ -89,16 +89,11 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
     public var unread: Bool = false
     public var outputRate: SessionOutputRate?
 
-    public var isDesktopActivity: Bool {
-        source == .codexCLI && sessionID == CodexDesktopActivityReader.sessionID
-    }
-
     public var needsAttention: Bool {
         state.isWaiting || (state == .failed && unread)
     }
 
     public var projectName: String {
-        if isDesktopActivity { return "Codex 桌面活动" }
         guard let projectPath, !projectPath.isEmpty else { return "未识别项目" }
         return URL(fileURLWithPath: projectPath).lastPathComponent
     }

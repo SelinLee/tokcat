@@ -97,62 +97,25 @@ final class CodexWorkTaskReaderTests: XCTestCase {
         XCTAssertTrue(reader.poll(now: now).allSatisfy { $0.session.state == .unknown })
     }
 
-    func testRendererActivityExpiresAndNewIdleObservationClearsIt() throws {
-        let file = root.appendingPathComponent("scope.json")
-        func sample(_ age: Double, _ stream: Int, _ messages: Int, _ size: Int) -> [String: Any] {
-            ["category": "app_state", "message": "app_state_snapshot",
-             "timestamp": now.addingTimeInterval(-age).timeIntervalSince1970,
-             "data": ["schema_version": 1, "electron_web_contents_id": 1, "thread_count_streaming": stream,
-                      "work_route_message_count": messages, "work_route_text_code_units": size]]
-        }
-        let launch = now.addingTimeInterval(-500)
-        var entries = [sample(35, 1, 8, 100), sample(5, 1, 9, 130)]
-        func writeSamples() throws {
-            try JSONSerialization.data(withJSONObject: ["scope": ["breadcrumbs": entries]]).write(to: file, options: .atomic)
-        }
-        try writeSamples()
-        let reader = CodexDesktopActivityReader(url: file)
-        let activity = try XCTUnwrap(reader.read(now: now, launchedAt: launch))
-        XCTAssertEqual(activity.state, .running)
-        XCTAssertNil(activity.startedAt)
-        XCTAssertNil(activity.codexConversationURL)
-        XCTAssertNil(reader.read(now: now.addingTimeInterval(71), launchedAt: launch))
-        XCTAssertNil(reader.read(now: now, launchedAt: now))
-        entries.append(sample(1, 0, 10, 140))
-        try writeSamples()
-        XCTAssertNil(reader.read(now: now, launchedAt: launch))
-        entries = [sample(35, 1, 8, 100), sample(5, 1, 8, 100)]
-        try writeSamples()
-        XCTAssertEqual(reader.read(now: now, launchedAt: launch)?.state, .running)
-    }
+    func testDesktopActivityOnlyShowsADotForAMatchingWorkConversation() throws {
+        let launch = now.addingTimeInterval(-100)
+        let ms = Int(now.addingTimeInterval(-5).timeIntervalSince1970 * 1000)
+        try execute("""
+            CREATE TABLE active_chat_turns(profile TEXT, account_id TEXT, user_id TEXT, thread_id TEXT, observed_at_ms INTEGER);
+            INSERT INTO active_chat_turns VALUES ('\(NSHomeDirectory())/Library/Application Support/Codex','account','user','\(thread)',\(ms));
+            """)
+        let live = monitor()
+        let unmatched = live.poll(enabled: [.codexCLI], now: now, codexDesktopLaunchedAt: launch)
+        XCTAssertTrue(unmatched.sessions.isEmpty)
+        XCTAssertTrue(unmatched.tasks.isEmpty)
+        XCTAssertTrue(unmatched.alerts.isEmpty)
 
-    func testRendererStreamingWithoutActiveRuntimeDoesNotKeepActivityRunning() throws {
-        let file = root.appendingPathComponent("scope.json")
-        let launch = now.addingTimeInterval(-300)
-        let reader = CodexDesktopActivityReader(url: file)
-        var entries: [[String: Any]] = []
-        func record(age: TimeInterval, withRuntime: Int, withoutRuntime: Int, inFlight: Int) throws {
-            entries.append([
-                "category": "app_state", "message": "app_state_snapshot",
-                "timestamp": now.addingTimeInterval(-age).timeIntervalSince1970,
-                "data": ["schema_version": 1, "electron_web_contents_id": 1,
-                         "thread_count_streaming": withRuntime + withoutRuntime,
-                         "thread_count_streaming_with_active_runtime": withRuntime,
-                         "thread_count_streaming_without_active_runtime": withoutRuntime,
-                         "inflight_turn_count": inFlight]
-            ])
-            try JSONSerialization.data(withJSONObject: ["scope": ["breadcrumbs": entries]])
-                .write(to: file, options: .atomic)
-        }
-
-        try record(age: 60, withRuntime: 1, withoutRuntime: 2, inFlight: 0)
-        XCTAssertEqual(reader.read(now: now, launchedAt: launch)?.state, .running)
-        try record(age: 30, withRuntime: 0, withoutRuntime: 2, inFlight: 0)
-        XCTAssertNil(reader.read(now: now, launchedAt: launch))
-        try record(age: 20, withRuntime: 0, withoutRuntime: 0, inFlight: 1)
-        XCTAssertEqual(reader.read(now: now, launchedAt: launch)?.state, .running)
-        try record(age: 1, withRuntime: 0, withoutRuntime: 2, inFlight: 0)
-        XCTAssertNil(reader.read(now: now, launchedAt: launch))
+        try insert(status: nil, age: 200)
+        let later = now.addingTimeInterval(1)
+        let matched = live.poll(enabled: [.codexCLI], now: later, codexDesktopLaunchedAt: launch)
+        let dots = matched.sessions.filter { $0.showsMenuBarDot(at: later) }
+        XCTAssertEqual(dots.map(\.sessionID), ["work:" + host + ":" + thread])
+        XCTAssertEqual(dots.first?.state, .running)
     }
 
     func testExplicitStatusesAndUnknownCodesNeverInventCompletionOrWaiting() throws {

@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 public extension AgentSession {
-    /// Work conversations and the desktop activity placeholder do not use native thread IDs.
+    /// Work conversations do not use native thread IDs.
     var isNativeCodexThread: Bool {
         source == .codexCLI && sessionID.utf8.count == 36 && UUID(uuidString: sessionID) != nil
     }

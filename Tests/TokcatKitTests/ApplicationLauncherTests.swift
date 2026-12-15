@@ -129,8 +129,7 @@ final class ApplicationLauncherTests: XCTestCase {
         read.sessionID = "read"
         read.unread = false
         let running = session("active", .started)
-        let desktop = session(CodexDesktopActivityReader.sessionID, .started)
-        let sessions = [running, read, wait, failed, desktop]
+        let sessions = [running, read, wait, failed]
         let history = [AgentTaskRecord(session: wait, title: "review"), AgentTaskRecord(session: read)]
         let pending = try XCTUnwrap(LauncherTaskSearch("待处理"))
         let matches = pending.matches(sessions: sessions, tasks: history, enabled: [.codexCLI])
