@@ -9,11 +9,11 @@ Hold **⌘** on Mac or **Ctrl** on Windows, point at an app, and release the key
 
 **[Get for macOS][mac]** · **[Windows preview][win]** · [中文](README.zh-CN.md)
 
-<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=4">
-  <img src="docs/assets/demos/launcher-chrome.gif" alt="Cyber Wheel on macOS. Apps slide along the rings as you type chrome. ↑ recalls ch, ↓ restores chrome, and holding ⌘ lets you point at Google Chrome." width="800" />
+<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=5">
+  <img src="docs/assets/demos/launcher-chrome.gif" alt="Cyber Wheel follows the mouse across a grid, keeping the pointer at its center. Type chrome, use ↑ and ↓ to browse history, then hold ⌘ to aim at Chrome." width="800" />
 </a>
 
-[Setup](#cyber-wheel) · [AI task monitoring](#ai-task-monitoring) · [macOS demo (14s)][demo]
+[Setup](#cyber-wheel) · [AI task monitoring](#ai-task-monitoring) · [macOS demo (17s)][demo]
 
 </div>
 
@@ -325,4 +325,4 @@ Monitoring images use native views with synthetic data and English documentation
 [win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13.1/tokcat-windows-2026.12.13.1.zip
 [win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13.1
 
-[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=4
+[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=5

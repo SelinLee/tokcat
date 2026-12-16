@@ -110,8 +110,8 @@ def main():
     for chapter in ('launcher', 'menubar'):
         frames = work / f'{chapter}-frames'
         if chapter == 'launcher' and args.reuse_launcher:
-            if not (frames / 'frame-0260.png').is_file():
-                raise RuntimeError('No previous light launcher render in the work directory.')
+            if not (frames / 'frame-0356.png').is_file():
+                raise RuntimeError('No previous cursor-following launcher render in the work directory.')
             continue
         if frames.exists():
             shutil.rmtree(frames)

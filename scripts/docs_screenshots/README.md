@@ -35,9 +35,10 @@ python3 scripts/record_launcher_demo.py
 ```
 
 Requires macOS, Xcode, ffmpeg, and Google Chrome in `/Applications` for its icon.
-The renderer works offscreen without opening Chrome, capturing the desktop, or
-moving the pointer. Set `--work-dir` to change the temporary directory from
-`/tmp/tokcat-launcher-demo`. Use `--output` to preview assets outside the repository.
+The renderer draws a simulated pointer offscreen without opening Chrome,
+capturing the desktop, or moving the system pointer. Set `--work-dir` to change
+the temporary directory from `/tmp/tokcat-launcher-demo`. Use `--output` to
+preview assets outside the repository.
 
 Both READMEs loop an 800 × 500 GIF of Cyber Wheel. Clicking it downloads a 30 fps
 MP4 that starts with the same launcher demonstration and fades into the macOS
@@ -50,7 +51,9 @@ in white with soft shadows. Both chapters share the same white backdrop.
 The launcher uses a fixed app catalog, isolated settings, and a sample history
 entry. Use `--reuse-launcher` to reuse rendered launcher frames.
 
-Review the first frame, typing `chrome`, recalling `ch`, restoring `chrome`,
-Command aiming, and the transition to monitoring. Check `typing-states.json`
-for matches and the final selection, and `menubar-frames/states.json` for
-task status timings.
+The opening 3.2 seconds show the wheel following a simulated mouse across a
+fixed grid. The view zooms in for typing. Holding Command locks the wheel in
+place and switches the pointer to the aiming ray. Review these transitions,
+history recall, and the switch to monitoring. Check `typing-states.json` for
+pointer and center coordinates, matches, and the final selection. See
+`menubar-frames/states.json` for task status timings.

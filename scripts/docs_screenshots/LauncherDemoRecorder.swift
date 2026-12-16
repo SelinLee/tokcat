@@ -61,6 +61,67 @@ enum LauncherDemoRecorder {
     static var time: TimeInterval = 0
     static var date: Date { Date(timeIntervalSinceReferenceDate: time) }
 
+    // Leave the grid stationary. The tip of the pointer and the wheel center
+    // share the same point, even while the view zooms in for typing.
+    private static let followFrames = 96
+    private static let restingPoint = CGPoint(x: 548, y: 250)
+
+    private static func ease(_ position: CGFloat) -> CGFloat {
+        let t = max(0, min(1, position))
+        return t * t * (3 - 2 * t)
+    }
+
+    private static func pointer(at frame: Int) -> CGPoint {
+        func sweep(_ start: CGPoint, _ bend: CGPoint, _ end: CGPoint, _ range: ClosedRange<Int>) -> CGPoint {
+            let t = ease(CGFloat(frame - range.lowerBound) / CGFloat(range.upperBound - range.lowerBound))
+            let u = 1 - t
+            return CGPoint(x: u*u*start.x + 2*u*t*bend.x + t*t*end.x,
+                           y: u*u*start.y + 2*u*t*bend.y + t*t*end.y)
+        }
+        let start = CGPoint(x: 606, y: 316)
+        let left = CGPoint(x: 423, y: 178)
+        let right = CGPoint(x: 628, y: 258)
+        if frame < 37 { return sweep(start, CGPoint(x: 458, y: 315), left, 7...33) }
+        if frame < 68 { return sweep(left, CGPoint(x: 590, y: 159), right, 37...64) }
+        return sweep(right, CGPoint(x: 574, y: 358), restingPoint, 68...90)
+    }
+
+    private static func drawPointer(at point: CGPoint, frame: Int, in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        // A short, fading trail makes the direction visible at README scale.
+        for age in (1...10).reversed() {
+            let past = pointer(at: frame - age)
+            guard hypot(past.x - point.x, past.y - point.y) > 22 else { continue }
+            let strength = 1 - CGFloat(age) / 11
+            let radius = 1.2 + 1.8 * strength
+            context.setFillColor(DemoCanvas.teal.withAlphaComponent(0.7 * strength).cgColor)
+            context.fillEllipse(in: CGRect(x: past.x - radius, y: past.y - radius, width: 2 * radius, height: 2 * radius))
+        }
+        context.translateBy(x: point.x, y: point.y)
+        let halo = CGRect(x: -21, y: -21, width: 42, height: 42)
+        context.setFillColor(DemoCanvas.teal.withAlphaComponent(0.09).cgColor)
+        context.fillEllipse(in: halo)
+        context.setStrokeColor(DemoCanvas.teal.withAlphaComponent(0.35).cgColor)
+        context.setLineWidth(1)
+        context.strokeEllipse(in: halo)
+        // Draw a high-contrast arrow with the hotspot at the origin. This
+        // keeps the offscreen demo independent of system cursor preferences.
+        context.move(to: .zero)
+        for p in [CGPoint(x: 1, y: -26), CGPoint(x: 8, y: -19), CGPoint(x: 13, y: -30),
+                  CGPoint(x: 18, y: -28), CGPoint(x: 13, y: -17), CGPoint(x: 23, y: -17)] {
+            context.addLine(to: p)
+        }
+        context.closePath()
+        context.setLineJoin(.round)
+        context.setLineWidth(2)
+        context.setShadow(offset: CGSize(width: 0, height: -1), blur: 3,
+                          color: NSColor.black.withAlphaComponent(0.3).cgColor)
+        context.setStrokeColor(NSColor.white.cgColor)
+        context.setFillColor(NSColor.black.cgColor)
+        context.drawPath(using: .fillStroke)
+    }
+
     static func render(to directory: URL) throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
@@ -93,16 +154,18 @@ enum LauncherDemoRecorder {
             positionStore: LauncherWindowPositionStore(defaults: defaults), commandStore: LauncherCommandStore(defaults: defaults),
             webShortcutStore: LauncherWebShortcutStore(defaults: defaults), translationStore: LauncherTranslationStore(defaults: defaults),
             usageStore: store, dictionaryLookup: { _ in nil }, openURL: { _ in preconditionFailure("Unexpected launch") })
-        let typing = [0: "c", 20: "ch", 42: "chr", 58: "chro", 73: "chrom", 88: "chrome"]
+        let typing = [-followFrames: "c", 20: "ch", 42: "chr", 58: "chro", 73: "chrom", 88: "chrome"]
         let recall = 118, restore = 155, aim = 190
         var snapshots: [[String: Any]] = []
-        for index in 0..<261 {
+        var center = restingPoint
+        for frame in 0..<(followFrames + 261) {
             try autoreleasepool {
-                time = Double(index) / 30
+                let index = frame - followFrames
+                time = Double(frame) / 30
                 if controller.radialMotion.isAnimating { controller.radialMotion.advance() }
                 if let query = typing[index] {
                     controller.configurePreview(applications: apps, query: query, skin: .radial)
-                    if index == 0 { controller.radialMotion.finishImmediately() }
+                    if frame == 0 { controller.radialMotion.finishImmediately() }
                 } else if index == recall || index == restore {
                     precondition(controller.recallHistory(older: index == recall))
                 } else if index == aim {
@@ -115,14 +178,25 @@ enum LauncherDemoRecorder {
                     let current = controller.radialAimVector
                     controller.moveRadialAim(dx: cos(angle) * length - current.x, dy: sin(angle) * length - current.y)
                 }
-                if typing[index] != nil || index == recall || index == restore || index == 260 {
+                let cursor = pointer(at: frame)
+                if controller.radialIsFollowing { center = cursor }
+                let scale = 0.70 + 0.30 * ease(CGFloat(frame - 75) / 21)
+                let size = controller.panelSize
+                let rect = CGRect(x: center.x - size.width * scale / 2, y: center.y - size.height * scale / 2,
+                                  width: size.width * scale, height: size.height * scale)
+                precondition(rect.minX > 250 && rect.maxX < 800 && rect.minY > 0 && rect.maxY < 500)
+                precondition(controller.radialIsFollowing == (index < aim))
+                if index <= 0 || typing[index] != nil || [recall, restore, aim, 260].contains(index) {
                     let titles = controller.radialItems.map(\.title)
                     precondition(titles.first == apps[0].name)
-                    snapshots.append(["frame": index, "query": controller.query, "itemTitles": titles,
+                    snapshots.append(["frame": frame, "query": controller.query, "itemTitles": titles,
+                                      "following": controller.radialIsFollowing, "cursor": [cursor.x, cursor.y],
+                                      "center": [rect.midX, rect.midY], "scale": scale,
                                       "aimIndex": controller.radialAimIndex ?? -1])
                 }
                 let caption: (String, String)
                 switch index {
+                case ..<0: caption = ("Move your mouse.", "The wheel follows your cursor.")
                 case ..<recall: caption = ("Type chrome.", "Matches move as you type.")
                 case ..<restore: caption = ("↑ Recall history", "The last query was “ch”.")
                 case ..<aim: caption = ("↓ Restore draft", "Back to “chrome”.")
@@ -134,11 +208,11 @@ enum LauncherDemoRecorder {
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 2
                 guard let image = renderer.cgImage else { throw CocoaError(.fileWriteUnknown) }
-                let size = controller.panelSize
-                try DemoCanvas.frame(in: directory, index: index, section: "C Y B E R  W H E E L",
+                try DemoCanvas.frame(in: directory, index: frame, section: "C Y B E R  W H E E L",
                                      title: caption.0, detail: caption.1, footer: "⌃ Space  ·  Native macOS") { context in
-                    context.draw(image, in: CGRect(x: 548 - size.width / 2, y: 250 - size.height / 2,
-                                                   width: size.width, height: size.height))
+                    context.interpolationQuality = .high
+                    context.draw(image, in: rect)
+                    if controller.radialIsFollowing { drawPointer(at: cursor, frame: frame, in: context) }
                 }
             }
         }
