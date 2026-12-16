@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Render native menu-bar status and record Cyber Wheel in an isolated documentation build."""
+"""Render a white Cyber Wheel GIF and a launcher + menu-bar MP4 offscreen."""
 import argparse
-import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,93 +12,137 @@ def run(*args, cwd=None):
     subprocess.run([str(arg) for arg in args], cwd=cwd, check=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--work-dir', type=Path, default=Path('/tmp/tokcat-launcher-demo'))
-    parser.add_argument('--output', type=Path, default=ROOT / 'docs/assets/demos')
-    parser.add_argument('--reuse-launcher', action='store_true', help='Reuse the previous Chrome capture in the work directory.')
-    args = parser.parse_args()
-    work = args.work_dir.resolve()
-    if work == ROOT or ROOT in work.parents:
-        parser.error('Use a work directory outside the repository.')
-    work.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / 'Package.swift', work / 'Package.swift')
-    for folder in ('App', 'Sources', 'Tests'):
-        if (work / folder).exists():
-            shutil.rmtree(work / folder)
-        shutil.copytree(ROOT / folder, work / folder)
-    preview = work / 'App/Launcher/LauncherRadialPreview.swift'
-    source = preview.read_text()
-    start = source.index('    static let applications:')
-    end = source.index('\n    static func runLive', start)
-    apps = [('/Applications/Google Chrome.app', 'Google Chrome'),
-            ('/System/Applications/Chess.app', 'Chess'),
-            ('/System/Applications/Calculator.app', 'Calculator'),
-            ('/System/Applications/Calendar.app', 'Calendar'),
-            ('/System/Applications/Contacts.app', 'Contacts'),
-            ('/System/Applications/Clock.app', 'Clock'),
-            ('/System/Applications/Utilities/Console.app', 'Console')]
-    for path, _ in apps:
-        if not Path(path).exists():
-            raise RuntimeError(f'Demo application is missing: {path}')
-    catalog = '    static let applications: [LauncherApplication] = [\n' + ',\n'.join(
-        f'        .init(url: URL(fileURLWithPath: "{path}"), name: "{name}")' for path, name in apps) + '\n    ]\n'
-    source = source[:start] + catalog + source[end:]
-    source = source.replace('NSApp.setActivationPolicy(.accessory)',
-                            'NSApp.setActivationPolicy(.accessory)\n        NSApp.appearance = NSAppearance(named: .darkAqua)', 1)
-    preview.write_text(source)
-    # These substitutions affect only the temporary demo, not the installed app.
-    translations = {'"输入内容…"': '"Type anything…"', '"翻译"': '"Translate"',
-                    '"网页搜索"': '"Search"', '"查询中…"': '"Looking up…"'}
-    for path in (work / 'App/Launcher').glob('*.swift'):
+def prepare_preview(work):
+    """Adapt only the isolated build to a fixed clock and a white backdrop."""
+    launcher = work / 'App/Launcher'
+
+    def replace(filename, old, new):
+        path = launcher / filename
+        source = path.read_text()
+        if source.count(old) != 1:
+            raise RuntimeError(f'Check the demo adaptation in {filename}: {old!r}')
+        path.write_text(source.replace(old, new))
+
+    # Offscreen rendering has no visible panel or display link. Sample the
+    # app's animation at the exact video timestamp instead of wall-clock time.
+    motion = 'LauncherRadialMotion.swift'
+    source = (launcher / motion).read_text()
+    start = source.index('        started = ProcessInfo.processInfo.systemUptime')
+    end = source.index('\n    }', start)
+    replace(motion, source[start:end], '        started = LauncherDemoRecorder.time')
+    replace(motion, 'private func advance()', 'func advance()')
+    replace(motion, 'ProcessInfo.processInfo.systemUptime - started', 'LauncherDemoRecorder.time - started')
+    replace(motion, 'guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else',
+            'guard animated else')
+    controller = 'ApplicationLauncherController.swift'
+    replace(controller, 'animated: panel?.isVisible == true', 'animated: true')
+    replace(controller, 'private func recallHistory(', 'func recallHistory(')
+    replace(controller, 'let start = Date()', 'let start: Date')
+    replace(controller, 'HistoryRoll(previous: query, older: older)',
+            'HistoryRoll(previous: query, older: older, start: LauncherDemoRecorder.date)')
+    replace(controller, '        if let field = searchField {\n            let selection = next',
+            '        radialInputSelection = NSRange(location: query.utf16.count, length: 0)\n'
+            '        if let field = searchField {\n            let selection = next')
+
+    # ImageRenderer has no desktop to sample. Use the wheel's own material
+    # geometry in white instead of an NSVisualEffectView and hidden text field.
+    view = 'LauncherRadialView.swift'
+    source = (launcher / view).read_text()
+    start = source.index('            if reduceTransparency {')
+    end = source.index('\n            }', source.index('LauncherRadialBlur(canvas:', start)) + len('\n            }')
+    replace(view, source[start:end], '''            Color.white
+                .mask { RadialFogView(canvas: canvas, centerRadius: centerBackdropRadius) }
+                .shadow(color: Color(red: 0.02, green: 0.22, blue: 0.25).opacity(0.19), radius: 8, y: 4)''')
+    source = (launcher / view).read_text()
+    start = source.index('            LauncherSearchField(controller:')
+    end = source.index('            if let roll = ', start)
+    source = source[:start] + source[end:]
+    start = source.index('                let frames = ')
+    end = source.index('                    let t = ', start)
+    source = source[:start] + '                Group {\n' + source[end:]
+    (launcher / view).write_text(source.replace('frame.date.timeIntervalSince(roll.start)',
+                                               'LauncherDemoRecorder.date.timeIntervalSince(roll.start)'))
+
+    translations = {'"输入内容…"': '"Type anything…"', '"翻译"': '"Translate"', '"网页搜索"': '"Search"',
+                    '"查询中…"': '"Looking up…"', '"松开执行"': '"Release"'}
+    for path in launcher.glob('*.swift'):
         source = path.read_text()
         for before, after in translations.items():
             source = source.replace(before, after)
         path.write_text(source)
-    shutil.copy2(ROOT / 'scripts/docs_screenshots/MenuBarMotionPreview.swift', work / 'App/MenuBarMotionPreview.swift')
-    entry = work / 'App/TokcatApp.swift'
-    entry.write_text(entry.read_text().replace('#if DEBUG', r'''#if DEBUG
-        if let index = CommandLine.arguments.firstIndex(of: "--preview-readme-menubar-motion"),
-           CommandLine.arguments.count > index + 1 {
-            do { try MenuBarMotionPreview.render(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])) }
-            catch { fatalError("Menu-bar demo failed: \(error)") }
-            return
-        }''', 1))
-    run('swift', 'build', '--product', 'TokcatApp', cwd=work)
-    binary = work / '.build/debug/TokcatApp'
-    frames = work / 'menubar-frames'
-    if frames.exists():
-        shutil.rmtree(frames)
-    run(binary, '--preview-readme-menubar-motion', frames)
-    movie = work / 'launcher-chrome-source.mp4'
-    if args.reuse_launcher:
-        if not movie.is_file():
-            raise RuntimeError('No previous launcher capture exists in the work directory.')
-    else:
-        recorder = work / 'record-launcher'
-        run('swiftc', ROOT / 'scripts/docs_screenshots/LauncherDemoRecorder.swift', '-o', recorder)
-        run(recorder, binary, work, movie)
-    args.output.mkdir(parents=True, exist_ok=True)
-    # Retain 30 fps for the downloadable video, and an autoplaying GIF for GitHub.
-    combined = args.output / 'launcher-chrome.mp4'
-    duration = float(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
-        'format=duration', '-of', 'default=nw=1:nk=1', str(movie)], text=True).strip())
-    intro_duration = sum(stage['frames'] for stage in json.loads((frames / 'states.json').read_text())) / 30
-    ending = intro_duration + duration - 0.6
+    for name in ['MenuBarMotionPreview.swift', 'LauncherDemoRecorder.swift']:
+        shutil.copy2(ROOT / 'scripts/docs_screenshots' / name, work / 'App' / name)
+    # Replace the temporary entry point entirely, so it can never start the app.
+    (work / 'App/TokcatApp.swift').write_text('''import Foundation
+@main
+struct Demo {
+    @MainActor static func main() throws {
+        let directory = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+        switch CommandLine.arguments[1] {
+        case "launcher": try LauncherDemoRecorder.render(to: directory)
+        case "menubar": try MenuBarMotionPreview.render(to: directory)
+        default: fatalError("Unknown demo")
+        }
+    }
+}
+''')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--work-dir', type=Path, default=Path('/tmp/tokcat-launcher-demo'))
+    parser.add_argument('--output', type=Path, default=ROOT / 'docs/assets/demos')
+    parser.add_argument('--reuse-launcher', action='store_true', help='Reuse the last light launcher render.')
+    args = parser.parse_args()
+    work = args.work_dir.resolve()
+    if work == ROOT or ROOT in work.parents:
+        parser.error('Use a work directory outside the repository.')
+    build = work / 'readme-build'
+    build.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / 'Package.swift', build / 'Package.swift')
+    for folder in ('App', 'Sources', 'Tests'):
+        if (build / folder).exists():
+            shutil.rmtree(build / folder)
+        shutil.copytree(ROOT / folder, build / folder)
+    prepare_preview(build)
+    run('swift', 'build', '--product', 'TokcatApp', cwd=build)
+    binary = build / '.build/debug/TokcatApp'
+    for chapter in ('launcher', 'menubar'):
+        frames = work / f'{chapter}-frames'
+        if chapter == 'launcher' and args.reuse_launcher:
+            if not (frames / 'frame-0260.png').is_file():
+                raise RuntimeError('No previous light launcher render in the work directory.')
+            continue
+        if frames.exists():
+            shutil.rmtree(frames)
+        run(binary, chapter, frames)
+    export_demo(work / 'launcher-frames', work / 'menubar-frames', args.output)
+
+
+def export_demo(wheel: Path, status: Path, output: Path):
+    output.mkdir(parents=True, exist_ok=True)
+    duration = len(list(wheel.glob('frame-*.png'))) / 30
     transition = (
-        '[0:v]fps=30,scale=1200:750:flags=lanczos,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[a];'
-        '[1:v]fps=30,scale=1200:750:flags=lanczos,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[b];'
-        '[2:v]fps=30,scale=1200:750:flags=lanczos,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[c];'
-        f'[a][b]xfade=transition=fade:duration=0.3:offset={intro_duration - 0.3:.6f}[mid];'
-        f'[mid][c]xfade=transition=fade:duration=0.3:offset={ending:.6f}[out]')
-    run('ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-framerate', '30',
-        '-i', frames / 'frame-%04d.png', '-i', movie, '-loop', '1', '-framerate', '30',
-        '-t', '0.6', '-i', frames / 'frame-0000.png', '-filter_complex', transition, '-map', '[out]',
-        '-c:v', 'libx264', '-crf', '19', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', combined)
-    run('ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', combined,
-        '-filter_complex', '[0:v]fps=24,scale=960:600:flags=lanczos,split[a][b];[a]palettegen=max_colors=192:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle',
-        '-loop', '0', args.output / 'launcher-chrome.gif')
-    print(f'Menu-bar + launcher demo assets: {args.output}')
+        '[0:v]scale=1200:750:flags=lanczos,format=yuv420p[a];'
+        '[1:v]scale=1200:750:flags=lanczos,format=yuv420p[b];'
+        f'[a][b]xfade=transition=fade:duration=0.3:offset={duration - 0.3:.6f}[out]')
+    run('ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-framerate', '30', '-i', wheel / 'frame-%04d.png',
+        '-framerate', '30', '-i', status / 'frame-%04d.png', '-filter_complex', transition, '-map', '[out]',
+        '-c:v', 'libx264', '-crf', '15', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', output / 'launcher-chrome.mp4')
+    export_loop(wheel, duration, output)
+    print(f'Launcher GIF and launcher + menu-bar MP4: {output}')
+
+
+def export_loop(wheel: Path, duration: float, output: Path):
+    # Return to the opening query during the final hold, before the GIF repeats.
+    loop = (
+        '[0:v]scale=800:500:flags=lanczos,format=gbrp[wheel];'
+        '[1:v]scale=800:500:flags=lanczos,format=gbrp[first];'
+        f'[wheel][first]xfade=transition=fade:duration=0.25:offset={duration - 0.25:.6f},fps=24,split[a][b];'
+        '[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle')
+    run('ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-framerate', '30', '-i', wheel / 'frame-%04d.png',
+        '-loop', '1', '-framerate', '30', '-t', '0.3', '-i', wheel / 'frame-0000.png', '-filter_complex', loop,
+        '-loop', '0', output / 'launcher-chrome.gif')
 
 
 if __name__ == '__main__':

@@ -28,29 +28,29 @@ OCR results, and verify the README image links. Keep real conversations and usag
 screenshots out of these documentation assets.
 
 
-## Menu-bar status and launcher motion demo
+## Cyber Wheel and menu-bar status demo
 
 ```sh
 python3 scripts/record_launcher_demo.py
 ```
 
-Requires macOS 15+, Xcode, ffmpeg, and Google Chrome in `/Applications`. Run with
-Screen Recording and keyboard-event access already available to the recording
-process. The default work directory is `/tmp/tokcat-launcher-demo`; choose another
-with `--work-dir`, and change the asset destination with `--output`.
+Requires macOS, Xcode, ffmpeg, and Google Chrome in `/Applications` for its icon.
+The renderer works offscreen without opening Chrome, capturing the desktop, or
+moving the pointer. Set `--work-dir` to change the temporary directory from
+`/tmp/tokcat-launcher-demo`. Use `--output` to preview assets outside the repository.
 
-The script first renders a compact menu-bar example with native formatters for
-`tok/s` and weekly remaining quota, with no cat icon, and the real task-dot renderer
-with synthetic tasks: running (gold pulse), waiting for input/approval (gold/red flash), completed
-(green), and failed (red). It then fades into a temporary English native launcher
-preview with Chrome and six standard macOS apps, types `chrome` one letter at a
-time, and clears the input. A final fade returns to the opening status scene.
-Only its backdrop and preview windows are captured, without audio or cursor.
-The installed app, its settings, and local conversations are not used. The GIF
-plays in both README headers; clicking it downloads the higher-quality MP4.
+Both READMEs loop an 800 × 500 GIF of Cyber Wheel. Clicking it downloads a 30 fps
+MP4 that starts with the same launcher demonstration and fades into the macOS
+menu bar. The native menu-bar renderer shows `tok/s`, weekly quota remaining, and
+synthetic tasks running, waiting for input or approval, completing, and failing.
 
-Review the beginning, each typing stage, transitions, and the final empty frame
-before publishing. The temporary `typing-states.json` records the real queries and matching result
-titles; `menubar-frames/states.json` records the status chapter timings. Use
-`--reuse-launcher` to rebuild the overview with a previously recorded native
-Chrome capture from the work directory.
+The isolated build uses the app's light appearance and samples the wheel at
+30 fps. With no desktop behind the wheel, the preview draws its ring shapes
+in white with soft shadows. Both chapters share the same white backdrop.
+The launcher uses a fixed app catalog, isolated settings, and a sample history
+entry. Use `--reuse-launcher` to reuse rendered launcher frames.
+
+Review the first frame, typing `chrome`, recalling `ch`, restoring `chrome`,
+Command aiming, and the transition to monitoring. Check `typing-states.json`
+for matches and the final selection, and `menubar-frames/states.json` for
+task status timings.
