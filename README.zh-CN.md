@@ -9,11 +9,11 @@
 
 **[下载 macOS 版][mac]** · **[Windows 预览版][win]** · [English](README.md)
 
-<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=4">
-  <img src="docs/assets/demos/launcher-chrome.gif" alt="macOS 赛博轮盘演示。输入 chrome 时应用图标沿圆弧重排，按 ↑ 回看 ch，按 ↓ 恢复 chrome，再按住 ⌘ 指向 Google Chrome。" width="800" />
+<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=5">
+  <img src="docs/assets/demos/launcher-chrome.gif" alt="赛博轮盘跟随鼠标在网格上移动，指针始终位于圆心。输入 chrome 后，按 ↑ 回看 ch，按 ↓ 恢复 chrome，再按住 ⌘ 指向 Google Chrome。" width="800" />
 </a>
 
-[轮盘设置](#赛博轮盘) · [AI 任务监控](#ai-任务监控) · [macOS 演示（14 秒）][demo]
+[轮盘设置](#赛博轮盘) · [AI 任务监控](#ai-任务监控) · [macOS 演示（17 秒）][demo]
 
 </div>
 
@@ -325,4 +325,4 @@ swift run TokcatApp
 [win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13.1/tokcat-windows-2026.12.13.1.zip
 [win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13.1
 
-[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=4
+[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=5
