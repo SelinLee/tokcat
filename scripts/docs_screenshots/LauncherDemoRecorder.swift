@@ -1,167 +1,150 @@
+#if DEBUG
 import AppKit
-import AVFoundation
-import ScreenCaptureKit
+import SwiftUI
+import TokcatKit
 
-// The only captured windows are our backdrop and the isolated launcher preview.
-final class DemoBackdrop: NSView {
-    override func draw(_ rect: NSRect) {
-        NSGradient(colors: [NSColor(srgbRed: 0.035, green: 0.06, blue: 0.09, alpha: 1),
-                            NSColor(srgbRed: 0.055, green: 0.12, blue: 0.14, alpha: 1)])!.draw(in: bounds, angle: 0)
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: CGRect(x: 300, y: 0, width: bounds.width - 300, height: bounds.height)).addClip()
-        let grid = NSBezierPath()
-        for x in stride(from: 310, to: Int(bounds.width), by: 24) {
-            grid.move(to: CGPoint(x: x, y: 0)); grid.line(to: CGPoint(x: x, y: Int(bounds.height)))
-        }
-        for y in stride(from: 10, to: Int(bounds.height), by: 24) {
-            grid.move(to: CGPoint(x: 300, y: y)); grid.line(to: CGPoint(x: Int(bounds.width), y: y))
-        }
-        NSColor(srgbRed: 0.25, green: 0.52, blue: 0.52, alpha: 0.17).setStroke()
-        grid.lineWidth = 0.5; grid.stroke()
-        NSGraphicsContext.restoreGraphicsState()
-        func label(_ text: String, _ point: CGPoint, _ font: NSFont, _ color: NSColor) {
-            (text as NSString).draw(at: point, withAttributes: [.font: font, .foregroundColor: color])
-        }
-        let mint = NSColor(srgbRed: 0.69, green: 0.93, blue: 0.87, alpha: 1)
-        let muted = NSColor(srgbRed: 0.47, green: 0.66, blue: 0.67, alpha: 1)
-        label("tokcat", CGPoint(x: 38, y: 393), .systemFont(ofSize: 36, weight: .semibold), mint)
-        label("C Y B E R  W H E E L", CGPoint(x: 40, y: 367), .monospacedSystemFont(ofSize: 9, weight: .medium), muted)
-        label("Type chrome.", CGPoint(x: 40, y: 238), .systemFont(ofSize: 23, weight: .medium), mint)
-        label("Matches flow into place.", CGPoint(x: 40, y: 213), .systemFont(ofSize: 12), muted)
-        label("⌃ Space  ·  Native macOS", CGPoint(x: 40, y: 77), .monospacedSystemFont(ofSize: 10, weight: .regular), muted)
-    }
-}
-
+/// Shared artwork for the two chapters. Coordinates are in an 800 × 500 pt canvas.
 @MainActor
-final class RecordingDelegate: NSObject, SCRecordingOutputDelegate {
-    var started = false
-    var finished = false
-    var failure: Error?
-    nonisolated func recordingOutputDidStartRecording(_ output: SCRecordingOutput) {
-        Task { @MainActor in self.started = true }
-    }
-    nonisolated func recordingOutputDidFinishRecording(_ output: SCRecordingOutput) {
-        Task { @MainActor in self.finished = true }
-    }
-    nonisolated func recordingOutput(_ output: SCRecordingOutput, didFailWithError error: Error) {
-        Task { @MainActor in self.failure = error }
-    }
-}
+enum DemoCanvas {
+    static let ink = NSColor(srgbRed: 0.065, green: 0.17, blue: 0.21, alpha: 1)
+    static let teal = NSColor(srgbRed: 0.01, green: 0.40, blue: 0.38, alpha: 1)
+    static let muted = NSColor(srgbRed: 0.29, green: 0.39, blue: 0.44, alpha: 1)
+    static let appearance = NSAppearance(named: .aqua)!
 
-let application = NSApplication.shared
-application.setActivationPolicy(.accessory)
-let screen = NSScreen.screens[0]
-let originalMouse = NSEvent.mouseLocation
-let originalApp = NSWorkspace.shared.frontmostApplication
-let work = URL(fileURLWithPath: CommandLine.arguments[2])
-let movie = URL(fileURLWithPath: CommandLine.arguments[3])
-let stateURL = work.appendingPathComponent("recording-state.json")
-try? FileManager.default.removeItem(at: stateURL)
-try? FileManager.default.removeItem(at: movie)
-let crop = CGRect(x: screen.visibleFrame.midX - 400, y: screen.visibleFrame.midY - 250, width: 800, height: 500)
-let backdrop = NSWindow(contentRect: crop, styleMask: .borderless, backing: .buffered, defer: false)
-backdrop.isReleasedWhenClosed = false; backdrop.isOpaque = true; backdrop.hasShadow = false
-backdrop.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue - 1)
-backdrop.contentView = DemoBackdrop()
-let preview = Process()
-preview.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
-preview.arguments = ["--preview-radial-launcher-live", stateURL.path, "--preview-query", ""]
-FileManager.default.createFile(atPath: work.appendingPathComponent("preview.log").path, contents: nil)
-let log = try FileHandle(forWritingTo: work.appendingPathComponent("preview.log"))
-preview.standardOutput = log; preview.standardError = log
-var exitStatus: Int32 = 0
-func error(_ message: String) -> NSError { NSError(domain: "LauncherDemo", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
-func state() throws -> [String: Any] { try JSONSerialization.jsonObject(with: Data(contentsOf: stateURL)) as! [String: Any] }
-func pause(_ seconds: Double) async throws { try await Task.sleep(for: .seconds(seconds)) }
-func waitFor(_ label: String, _ condition: () -> Bool) async throws {
-    let deadline = Date().addingTimeInterval(6)
-    while Date() < deadline { if condition() { return }; try await pause(0.025) }
-    throw error("Timed out: " + label)
-}
-func key(_ code: CGKeyCode, text: String? = nil) throws {
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == preview.processIdentifier else { throw error("Preview lost focus; no keys sent") }
-    for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
-        if let text { let bytes = Array(text.utf16); event.keyboardSetUnicodeString(stringLength: bytes.count, unicodeString: bytes) }
-        event.post(tap: .cghidEventTap)
+    static func label(_ text: String, at point: CGPoint, size: CGFloat, weight: NSFont.Weight = .regular,
+                      color: NSColor, mono: Bool = false) {
+        (text as NSString).draw(at: point, withAttributes: [
+            .font: mono ? NSFont.monospacedSystemFont(ofSize: size, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight),
+            .foregroundColor: color])
     }
-}
 
-Task { @MainActor in
-    var stream: SCStream?
-    defer {
-        if preview.isRunning { preview.terminate() }
-        backdrop.orderOut(nil)
-        CGAssociateMouseAndMouseCursorPosition(1)
-        CGWarpMouseCursorPosition(CGPoint(x: originalMouse.x, y: screen.frame.maxY - originalMouse.y))
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier == preview.processIdentifier { originalApp?.activate(options: []) }
-        application.stop(nil)
-        application.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)!, atStart: false)
-    }
-    do {
-        guard screen.visibleFrame.contains(crop) else { throw error("The demo needs 800 × 500 points of visible display space") }
-        backdrop.orderFrontRegardless()
-        CGWarpMouseCursorPosition(CGPoint(x: crop.minX + 540, y: screen.frame.maxY - crop.midY))
-        try preview.run()
-        try await waitFor("launcher input") { (try? state()["editorExists"] as? Bool) == true }
-        NSRunningApplication(processIdentifier: preview.processIdentifier)?.activate(options: [])
-        try await pause(0.3)
-        // Fix the wheel before recording; clearing returns selection to the first result.
-        try key(0, text: "c"); try await pause(0.15); try key(124); try key(51)
-        try await waitFor("empty fixed wheel") {
-            guard let s = try? state() else { return false }
-            return s["query"] as? String == "" && s["following"] as? Bool == false && s["reflowing"] as? Bool == false
+    static func frame(in directory: URL, index: Int, section: String, title: String, detail: String,
+                      footer: String, draw: (CGContext) -> Void) throws {
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1600, pixelsHigh: 1000,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let context = NSGraphicsContext(bitmapImageRep: bitmap)!
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        context.cgContext.scaleBy(x: 2, y: 2)
+        appearance.performAsCurrentDrawingAppearance {
+            let bounds = CGRect(x: 0, y: 0, width: 800, height: 500)
+            NSGradient(colors: [.white, NSColor(srgbRed: 0.94, green: 0.97, blue: 0.98, alpha: 1)])!
+                .draw(in: bounds, angle: 0)
+            let grid = NSBezierPath()
+            for x in stride(from: 300, to: 800, by: 24) {
+                grid.move(to: CGPoint(x: x, y: 0)); grid.line(to: CGPoint(x: x, y: 500))
+            }
+            for y in stride(from: 10, to: 500, by: 24) {
+                grid.move(to: CGPoint(x: 300, y: y)); grid.line(to: CGPoint(x: 800, y: y))
+            }
+            teal.withAlphaComponent(0.06).setStroke()
+            grid.lineWidth = 0.5
+            grid.stroke()
+            label("tokcat", at: CGPoint(x: 38, y: 393), size: 37, weight: .bold, color: ink)
+            label(section, at: CGPoint(x: 40, y: 370), size: 10, weight: .semibold, color: teal, mono: true)
+            label(title, at: CGPoint(x: 39, y: 239), size: 23, weight: .semibold, color: ink)
+            label(detail, at: CGPoint(x: 40, y: 214), size: 13, color: muted)
+            label(footer, at: CGPoint(x: 40, y: 73), size: 11, weight: .medium, color: teal, mono: true)
+            draw(context.cgContext)
         }
-        CGWarpMouseCursorPosition(CGPoint(x: crop.minX - 20, y: screen.frame.maxY - crop.midY))
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! NSNumber).uint32Value
-        let display = content.displays.first { $0.displayID == displayID }!
-        guard let launcher = content.windows.first(where: { $0.owningApplication?.processID == preview.processIdentifier && $0.title == "tokcat 应用启动器" }),
-              let background = content.windows.first(where: { $0.windowID == CGWindowID(backdrop.windowNumber) }) else { throw error("Demo capture windows are missing") }
-        let filter = SCContentFilter(display: display, including: [background, launcher])
-        let configuration = SCStreamConfiguration()
-        let displayBounds = CGDisplayBounds(displayID)
-        configuration.sourceRect = CGRect(x: crop.minX - displayBounds.minX, y: screen.frame.maxY - crop.maxY - displayBounds.minY, width: crop.width, height: crop.height)
-        configuration.width = 1440; configuration.height = 900
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-        configuration.queueDepth = 6; configuration.showsCursor = false; configuration.capturesAudio = false
-        let delegate = RecordingDelegate()
-        let outputConfiguration = SCRecordingOutputConfiguration()
-        outputConfiguration.outputURL = movie
-        outputConfiguration.videoCodecType = .h264; outputConfiguration.outputFileType = .mp4
-        let output = SCRecordingOutput(configuration: outputConfiguration, delegate: delegate)
-        let capture = SCStream(filter: filter, configuration: configuration, delegate: nil)
-        stream = capture
-        try capture.addRecordingOutput(output)
-        try await capture.startCapture()
-        try await waitFor("recording start") { delegate.started || delegate.failure != nil }
-        if let failure = delegate.failure { throw failure }
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: directory.appendingPathComponent(String(format: "frame-%04d.png", index)))
+    }
+}
+
+/// Drive the real search, history, motion and pointing code in an isolated preview.
+/// This clock also drives the temporary build's spring and history roll.
+@MainActor
+enum LauncherDemoRecorder {
+    static var time: TimeInterval = 0
+    static var date: Date { Date(timeIntervalSinceReferenceDate: time) }
+
+    static func render(to directory: URL) throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        NSApp.appearance = DemoCanvas.appearance
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let suite = "tokcat.preview.wheel.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let chat = ("ChatGPT", "/Applications/ChatGPT.app")
+        let apps = [
+            ("Google Chrome", "/Applications/Google Chrome.app"),
+            ("Chess", "/System/Applications/Chess.app"),
+            FileManager.default.fileExists(atPath: chat.1) ? chat : ("Console", "/System/Applications/Utilities/Console.app"),
+            ("Contacts", "/System/Applications/Contacts.app"),
+            ("Clock", "/System/Applications/Clock.app"),
+            ("Calendar", "/System/Applications/Calendar.app"),
+            ("Calculator", "/System/Applications/Calculator.app")
+        ].map { name, path in
+            let url = URL(fileURLWithPath: path)
+            precondition(FileManager.default.fileExists(atPath: url.path), "Missing demo app: \(name)")
+            return LauncherApplication(url: url, name: name)
+        }
+        let history = LauncherHistoryStore(defaults: defaults)
+        history.save(LauncherHistory(entries: [.init(text: "ch", application: apps[0])]))
+        let store = LauncherUsageStore(defaults: defaults)
+        var usage = LauncherUsageHistory()
+        for _ in 0..<12 { usage.record(.application(apps[0].id)) }
+        store.save(usage)
+        let controller = ApplicationLauncherController(historyStore: history,
+            positionStore: LauncherWindowPositionStore(defaults: defaults), commandStore: LauncherCommandStore(defaults: defaults),
+            webShortcutStore: LauncherWebShortcutStore(defaults: defaults), translationStore: LauncherTranslationStore(defaults: defaults),
+            usageStore: store, dictionaryLookup: { _ in nil }, openURL: { _ in preconditionFailure("Unexpected launch") })
+        let typing = [0: "c", 20: "ch", 42: "chr", 58: "chro", 73: "chrom", 88: "chrome"]
+        let recall = 118, restore = 155, aim = 190
         var snapshots: [[String: Any]] = []
-        try await pause(0.8)
-        var prefix = ""
-        for letter in "chrome" {
-            prefix.append(letter)
-            try key(0, text: String(letter))
-            try await waitFor(prefix) { (try? state()["query"] as? String) == prefix }
-            snapshots.append(try state())
-            try await pause(0.68)
+        for index in 0..<261 {
+            try autoreleasepool {
+                time = Double(index) / 30
+                if controller.radialMotion.isAnimating { controller.radialMotion.advance() }
+                if let query = typing[index] {
+                    controller.configurePreview(applications: apps, query: query, skin: .radial)
+                    if index == 0 { controller.radialMotion.finishImmediately() }
+                } else if index == recall || index == restore {
+                    precondition(controller.recallHistory(older: index == recall))
+                } else if index == aim {
+                    precondition(controller.beginRadialAim(capturePointer: false))
+                }
+                if index >= aim {
+                    let t = min(1, Double(index - aim) / 41)
+                    let angle = -0.25 + (.pi / 2 + 0.25) * t * t * (3 - 2 * t)
+                    let length = LauncherRadialLayout.resultRadius * min(1, t * 5)
+                    let current = controller.radialAimVector
+                    controller.moveRadialAim(dx: cos(angle) * length - current.x, dy: sin(angle) * length - current.y)
+                }
+                if typing[index] != nil || index == recall || index == restore || index == 260 {
+                    let titles = controller.radialItems.map(\.title)
+                    precondition(titles.first == apps[0].name)
+                    snapshots.append(["frame": index, "query": controller.query, "itemTitles": titles,
+                                      "aimIndex": controller.radialAimIndex ?? -1])
+                }
+                let caption: (String, String)
+                switch index {
+                case ..<recall: caption = ("Type chrome.", "Matches move as you type.")
+                case ..<restore: caption = ("↑ Recall history", "The last query was “ch”.")
+                case ..<aim: caption = ("↓ Restore draft", "Back to “chrome”.")
+                default: caption = ("⌘ Aim at Chrome", "Release to open the app.")
+                }
+                let view = ApplicationLauncherView(controller: controller)
+                    .environment(\.colorScheme, .light).environment(\.displayScale, 2)
+                    .frame(width: controller.panelSize.width, height: controller.panelSize.height)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                guard let image = renderer.cgImage else { throw CocoaError(.fileWriteUnknown) }
+                let size = controller.panelSize
+                try DemoCanvas.frame(in: directory, index: index, section: "C Y B E R  W H E E L",
+                                     title: caption.0, detail: caption.1, footer: "⌃ Space  ·  Native macOS") { context in
+                    context.draw(image, in: CGRect(x: 548 - size.width / 2, y: 250 - size.height / 2,
+                                                   width: size.width, height: size.height))
+                }
+            }
         }
-        try await pause(1.25)
-        guard let current = try? state(), current["query"] as? String == "chrome", current["opened"] as? Int == 0,
-              (current["itemTitles"] as? [String] ?? []).contains("Google Chrome") else { throw error("Chrome did not remain the matching result") }
-        for _ in 0..<6 { try key(51); try await pause(0.1) }
-        try await pause(1.2)
-        try await capture.stopCapture()
-        try await waitFor("recording completion") { delegate.finished || delegate.failure != nil }
-        if let failure = delegate.failure { throw failure }
-        try JSONSerialization.data(withJSONObject: snapshots, options: [.prettyPrinted, .sortedKeys]).write(to: work.appendingPathComponent("typing-states.json"))
-        print("Recorded native c → ch → chr → chro → chrom → chrome, then clear. Apps were not launched; only the isolated preview and backdrop were captured.")
-    } catch {
-        if let stream { try? await stream.stopCapture() }
-        exitStatus = 1
-        print(error.localizedDescription)
+        precondition(controller.query == "chrome" && controller.radialAimIndex == 0)
+        try JSONSerialization.data(withJSONObject: snapshots, options: [.prettyPrinted, .sortedKeys]).write(to:
+            directory.deletingLastPathComponent().appendingPathComponent("typing-states.json"))
     }
 }
-application.run()
-exit(exitStatus)
+#endif

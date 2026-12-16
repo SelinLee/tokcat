@@ -2,49 +2,41 @@
 
 # tokcat
 
-**用状态点监控 AI 任务，用赛博轮盘启动应用**
+**以鼠标为中心的快捷启动器**
 
-通过菜单栏或任务栏的状态点，跟踪 Codex 和 Claude Code 的运行、授权请求和完成状态。按快捷键打开赛博轮盘，输入名称或拼音即可查找并启动应用。
+赛博轮盘在指针周围展开，跟着鼠标移动。输入几个字母，应用图标沿圆弧滑入。<br />
+按住 **⌘**（Mac）或 **Ctrl**（Windows），指向想打开的应用，松开按键即可启动。
 
-**[下载 macOS 版][mac]** · **[下载 Windows 预览版 ZIP][win]** · [English](README.md)
+**[下载 macOS 版][mac]** · **[Windows 预览版][win]** · [English](README.md)
+
+<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=4">
+  <img src="docs/assets/demos/launcher-chrome.gif" alt="macOS 赛博轮盘演示。输入 chrome 时应用图标沿圆弧重排，按 ↑ 回看 ch，按 ↓ 恢复 chrome，再按住 ⌘ 指向 Google Chrome。" width="800" />
+</a>
+
+[轮盘设置](#赛博轮盘) · [AI 任务监控](#ai-任务监控) · [macOS 演示（14 秒）][demo]
 
 </div>
 
-<p align="center">
-  <a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3">
-    <img src="https://raw.githubusercontent.com/SelinLee/tokcat/main/docs/assets/demos/launcher-chrome.gif?v=3" alt="macOS 任务状态点与赛博轮盘演示。逐字输入 chrome 时，候选项沿圆弧重排；按 ↑ 回看 ch，按 ↓ 恢复 chrome，再按住 ⌘ 指向 Google Chrome。" width="800" />
-  </a>
-</p>
-
-macOS 演示 · 约 14 秒 · [观看 MP4][demo]
-
-## 任务状态点
-
-每个状态点对应一个活跃任务或一条未读提醒。点击状态区即可查看会话标题和任务详情。监控读取本机记录，无需 API Key。
-
-| 任务状态 | macOS 菜单栏 | Windows 任务栏 |
-|---|---|---|
-| 运行中 | 黄色呼吸 | 金黄色 |
-| 等待输入或授权 | 黄色与红色交替 | 橙红色 |
-| 本轮完成 | 绿色 | 绿色 |
-| 失败 | 红色实心 | 红色 |
-
-状态点旁的 `tok/s` 显示总输出速率，`wk` 显示最近读取的 Codex 本周剩余额度。[查看 Windows 任务栏截图](#windows-任务栏)
-
 <a name="快捷运行框"></a>
+<a name="快速开始"></a>
 
 ## 赛博轮盘
 
-在启动器设置中选择「赛博轮盘」。macOS 默认按 **Control + 空格**，Windows 默认按 **Alt + 空格**。输入应用名称时，匹配项会沿圆弧重新排列。比如输入 `chr` 找到 Chrome，选中后按回车启动。也可以输入 `sqrt(9)+2^3`，按回车复制结果 `11`。
+要使用动图里的轮盘，请把启动器皮肤从默认的「经典」切换到「**赛博轮盘**」。
+
+| 平台 | 皮肤设置 | 默认快捷键 |
+|---|---|---|
+| macOS | 设置 → 通用 → 应用启动器 | **Control + 空格** |
+| Windows | 快速启动 → 通用，选好后保存 | **Alt + 空格** |
+
+试着输入 `chr` 查找 Chrome。最匹配的应用排在内圈，离指针最近。连续输入或退格时，图标沿圆弧平滑换位，不用等动画播完就能选。也可以用方向键选中应用，按**回车**启动。
+
+在同一个轮盘里，输入 `github` 可以打开 GitHub，输入 `tran hello` 可以翻译单词。输入 `sqrt(9)+2^3` 会实时显示结果 `11`，按回车即可复制。
 
 <details>
-<summary>轮盘设置与方向键操作</summary>
+<summary>键盘操作、拼音搜索与 Windows 文件搜索</summary>
 
-**macOS** · 在「设置 → 通用 → 应用启动器」选择「赛博轮盘」。
-
-**Windows** · 在「快速启动 → 通用」选择「赛博轮盘」并保存，再按 **Alt + 空格** 唤出。安装 Everything 后，启动器也可搜索本机文件。输入拼音时，轮盘会在选词前匹配应用。继续输入或退格，结果会在最多三层圆弧内连续重排。同一设置页也可选择「经典」和「赛博悬浮」。[Windows 快速启动指南](windows/README.zh-CN.md#快速启动框)
-
-打开轮盘时默认选中输入框。
+可以按应用名称、拼音或首字母搜索。打开轮盘时默认选中输入框。
 
 | 想做什么 | 按键 |
 |---|---|
@@ -53,12 +45,14 @@ macOS 演示 · 约 14 秒 · [观看 MP4][demo]
 | 跳过历史 | 在输入框按 **⌘ + ↑**（macOS）或 **Ctrl + ↑**（Windows），直接选中上方结果。 |
 | 选择并执行 | 选中结果后，用四个方向键选中其他结果或回到输入框。按**回车**执行选中的结果。 |
 
+**Windows** 支持在拼音选词前匹配应用，结果最多排成三圈。粘贴本机文件路径，按回车即可在资源管理器中定位，选择「用默认应用打开」可直接打开文件。安装并运行 Everything 后，还能按名称搜索本机文件。[Windows 快速启动指南](windows/README.zh-CN.md#快速启动框)
+
 </details>
 
 <details>
 <summary>macOS 启动器操作、示例与设置</summary>
 
-按 **Control + 空格** 唤出一条圆角输入框，开始输入后才展开匹配或结果；回车提交后立即收起。也可以点击菜单栏的放大镜打开。
+「经典」皮肤启动时只显示一条圆角输入框，输入后展开结果，按回车执行后收起。除了快捷键，也可以点击菜单栏的放大镜打开启动器。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/readme-launcher-input-dark.png" />
@@ -122,6 +116,31 @@ macOS 演示 · 约 14 秒 · [观看 MP4][demo]
 
 </details>
 
+<a name="任务状态点"></a>
+
+## AI 任务监控
+
+Codex 或 Claude Code 在后台工作时，macOS 菜单栏或 Windows 任务栏的状态点会提醒你何时需要授权、何时可以查看回复。每个点代表一个活跃任务或一条未读提醒。点击状态点可查看会话标题和详情。
+
+在启动器里输入 `待处理`，可以集中查看待回答的问题、授权请求和未读的失败提醒。输入 `任务 项目名` 可按项目查找会话。监控读取本机记录，无需 API Key。任务搜索词不会写入启动器历史。
+
+| 任务状态 | macOS 菜单栏 | Windows 任务栏 |
+|---|---|---|
+| 运行中 | 黄色呼吸 | 金黄色 |
+| 等待输入或授权 | 黄色与红色交替 | 橙红色 |
+| 本轮完成 | 绿色 | 绿色 |
+| 失败 | 红色实心 | 红色 |
+
+状态点旁的 `tok/s` 显示总输出速率，`wk` 显示最近读取的 Codex 本周剩余额度。在「用量统计」中可以按 Agent、模型或服务商对比 token 用量和费用。[查看 Windows 任务栏](#windows-任务栏)
+
+<details>
+<summary>接入 Codex 和 Claude Code</summary>
+
+- **Codex CLI** 打开 tokcat 后运行一个任务，再切回编辑器。任务运行时会出现黄色状态点，本轮回复完成后变绿。
+- **Claude Code** 在 Mac 的「设置 → Agent」中启用 hooks，或按 [Windows 接入指南](windows/README.zh-CN.md) 完成配置。重启已有的 Claude Code 会话后，即可看到授权等待等事件。
+
+</details>
+
 ## 安装
 
 ### 安装 macOS 版
@@ -131,16 +150,6 @@ macOS 演示 · 约 14 秒 · [观看 MP4][demo]
 ### 安装 Windows 版
 
 在 Windows 10 或 11 上，[下载预览版 ZIP][win]，完整解压，再双击 `tokcat-windows/Tokcat.cmd`。使用系统自带的 Windows PowerShell 5.1。[发布说明和 SHA-256 校验文件][win-notes]
-
-在快速启动框中粘贴本机文件路径，按回车即可在资源管理器中定位。选择「用默认应用打开」可以直接打开文件。
-
-## 快速开始
-
-1. 打开 tokcat，让 **Codex CLI** 跑一个任务，再切回编辑器。macOS 菜单栏或 Windows 任务栏会出现黄色状态点。
-2. 点击状态点，找出需要回答或授权的会话，打开对话即可看到具体问题。绿色表示本轮回复已就绪。
-3. 同时使用 **Claude Code** 时，在 Mac 的「设置 → Agent」中启用 hooks，或按 [Windows 接入指南](windows/README.zh-CN.md) 完成配置。重启已有 Claude Code 会话后，即可看到授权等待等事件。
-
-按 Agent、模型或服务商对比 token 和费用，可打开「用量统计」。
 
 ## Windows 任务栏
 
@@ -316,4 +325,4 @@ swift run TokcatApp
 [win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13.1/tokcat-windows-2026.12.13.1.zip
 [win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13.1
 
-[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3
+[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=4

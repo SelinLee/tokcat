@@ -2,49 +2,41 @@
 
 # tokcat
 
-**AI task status dots and a radial launcher for macOS and Windows**
+**A launcher built around your cursor**
 
-Track Codex and Claude Code in your menu bar or taskbar. See when a task needs approval or a reply is ready. Open Cyber Wheel with a shortcut and type an app name to launch it.
+Cyber Wheel follows your mouse. Type a few letters and apps glide into place.<br />
+Hold **⌘** on Mac or **Ctrl** on Windows, point at an app, and release the key to launch it.
 
-**[Download for macOS][mac]** · **[Download Windows preview (ZIP)][win]** · [简体中文](README.zh-CN.md)
+**[Get for macOS][mac]** · **[Windows preview][win]** · [中文](README.zh-CN.md)
+
+<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=4">
+  <img src="docs/assets/demos/launcher-chrome.gif" alt="Cyber Wheel on macOS. Apps slide along the rings as you type chrome. ↑ recalls ch, ↓ restores chrome, and holding ⌘ lets you point at Google Chrome." width="800" />
+</a>
+
+[Setup](#cyber-wheel) · [AI task monitoring](#ai-task-monitoring) · [macOS demo (14s)][demo]
 
 </div>
 
-<p align="center">
-  <a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3">
-    <img src="https://raw.githubusercontent.com/SelinLee/tokcat/main/docs/assets/demos/launcher-chrome.gif?v=3" alt="macOS task status dots, then Cyber Wheel rearranging matches as chrome is typed, recalling ch, restoring chrome, and aiming at Google Chrome." width="800" />
-  </a>
-</p>
-
-macOS demo · 14 seconds · [Watch the MP4][demo]
-
-## Task status dots
-
-Each dot represents an active task or an unread status update. Click the status area to see the session title and task details. Monitoring reads local records and needs no API key.
-
-| Task state | macOS menu bar | Windows taskbar |
-|---|---|---|
-| Running | Pulsing yellow | Gold |
-| Needs input or approval | Alternating yellow and red | Orange-red |
-| Turn complete | Green | Green |
-| Failed | Solid red | Red |
-
-Beside the dots, `tok/s` shows combined output speed and `wk` shows the last reported weekly Codex quota remaining. [See the Windows taskbar](#windows-taskbar)
-
 <a name="quick-launcher"></a>
+<a name="get-started"></a>
 
 ## Cyber Wheel
 
-Select **Cyber Wheel** in launcher settings. Press **Control + Space** on macOS or **Alt + Space** on Windows. As you type, matching apps rearrange along the rings. Try `chr`, select Chrome, and press Enter to launch it. For a calculation, enter `sqrt(9)+2^3` and press Enter to copy `11`.
+For the layout in the demo, change the default **Classic** skin to **Cyber Wheel** (赛博轮盘).
+
+| Platform | Skin settings | Default shortcut |
+|---|---|---|
+| macOS | Settings → General → Application Launcher | **Control + Space** |
+| Windows | Quick launcher → General, then save | **Alt + Space** |
+
+Type `chr` to find Chrome. The closest match sits on the inner ring, right by your cursor. Keep typing or hit Backspace while the icons are moving and they glide straight to their new positions. You can also select an app with the arrow keys and press **Enter** to launch it.
+
+Try `github` to open GitHub or `tran hello` to translate a word. Type `sqrt(9)+2^3` and the wheel shows `11`. Press **Enter** to copy the result.
 
 <details>
-<summary>Wheel settings and keyboard navigation</summary>
+<summary>Keyboard controls, pinyin search, and Windows file search</summary>
 
-**macOS** · Select **Cyber Wheel** in **Settings → General → Application Launcher**.
-
-**Windows** · Select **Cyber Wheel** under **Quick launcher → General**, save your choice and press **Alt + Space**. With Everything installed, the launcher can also search local files. The wheel matches apps as you type pinyin, before you choose a Chinese character. As you type or backspace, results move into place across up to three rings. Classic and Cyber Floating are also available in the same settings. [Windows launcher guide](windows/README.md#quick-launcher)
-
-The wheel opens with the input field selected.
+Search by app name, pinyin, or initials. The wheel opens with the input field selected.
 
 | What you want to do | Keys |
 |---|---|
@@ -53,12 +45,14 @@ The wheel opens with the input field selected.
 | Skip history | From the input, **⌘ + ↑** on macOS or **Ctrl + ↑** on Windows selects the result above. |
 | Choose and run a result | When a result is selected, use any arrow key to highlight another result or return to the input field. Press **Enter** to run the highlighted result. |
 
+On **Windows**, the wheel matches pinyin before you choose a Chinese character and displays results across up to three rings. Paste a file path and press Enter to reveal the file in Explorer, or choose the second result to open it in its default app. Install and run Everything to search local files by name. [Windows launcher guide](windows/README.md#quick-launcher)
+
 </details>
 
 <details>
 <summary>macOS launcher controls, examples and settings</summary>
 
-Press **Control + Space** for a compact rounded input field. Matches or results appear only after typing, and the field closes immediately when you submit. The menu-bar magnifying glass opens it too.
+The **Classic** skin opens as a compact input field. Results appear as you type and the field closes when you press Return. You can also open the launcher from the magnifying glass in the menu bar.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/readme-launcher-input-dark.png" />
@@ -122,6 +116,31 @@ Press **Control + Space** for a compact rounded input field. Matches or results 
 
 </details>
 
+<a name="task-status-dots"></a>
+
+## AI task monitoring
+
+Keep working while Codex or Claude Code runs. A dot in the macOS menu bar or Windows taskbar shows when a task needs your input or a reply is ready. Each dot represents an active task or an unread update. Click the dots to see session titles and details.
+
+Type `task project-name` in the launcher to find a conversation by project, or `待处理` for pending questions, approval requests, and unread failures. Monitoring reads local records and needs no API key. Task searches stay out of your launcher history.
+
+| Task state | macOS menu bar | Windows taskbar |
+|---|---|---|
+| Running | Pulsing yellow | Gold |
+| Needs input or approval | Alternating yellow and red | Orange-red |
+| Turn complete | Green | Green |
+| Failed | Solid red | Red |
+
+Beside the dots, `tok/s` shows combined output speed and `wk` shows the last reported weekly Codex quota remaining. Open **Usage** to compare tokens and costs by agent, model, or provider. [See the Windows taskbar](#windows-taskbar)
+
+<details>
+<summary>Set up Codex and Claude Code monitoring</summary>
+
+- **Codex CLI** — Open tokcat, start a task, then switch back to your editor. A yellow dot appears while the task runs and turns green when the reply is ready.
+- **Claude Code** — Enable hooks in **Settings → Agent** on macOS or follow the [Windows hook setup](windows/README.md#optional-claude-code-monitoring). Restart existing Claude Code sessions to see approval requests.
+
+</details>
+
 ## Install
 
 ### Install for macOS
@@ -131,16 +150,6 @@ Get the DMG from the [macOS release][mac], drag `tokcat.app` into Applications, 
 ### Install for Windows
 
 On Windows 10 or 11, [download the preview ZIP][win], extract the entire archive, and double-click `tokcat-windows/Tokcat.cmd`. It uses the Windows PowerShell 5.1 included with the system. [Release notes and SHA-256 checksum][win-notes]
-
-Paste a local file path into the quick launcher and press Enter to select it in File Explorer. Choose the second result to open the file in its default app.
-
-## Get started
-
-1. Open tokcat, give **Codex CLI** a task, and switch back to your editor. A yellow dot appears in the macOS menu bar or Windows taskbar while the task runs.
-2. Click the dots to find the session that needs input or approval. Open its conversation to see what the agent asked. A green dot means the turn has finished.
-3. If you also use **Claude Code**, enable hooks in **Settings → Agent** on macOS or follow the [Windows hook setup](windows/README.md#optional-claude-code-monitoring), then restart existing Claude Code sessions to see approval waits.
-
-Open Usage to compare tokens and costs by agent, model, or provider.
 
 ## Windows taskbar
 
@@ -316,4 +325,4 @@ Monitoring images use native views with synthetic data and English documentation
 [win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13.1/tokcat-windows-2026.12.13.1.zip
 [win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13.1
 
-[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=3
+[demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=4
