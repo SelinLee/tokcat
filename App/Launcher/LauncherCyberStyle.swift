@@ -1,31 +1,45 @@
 import AppKit
 import SwiftUI
+import TokcatKit
 
-enum LauncherCyberStyle: Equatable {
-    case darkBackdrop, lightBackdrop
+struct LauncherCyberStyle: Equatable {
+    let lightBackdrop: Bool
+    let film: LauncherFilm?
 
-    init(lightBackdrop: Bool) {
-        self = lightBackdrop ? .lightBackdrop : .darkBackdrop
+    init(lightBackdrop: Bool, palette: LauncherPalette = .original) {
+        film = palette.film
+        self.lightBackdrop = lightBackdrop
+    }
+
+    private func foreground(_ color: NSColor, in film: LauncherFilm) -> NSColor {
+        let target = lightBackdrop ? film.ink : film.light
+        return color.blended(withFraction: 0.65, of: target) ?? target
     }
 
     var caret: NSColor {
-        self == .lightBackdrop ? rgb(0.02, 0.30, 0.29) : rgb(0.47, 1, 0.82)
+        if let film { return foreground(film.left, in: film) }
+        return lightBackdrop ? rgb(0.02, 0.30, 0.29) : rgb(0.47, 1, 0.82)
     }
 
     var inputText: NSColor {
-        self == .lightBackdrop ? rgb(0.04, 0.14, 0.17) : rgb(0.91, 1, 0.96)
+        if let film { return lightBackdrop ? film.ink : film.light }
+        return lightBackdrop ? rgb(0.04, 0.14, 0.17) : rgb(0.91, 1, 0.96)
     }
 
     var placeholder: NSColor {
-        self == .lightBackdrop ? rgb(0.12, 0.25, 0.27) : rgb(0.77, 0.94, 0.88)
+        if film != nil { return inputText.withAlphaComponent(0.91) }
+        return lightBackdrop ? rgb(0.12, 0.25, 0.27) : rgb(0.77, 0.94, 0.88)
     }
 
     var accent: Color { Color(nsColor: caret) }
     var primaryText: Color { Color(nsColor: inputText) }
     var secondaryText: Color { Color(nsColor: placeholder) }
-    var pink: Color { self == .lightBackdrop ? Color(red: 0.56, green: 0.10, blue: 0.39)
-                                             : Color(red: 1, green: 0.58, blue: 0.80) }
-    var halo: NSColor { self == .lightBackdrop ? .white : .black }
+    var secondaryAccent: Color {
+        if let film { return Color(nsColor: foreground(film.right, in: film)) }
+        return lightBackdrop ? Color(red: 0.56, green: 0.10, blue: 0.39)
+            : Color(red: 1, green: 0.58, blue: 0.80)
+    }
+    var halo: NSColor { lightBackdrop ? .white : .black }
 
     var textShadow: NSShadow {
         let shadow = NSShadow()
@@ -37,8 +51,8 @@ enum LauncherCyberStyle: Equatable {
 
     var signalLine: LinearGradient {
         LinearGradient(stops: [
-            .init(color: pink, location: 0),
-            .init(color: pink, location: 0.12),
+            .init(color: secondaryAccent, location: 0),
+            .init(color: secondaryAccent, location: 0.12),
             .init(color: accent.opacity(0.8), location: 0.13),
             .init(color: accent.opacity(0.38), location: 0.62),
             .init(color: .clear, location: 1),

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Compose grapheme clusters on a true circular baseline, including CJK and emoji.
-struct LauncherArcText: View {
+struct LauncherArcText: View, Equatable {
     let text: String
     let center: CGPoint
     let radius: CGFloat
@@ -11,6 +11,7 @@ struct LauncherArcText: View {
     let font: NSFont
     let color: Color
     var upper = false
+    var isResultLabel = false
     var caret: Int? = nil
     var selection: NSRange? = nil
     var marked: NSRange? = nil
@@ -22,9 +23,31 @@ struct LauncherArcText: View {
         let range: NSRange
     }
 
+    // Positions change every frame, but a result title keeps its font and advances.
+    private final class LabelMetrics {
+        let glyphs: [Glyph]
+        init(_ glyphs: [Glyph]) { self.glyphs = glyphs }
+    }
+
+    private static let labels: NSCache<NSAttributedString, LabelMetrics> = {
+        let cache = NSCache<NSAttributedString, LabelMetrics>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    private func measuredGlyphs() -> [Glyph] {
+        guard isResultLabel else { return makeGlyphs() }
+        let key = NSAttributedString(string: text, attributes: [.font: font])
+        if let metrics = Self.labels.object(forKey: key) { return metrics.glyphs }
+        let metrics = LabelMetrics(makeGlyphs())
+        Self.labels.setObject(metrics, forKey: key)
+        return metrics.glyphs
+    }
+
     var body: some View {
         Canvas { context, _ in
-            let all = makeGlyphs()
+            let all = measuredGlyphs()
+            let glyphFont = Font(font)
             let available = maxSpan * radius
             var first = 0
             var last = all.count
@@ -63,7 +86,7 @@ struct LauncherArcText: View {
                                                         width: glyph.advance, height: font.pointSize * 1.3), cornerRadius: 2),
                                with: .color(color.opacity(0.22)))
                 }
-                layer.draw(Text(glyph.text).font(Font(font)).foregroundColor(color), at: .zero, anchor: .center)
+                layer.draw(Text(glyph.text).font(glyphFont).foregroundColor(color), at: .zero, anchor: .center)
                 if let marked, marked.location != NSNotFound, NSIntersectionRange(marked, glyph.range).length > 0 {
                     var underline = Path()
                     underline.move(to: CGPoint(x: -glyph.advance / 2, y: font.pointSize * 0.62))

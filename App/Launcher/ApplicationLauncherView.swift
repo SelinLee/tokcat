@@ -9,15 +9,17 @@ struct ApplicationLauncherView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var isCyber: Bool { controller.skin == .cyber }
+    private var styled: Bool { isCyber || controller.palette != .original }
     private var cyberStyle: LauncherCyberStyle {
-        LauncherCyberStyle(lightBackdrop: (reduceTransparency ? nil : controller.cyberBackdropIsLight) ?? (colorScheme == .light))
+        LauncherCyberStyle(lightBackdrop: (reduceTransparency ? nil : controller.cyberBackdropIsLight) ?? (colorScheme == .light),
+                           palette: controller.palette)
     }
-    private var accent: Color { isCyber ? cyberStyle.accent : MonitorTheme.accent }
-    private var secondaryText: Color { isCyber ? cyberStyle.secondaryText : MonitorTheme.secondaryText }
+    private var accent: Color { styled ? cyberStyle.accent : MonitorTheme.accent }
+    private var secondaryText: Color { styled ? cyberStyle.secondaryText : MonitorTheme.secondaryText }
 
     @ViewBuilder var body: some View {
         if controller.skin == .radial {
-            LauncherRadialView(controller: controller)
+            LauncherRadialView(controller: controller, style: cyberStyle)
         } else {
             linearContent
         }
@@ -33,13 +35,13 @@ struct ApplicationLauncherView: View {
                     .frame(width: 24, height: 30)
                     .overlay(LauncherDragRegion())
                     .help("拖动以移动运行框")
-                LauncherSearchField(controller: controller, query: controller.query, cyberStyle: isCyber ? cyberStyle : nil)
+                LauncherSearchField(controller: controller, query: controller.query, cyberStyle: styled ? cyberStyle : nil)
                     .frame(height: 30)
                 if isCyber {
                     Text("ESC")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .tracking(1.5)
-                        .foregroundStyle(cyberStyle.pink)
+                        .foregroundStyle(cyberStyle.secondaryAccent)
                         .opacity(controller.hasQuery ? 0 : 1)
                         .accessibilityHidden(true)
                 }
@@ -52,7 +54,7 @@ struct ApplicationLauncherView: View {
                     Text("TOKCAT // LINK")
                         .font(.system(size: 8, weight: .semibold, design: .monospaced))
                         .tracking(1.6)
-                        .foregroundStyle(cyberStyle.pink)
+                        .foregroundStyle(cyberStyle.secondaryAccent)
                         .padding(.leading, LauncherLayout.horizontalPadding + 34)
                         .padding(.top, 2)
                         .allowsHitTesting(false)
@@ -139,11 +141,11 @@ struct ApplicationLauncherView: View {
                     .padding(LauncherLayout.listInset)
                 }
 
-                Rectangle().fill(isCyber ? accent.opacity(0.12) : MonitorTheme.frameStroke)
+                Rectangle().fill(styled ? accent.opacity(0.12) : MonitorTheme.frameStroke)
                     .frame(height: 1).padding(.horizontal, isCyber ? LauncherLayout.horizontalPadding : 0)
                 HStack(spacing: 4) {
                     if let error = controller.launchError {
-                        Text(error).foregroundStyle(isCyber ? cyberStyle.pink : .red).help(error)
+                        Text(error).foregroundStyle(styled ? cyberStyle.secondaryAccent : .red).help(error)
                     } else {
                         Text(isCyber ? "TOKCAT" : "tokcat").fontWeight(.semibold)
                             .fontDesign(isCyber ? .monospaced : .default)
@@ -163,17 +165,27 @@ struct ApplicationLauncherView: View {
             }
         }
         .frame(width: LauncherLayout.width, height: controller.panelHeight)
-        .foregroundStyle(isCyber ? cyberStyle.primaryText : MonitorTheme.primaryText)
+        .foregroundStyle(styled ? cyberStyle.primaryText : MonitorTheme.primaryText)
         .background {
             if !isCyber || reduceTransparency {
-                RoundedRectangle(cornerRadius: LauncherLayout.cornerRadius, style: .continuous)
-                    .fill(MonitorTheme.panelFill)
+                let shape = RoundedRectangle(cornerRadius: LauncherLayout.cornerRadius, style: .continuous)
+                if let film = cyberStyle.film {
+                    if reduceTransparency {
+                        shape.fill(MonitorTheme.panelFill)
+                    } else {
+                        shape.fill(.ultraThinMaterial)
+                    }
+                    film.tint.clipShape(shape)
+                } else {
+                    shape.fill(MonitorTheme.panelFill)
+                }
             }
         }
         .overlay {
             if !isCyber {
                 RoundedRectangle(cornerRadius: LauncherLayout.cornerRadius, style: .continuous)
                     .strokeBorder(MonitorTheme.frameStroke)
+                    .allowsHitTesting(false)
             }
         }
         .padding(.horizontal, controller.backdropMargins.width)
@@ -205,7 +217,7 @@ struct ApplicationLauncherView: View {
     @ViewBuilder
     private func selectionBackground(_ selected: Bool) -> some View {
         if selected {
-            if isCyber {
+            if styled {
                 RoundedRectangle(cornerRadius: 5).fill(cyberStyle.selection)
                     .overlay(alignment: .leading) {
                         Capsule().fill(accent).frame(width: 2, height: 16).padding(.leading, 4)
@@ -364,13 +376,13 @@ struct ApplicationLauncherView: View {
                         .foregroundStyle(secondaryText)
                     Text(formatted).font(.system(size: 24, weight: .medium, design: .monospaced))
                         .lineLimit(1).minimumScaleFactor(0.5)
-                        .foregroundStyle(isCyber ? accent : MonitorTheme.primaryText)
+                        .foregroundStyle(styled ? accent : MonitorTheme.primaryText)
                 case .incomplete:
                     Text("继续输入算式…").font(.system(size: 14))
                     Text("例如 sqrt(9)、abs(-5)、pow(2, 3)").font(.system(size: 11))
                         .foregroundStyle(secondaryText)
                 case .error(let message):
-                    Text(message).font(.system(size: 14)).foregroundStyle(isCyber ? cyberStyle.pink : .orange)
+                    Text(message).font(.system(size: 14)).foregroundStyle(styled ? cyberStyle.secondaryAccent : .orange)
                     Text("修改算式后会实时更新").font(.system(size: 11))
                         .foregroundStyle(secondaryText)
                 }
@@ -498,7 +510,7 @@ struct LauncherSearchField: NSViewRepresentable {
     private func applySkin(to field: NSTextField, coordinator: Coordinator) {
         let placeholderFont = compact ? NSFont.systemFont(ofSize: 14, weight: .medium) : Self.cyberPlaceholderFont
         let inputFont = compact ? NSFont.monospacedSystemFont(ofSize: 18, weight: .medium) : Self.cyberInputFont
-        let font = cyberStyle == nil ? NSFont.systemFont(ofSize: LauncherLayout.inputFontSize, weight: .regular)
+        let font = controller.skin == .classic ? NSFont.systemFont(ofSize: LauncherLayout.inputFontSize, weight: .regular)
             : query.isEmpty ? placeholderFont : inputFont
         guard !coordinator.isStyled || coordinator.cyberStyle != cyberStyle || field.font != font else { return }
         coordinator.isStyled = true
@@ -510,7 +522,7 @@ struct LauncherSearchField: NSViewRepresentable {
             field.shadow = cyberStyle.textShadow
             field.placeholderAttributedString = NSAttributedString(string: compact ? Self.radialPlaceholder : Self.cyberPlaceholder, attributes: [
                 .foregroundColor: cyberStyle.placeholder,
-                .font: placeholderFont,
+                .font: controller.skin == .classic ? font : placeholderFont,
             ])
         } else {
             field.textColor = .labelColor

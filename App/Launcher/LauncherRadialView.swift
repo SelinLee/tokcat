@@ -4,25 +4,26 @@ import TokcatKit
 
 struct LauncherRadialView: View {
     @ObservedObject var controller: ApplicationLauncherController
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var motion: LauncherRadialMotion
 
-    init(controller: ApplicationLauncherController) {
+    // Reuse the query snapshot while only the presentation frame changes.
+    private let style: LauncherCyberStyle
+    private let items: [LauncherRadialItem]
+
+    init(controller: ApplicationLauncherController, style: LauncherCyberStyle) {
         self.controller = controller
         self.motion = controller.radialMotion
+        self.style = style
+        self.items = controller.radialItems
     }
 
     private var canvas: LauncherRadialMotion.Frame { motion.frame }
 
     private var layout: LauncherRadialLayout { controller.radialLayout }
-    private var style: LauncherCyberStyle {
-        LauncherCyberStyle(lightBackdrop: (reduceTransparency ? nil : controller.cyberBackdropIsLight) ?? (colorScheme == .light))
-    }
-    private var items: [LauncherRadialItem] { controller.radialItems }
     private var centerBackdropRadius: CGFloat {
-        if controller.radialIsAiming || controller.launchError != nil || (controller.hasQuery && items.isEmpty) { return 34 }
+        if controller.radialIsAiming || controller.launchError != nil || (controller.hasQuery && items.isEmpty) { return style.film == nil ? 34 : 40 }
         return 0
     }
 
@@ -33,6 +34,12 @@ struct LauncherRadialView: View {
             } else {
                 LauncherRadialBlur(canvas: canvas, style: style, centerRadius: centerBackdropRadius, animating: motion.isAnimating)
                     .frame(width: canvas.size.width, height: canvas.size.height)
+            }
+            if let film = style.film {
+                film.tint.mask {
+                    RadialFogView(canvas: canvas, centerRadius: centerBackdropRadius)
+                        .blur(radius: reduceTransparency ? 0 : 8)
+                }
             }
 
             liquidSheen
@@ -61,7 +68,7 @@ struct LauncherRadialView: View {
         ZStack(alignment: .topLeading) {
             let arc = RadialSector(center: canvas.center, radius: LauncherRadialLayout.inputRadius,
                                    thickness: LauncherRadialLayout.inputThickness, start: .pi, end: .pi * 2)
-            arc.fill(style.accent.opacity(controller.radialInputSelected ? 0.17 : 0.05)).blur(radius: 7)
+            arc.fill(style.accent.opacity(controller.radialInputSelected ? (style.film == nil ? 0.17 : 0.08) : 0.05)).blur(radius: 7)
                 .contentShape(arc)
                 .onTapGesture { controller.selectRadialHover(LauncherRadialLayout.inputIndex) }
             LauncherSearchField(controller: controller, query: controller.query, cyberStyle: style, compact: true)
@@ -95,6 +102,16 @@ struct LauncherRadialView: View {
                         upper: true, caret: editing && !text.isEmpty ? controller.radialInputSelection.location : nil,
                         selection: editing ? controller.radialInputSelection : nil,
                         marked: editing ? controller.radialMarkedRange : nil, rollAngle: angle)
+            .equatable()
+    }
+
+    private func selectionRim(radius: CGFloat, start: CGFloat, end: CGFloat) -> some View {
+        RadialSector(center: canvas.center, radius: radius + LauncherRadialLayout.resultThickness / 2 + 3,
+                     thickness: 2, start: start + 0.04, end: end - 0.04)
+            .fill(LinearGradient(colors: [style.accent, style.secondaryAccent],
+                                 startPoint: .leading, endPoint: .trailing))
+            .shadow(color: style.accent, radius: 3)
+            .allowsHitTesting(false)
     }
 
     private func result(_ entry: LauncherRadialMotion.Entry) -> some View {
@@ -103,14 +120,18 @@ struct LauncherRadialView: View {
         let index = items.firstIndex { $0.id == entry.id }
         let selected = index != nil && (controller.radialIsAiming ? controller.radialAimIndex == index : controller.selectedIndex == index)
         let bubbleCenter = canvas.center
+        let contentOffset: CGFloat = style.film == nil ? 12 : 10
         let span = pose.span * (1 - pose.compression * 0.12)
         let sector = RadialSector(center: bubbleCenter, radius: pose.radius,
                                   thickness: LauncherRadialLayout.resultThickness,
                                   start: pose.angle - span / 2 + 0.022,
                                   end: pose.angle + span / 2 - 0.022)
         return ZStack(alignment: .topLeading) {
-            sector.fill(style.pink.opacity(selected ? 0.14 : controller.radialIsAiming ? 0.065 : 0.03))
+            sector.fill(style.secondaryAccent.opacity(selected ? 0.14 : controller.radialIsAiming ? 0.065 : 0.03))
                 .blur(radius: (selected ? 7 : 9) + pose.compression * 3)
+            if selected && style.film != nil {
+                selectionRim(radius: pose.radius, start: sector.start, end: sector.end)
+            }
             sector.fill(Color.clear).contentShape(sector)
                 .onTapGesture { performResult(entry.id) }
                 .accessibilityElement(children: .ignore)
@@ -122,17 +143,17 @@ struct LauncherRadialView: View {
                 if case .application(let application) = item.action {
                     Image(nsImage: controller.icon(for: application)).resizable().scaledToFit()
                 } else {
-                    Image(systemName: item.symbol).resizable().scaledToFit().foregroundStyle(selected ? style.accent : style.pink)
+                    Image(systemName: item.symbol).resizable().scaledToFit().foregroundStyle(selected ? style.accent : style.secondaryAccent)
                 }
             }
             .frame(width: item.id == "web-search" ? 14 : 18, height: item.id == "web-search" ? 14 : 18)
             .rotationEffect(.radians(pose.angle + (pose.upper ? .pi / 2 : -.pi / 2)))
             .scaleEffect(x: 1 + pose.compression * 0.13, y: 1 - pose.compression * 0.13)
-            .position(x: bubbleCenter.x + cos(pose.angle) * (pose.radius - 12),
-                      y: bubbleCenter.y + sin(pose.angle) * (pose.radius - 12))
+            .position(x: bubbleCenter.x + cos(pose.angle) * (pose.radius - contentOffset),
+                      y: bubbleCenter.y + sin(pose.angle) * (pose.radius - contentOffset))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            arcText(item.title, radius: pose.radius + 12, angle: pose.angle,
+            arcText(item.title, radius: pose.radius + contentOffset, angle: pose.angle,
                     span: pose.span - 0.09, size: item.id == "web-search" ? 11 : 13,
                     color: selected ? style.primaryText : style.secondaryText, upper: pose.upper, center: bubbleCenter)
         }
@@ -154,7 +175,7 @@ struct LauncherRadialView: View {
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                 arcText(line, radius: 29 + CGFloat(index) * 14,
                         angle: .pi / 2, span: .pi * 0.92, size: 9,
-                        color: controller.launchError == nil ? style.secondaryText : style.pink)
+                        color: controller.launchError == nil ? style.secondaryText : style.secondaryAccent)
             }
         }
     }
@@ -173,7 +194,8 @@ struct LauncherRadialView: View {
     private func arcText(_ text: String, radius: CGFloat, angle: CGFloat, span: CGFloat,
                          size: CGFloat, color: Color, upper: Bool = false, center: CGPoint? = nil) -> some View {
         LauncherArcText(text: text, center: center ?? canvas.center, radius: radius, angle: angle, maxSpan: span,
-                        font: .systemFont(ofSize: size, weight: .medium), color: color, upper: upper)
+                        font: .systemFont(ofSize: size, weight: .medium), color: color, upper: upper, isResultLabel: true)
+            .equatable()
     }
 
     private var liquidSheen: some View {
@@ -186,7 +208,7 @@ struct LauncherRadialView: View {
             }
             for entry in canvas.entries where entry.pose.compression > 0.001 {
                 context.fill(Path(LauncherRadialLiquid.band(entry.pose, center: canvas.center)),
-                             with: .color(style.pink.opacity(entry.pose.opacity * entry.pose.compression * 0.06)))
+                             with: .color(style.secondaryAccent.opacity(entry.pose.opacity * entry.pose.compression * 0.06)))
             }
         }
         .allowsHitTesting(false)
@@ -197,9 +219,11 @@ struct LauncherRadialView: View {
         ZStack {
             Circle().fill(RadialGradient(colors: [style.accent.opacity(0.13), .clear], center: .center, startRadius: 0, endRadius: 24))
                 .frame(width: 48, height: 48)
-            Circle().stroke(AngularGradient(colors: [.cyan, .blue, .purple, .pink, .orange, .mint, .cyan], center: .center), lineWidth: 0.9)
+            let lens = style.film == nil ? [Color.cyan, .blue, .purple, .pink, .orange, .mint, .cyan]
+                : [style.accent, style.secondaryAccent, style.primaryText, style.accent]
+            Circle().stroke(AngularGradient(colors: lens, center: .center), lineWidth: 0.9)
                 .frame(width: 24, height: 24).blur(radius: 0.35)
-            Circle().fill(style == .darkBackdrop ? Color.white : style.accent).frame(width: 3, height: 3)
+            Circle().fill(style.lightBackdrop ? style.accent : Color.white).frame(width: 3, height: 3)
                 .shadow(color: style.accent, radius: 3)
         }
         .opacity(controller.radialIsAiming ? 1 : 0)
@@ -268,18 +292,23 @@ private struct LauncherRadialBlur: NSViewRepresentable {
     let style: LauncherCyberStyle
     let centerRadius: CGFloat
     let animating: Bool
-    private static var masks: [String: NSImage] = [:]
+    @Environment(\.displayScale) private var displayScale
+    private static var masks: [String: CGImage] = [:]
     private var maskKey: String {
         let ranges = canvas.bands.map { band in
             "\(band.id):\(band.pose.radius):\(band.pose.angle):\(band.pose.span):\(band.pose.opacity)"
         }.joined(separator: ";")
-        return "\(canvas.extent):\(ranges):\(canvas.flow):\(canvas.phase):\(Int(centerRadius))"
+        return "\(animating):\(displayScale):\(canvas.extent):\(ranges):\(canvas.flow):\(canvas.phase):\(Int(centerRadius))"
     }
-    final class Coordinator { var key: String? }
+    final class Coordinator {
+        var key: String?
+        let mask = CALayer()
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let effect = RadialEffectView()
+        effect.wantsLayer = true
         effect.material = .popover
         effect.blendingMode = .behindWindow
         effect.state = .active
@@ -288,108 +317,125 @@ private struct LauncherRadialBlur: NSViewRepresentable {
     }
 
     func updateNSView(_ effect: NSVisualEffectView, context: Context) {
-        let name: NSAppearance.Name = style == .lightBackdrop ? .aqua : .darkAqua
+        // Leave room for the film tint without making the glass denser.
+        let alpha: CGFloat = style.film == nil ? 1 : 0.82
+        if effect.alphaValue != alpha { effect.alphaValue = alpha }
+        let name: NSAppearance.Name = style.lightBackdrop ? .aqua : .darkAqua
         if effect.appearance?.name != name { effect.appearance = NSAppearance(named: name) }
-        guard context.coordinator.key != maskKey else { return }
-        context.coordinator.key = maskKey
-        if animating {
-            effect.maskImage = makeMask()
+        let key = maskKey
+        let mask = context.coordinator.mask
+        guard context.coordinator.key != key || effect.layer?.mask !== mask else { return }
+
+        let image: CGImage
+        if !animating, let cached = Self.masks[key] {
+            image = cached
         } else {
-            if Self.masks[maskKey] == nil {
+            guard let rendered = makeMask() else { return }
+            image = rendered
+            if !animating {
                 if Self.masks.count >= 32 { Self.masks.removeAll() }
-                Self.masks[maskKey] = makeMask()
+                Self.masks[key] = image
             }
-            effect.maskImage = Self.masks[maskKey]
         }
+        // Let the compositor scale the coverage map. AppKit's maskImage expects
+        // a display-sized bitmap and would offset a smaller one into a corner.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.frame = CGRect(origin: .zero, size: canvas.size)
+        mask.contents = image
+        if effect.layer?.mask !== mask { effect.layer?.mask = mask }
+        CATransaction.commit()
+        context.coordinator.key = key
     }
 
-    private func makeMask() -> NSImage? {
-        let canvas = canvas
-        let centerRadius = centerRadius
-        // A drawing representation lets AppKit rasterize the mask at the display's
-        // backing scale. A one-times bitmap is misregistered by the effect view.
-        let mask = NSImage(size: canvas.size, flipped: false) { bounds in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            let space = CGColorSpaceCreateDeviceRGB()
-            let white = CGColor(gray: 1, alpha: 1)
-            let clear = CGColor(gray: 1, alpha: 0)
-            func ring(_ radius: CGFloat, _ halfWidth: CGFloat, angles: ClosedRange<CGFloat>, opacity: CGFloat = 1) {
-                let outer = radius + halfWidth + LauncherRadialLayout.feather
-                let inner = max(0, radius - halfWidth - LauncherRadialLayout.feather)
-                guard let gradient = CGGradient(colorsSpace: space,
-                    colors: [clear, clear, white, white, clear] as CFArray,
-                    locations: [0, inner / outer, (radius - halfWidth) / outer, (radius + halfWidth) / outer, 1]) else { return }
-                context.saveGState()
-                context.setAlpha(opacity)
-                context.beginTransparencyLayer(auxiliaryInfo: nil)
-                context.drawRadialGradient(gradient, startCenter: canvas.center, startRadius: 0,
-                                           endCenter: canvas.center, endRadius: outer, options: [])
-                context.setBlendMode(.destinationIn)
-                func softenEdge(_ normal: CGPoint) {
-                    guard let edge = CGGradient(colorsSpace: space, colors: [clear, white] as CFArray, locations: [0, 1]) else { return }
-                    context.drawLinearGradient(edge,
-                        start: CGPoint(x: canvas.center.x - normal.x * 12, y: canvas.center.y - normal.y * 12),
-                        end: CGPoint(x: canvas.center.x + normal.x * 8, y: canvas.center.y + normal.y * 8),
-                        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                }
-                if angles.upperBound - angles.lowerBound < .pi * 2 - 0.001 {
-                    softenEdge(CGPoint(x: -sin(angles.lowerBound), y: cos(angles.lowerBound)))
-                    if angles.upperBound - angles.lowerBound < .pi - 0.001 {
-                        softenEdge(CGPoint(x: sin(angles.upperBound), y: -cos(angles.upperBound)))
-                    }
+    private func makeMask() -> CGImage? {
+        // Only the soft material mask is sampled every two points during motion.
+        // The 20-point feather still gets ten samples, and rest poses use full resolution.
+        let scale = animating ? 0.5 : displayScale
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(data: nil, width: Int((canvas.size.width * scale).rounded()),
+                                      height: Int((canvas.size.height * scale).rounded()), bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: space, bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue |
+                                          CGImageAlphaInfo.premultipliedFirst.rawValue) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        let white = CGColor(gray: 1, alpha: 1)
+        let clear = CGColor(gray: 1, alpha: 0)
+        func ring(_ radius: CGFloat, _ halfWidth: CGFloat, angles: ClosedRange<CGFloat>, opacity: CGFloat = 1) {
+            let outer = radius + halfWidth + LauncherRadialLayout.feather
+            let inner = max(0, radius - halfWidth - LauncherRadialLayout.feather)
+            guard let gradient = CGGradient(colorsSpace: space,
+                colors: [clear, clear, white, white, clear] as CFArray,
+                locations: [0, inner / outer, (radius - halfWidth) / outer, (radius + halfWidth) / outer, 1]) else { return }
+            context.saveGState()
+            context.setAlpha(opacity)
+            let partial = angles.upperBound - angles.lowerBound < .pi * 2 - 0.001
+            if partial {
+                let rect = CGRect(x: canvas.center.x - outer, y: canvas.center.y - outer,
+                                  width: outer * 2, height: outer * 2)
+                context.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
+            }
+            context.drawRadialGradient(gradient, startCenter: canvas.center, startRadius: 0,
+                                       endCenter: canvas.center, endRadius: outer, options: [])
+            context.setBlendMode(.destinationIn)
+            func softenEdge(_ normal: CGPoint) {
+                guard let edge = CGGradient(colorsSpace: space, colors: [clear, white] as CFArray, locations: [0, 1]) else { return }
+                context.drawLinearGradient(edge,
+                    start: CGPoint(x: canvas.center.x - normal.x * 12, y: canvas.center.y - normal.y * 12),
+                    end: CGPoint(x: canvas.center.x + normal.x * 8, y: canvas.center.y + normal.y * 8),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
+            if partial {
+                softenEdge(CGPoint(x: -sin(angles.lowerBound), y: cos(angles.lowerBound)))
+                if angles.upperBound - angles.lowerBound < .pi - 0.001 {
+                    softenEdge(CGPoint(x: sin(angles.upperBound), y: -cos(angles.upperBound)))
                 }
                 context.endTransparencyLayer()
-                context.setBlendMode(.normal)
-                context.restoreGState()
-            }
-            context.saveGState()
-            context.translateBy(x: 0, y: bounds.height)
-            context.scaleBy(x: 1, y: -1)
-            ring(LauncherRadialLayout.inputRadius, LauncherRadialLayout.inputThickness / 2, angles: .pi...(.pi * 2))
-            func liquid(_ path: CGPath, opacity: CGFloat) {
-                context.saveGState()
-                context.setAlpha(opacity)
-                context.setFillColor(white)
-                // Draw the source outside the image and retain only its blurred
-                // shadow, so the flowing mask has no hard filled-path boundary.
-                let displacement = canvas.size.width + 64
-                context.setShadow(offset: CGSize(width: displacement, height: 0), blur: 16, color: white)
-                context.translateBy(x: -displacement, y: 0)
-                context.addPath(path)
-                context.fillPath()
-                context.restoreGState()
-            }
-            let flow = min(1, canvas.flow)
-            for band in canvas.bands where band.pose.opacity > 0.001 {
-                let pose = band.pose
-                let localFlow = canvas.bridges.contains { $0.ring == band.ring } ? flow : 0
-                ring(pose.radius, LauncherRadialLayout.resultThickness / 2,
-                     angles: (pose.angle - pose.span / 2)...(pose.angle + pose.span / 2), opacity: pose.opacity * (1 - localFlow * 0.35))
-            }
-            for link in canvas.bridges {
-                let current = 0.75 + cos(canvas.phase + link.start * 2) * 0.25
-                liquid(LauncherRadialLiquid.bridge(link, center: canvas.center), opacity: link.opacity * current * 0.7)
-            }
-            if flow > 0.001 {
-                for entry in canvas.entries where entry.pose.opacity > 0.01 && canvas.bridges.contains(where: { $0.ring == entry.ring }) {
-                    var patch = entry.pose
-                    patch.span *= 1 - patch.compression * 0.12
-                    patch.angle += sin(canvas.phase + patch.angle) * flow * 0.055
-                    liquid(LauncherRadialLiquid.band(patch, center: canvas.center), opacity: patch.opacity * flow * 0.45)
-                }
-            }
-            if centerRadius > 0, let gradient = CGGradient(colorsSpace: space,
-                colors: [white, white, clear] as CFArray, locations: [0, 0.7, 1]) {
-                context.drawRadialGradient(gradient, startCenter: canvas.center, startRadius: 0,
-                    endCenter: canvas.center, endRadius: centerRadius + 12, options: [])
             }
             context.restoreGState()
-            return true
         }
-        mask.capInsets = NSEdgeInsets(top: canvas.size.height / 2 - 1, left: canvas.size.width / 2 - 1,
-                                     bottom: canvas.size.height / 2 - 1, right: canvas.size.width / 2 - 1)
-        mask.resizingMode = .stretch
-        return mask
+        context.saveGState()
+        context.translateBy(x: 0, y: canvas.size.height)
+        context.scaleBy(x: 1, y: -1)
+        ring(LauncherRadialLayout.inputRadius, LauncherRadialLayout.inputThickness / 2, angles: .pi...(.pi * 2))
+        func liquid(_ path: CGPath, opacity: CGFloat) {
+            context.saveGState()
+            context.setAlpha(opacity)
+            context.setFillColor(white)
+            // Draw the source outside the image and retain only its blurred
+            // shadow, so the flowing mask has no hard filled-path boundary.
+            let displacement = canvas.size.width + 64
+            context.setShadow(offset: CGSize(width: displacement * scale, height: 0), blur: 16 * scale, color: white)
+            context.translateBy(x: -displacement, y: 0)
+            context.addPath(path)
+            context.fillPath()
+            context.restoreGState()
+        }
+        let flow = min(1, canvas.flow)
+        for band in canvas.bands where band.pose.opacity > 0.001 {
+            let pose = band.pose
+            let localFlow = canvas.bridges.contains { $0.ring == band.ring } ? flow : 0
+            ring(pose.radius, LauncherRadialLayout.resultThickness / 2,
+                 angles: (pose.angle - pose.span / 2)...(pose.angle + pose.span / 2), opacity: pose.opacity * (1 - localFlow * 0.35))
+        }
+        for link in canvas.bridges {
+            let current = 0.75 + cos(canvas.phase + link.start * 2) * 0.25
+            liquid(LauncherRadialLiquid.bridge(link, center: canvas.center), opacity: link.opacity * current * 0.7)
+        }
+        if flow > 0.001 {
+            for entry in canvas.entries where entry.pose.opacity > 0.01 && canvas.bridges.contains(where: { $0.ring == entry.ring }) {
+                var patch = entry.pose
+                patch.span *= 1 - patch.compression * 0.12
+                patch.angle += sin(canvas.phase + patch.angle) * flow * 0.055
+                liquid(LauncherRadialLiquid.band(patch, center: canvas.center), opacity: patch.opacity * flow * 0.45)
+            }
+        }
+        if centerRadius > 0, let gradient = CGGradient(colorsSpace: space,
+            colors: [white, white, clear] as CFArray, locations: [0, 0.7, 1]) {
+            context.drawRadialGradient(gradient, startCenter: canvas.center, startRadius: 0,
+                endCenter: canvas.center, endRadius: centerRadius + 12, options: [])
+        }
+        context.restoreGState()
+        return context.makeImage()
     }
 }
 
@@ -408,33 +454,35 @@ private struct LauncherPrismaticRay: View {
             guard distance > 2 else { return }
             let normal = CGPoint(x: -vector.y / distance, y: vector.x / distance)
             let end = CGPoint(x: origin.x + vector.x, y: origin.y + vector.y)
-            let spectrum: [Color] = [.init(red: 0.44, green: 0.35, blue: 1), .init(red: 0.12, green: 0.62, blue: 1),
+            let spectrum: [Color] = style.film.map { film in
+                [Color(nsColor: film.right), style.secondaryAccent, style.primaryText, style.accent, Color(nsColor: film.left)]
+            } ?? [.init(red: 0.44, green: 0.35, blue: 1), .init(red: 0.12, green: 0.62, blue: 1),
                                      .init(red: 0.15, green: 0.94, blue: 0.94), .init(red: 0.52, green: 1, blue: 0.70),
                                      .init(red: 1, green: 0.85, blue: 0.38), .init(red: 1, green: 0.40, blue: 0.52),
                                      .init(red: 0.95, green: 0.34, blue: 0.84)]
             let spread = min(4.5, distance * 0.023)
             for (index, color) in spectrum.enumerated() {
-                let offset = (CGFloat(index) - 3) / 3 * spread
+                let offset = (2 * CGFloat(index) / CGFloat(spectrum.count - 1) - 1) * spread
                 var path = Path()
                 path.move(to: origin)
                 path.addQuadCurve(to: CGPoint(x: end.x + normal.x * offset, y: end.y + normal.y * offset),
                                   control: CGPoint(x: origin.x + vector.x * 0.62, y: origin.y + vector.y * 0.62))
                 context.drawLayer { glow in
                     glow.addFilter(.blur(radius: 1.6))
-                    glow.stroke(path, with: .color(color.opacity(style == .lightBackdrop ? 0.5 : 0.65)), lineWidth: 1.8)
+                    glow.stroke(path, with: .color(color.opacity(style.lightBackdrop ? 0.5 : 0.65)), lineWidth: 1.8)
                 }
                 context.stroke(path, with: .linearGradient(Gradient(colors: [color.opacity(0.05), color.opacity(0.85)]),
                                                          startPoint: origin, endPoint: end), lineWidth: 0.8)
             }
             var core = Path(); core.move(to: origin); core.addLine(to: end)
-            context.stroke(core, with: .color(style == .darkBackdrop ? Color.white.opacity(0.95) : style.accent), lineWidth: 1)
+            context.stroke(core, with: .color(style.lightBackdrop ? style.accent : Color.white.opacity(0.95)), lineWidth: 1)
             context.drawLayer { glow in
                 glow.addFilter(.blur(radius: 4))
                 glow.fill(Path(ellipseIn: CGRect(x: end.x - 4, y: end.y - 4, width: 8, height: 8)),
                           with: .color(style.accent.opacity(0.85)))
             }
             context.fill(Path(ellipseIn: CGRect(x: end.x - 1.6, y: end.y - 1.6, width: 3.2, height: 3.2)),
-                         with: .color(style == .darkBackdrop ? .white : style.accent))
+                         with: .color(style.lightBackdrop ? style.accent : .white))
         }
     }
 }

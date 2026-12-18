@@ -106,6 +106,10 @@ public enum LauncherSkin: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum LauncherPalette: String, Codable, CaseIterable, Sendable {
+    case original, tokyo, california, hongKong, paris, arrakis, seoul, nordic, rome, ocean, silver
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     /// Append AI status dots after the selected metrics. Legacy key retained for saved settings.
     public var compactAIMenuBar: Bool
@@ -145,6 +149,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var applicationLauncherEnabled: Bool
     public var applicationLauncherShortcut: LauncherShortcut
     public var applicationLauncherSkin: LauncherSkin
+    public var launcherPalette: LauncherPalette
+    public var radialPalette: LauncherPalette
     public var skydiveEnabled: Bool
 
 
@@ -221,6 +227,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         applicationLauncherEnabled: Bool = true,
         applicationLauncherShortcut: LauncherShortcut = .controlSpace,
         applicationLauncherSkin: LauncherSkin = .classic,
+        launcherPalette: LauncherPalette = .original,
+        radialPalette: LauncherPalette = .original,
         skydiveEnabled: Bool = true,
         desktopPetDockPosition: PetDockPosition = .bottomRight,
         desktopCompanionAppearance: CompanionAppearance = .biti,
@@ -253,6 +261,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.applicationLauncherEnabled = applicationLauncherEnabled
         self.applicationLauncherShortcut = applicationLauncherShortcut
         self.applicationLauncherSkin = applicationLauncherSkin
+        self.launcherPalette = launcherPalette
+        self.radialPalette = radialPalette
         self.skydiveEnabled = skydiveEnabled
         self.desktopPetDockPosition = desktopPetDockPosition.fixedPosition
         self.desktopCompanionAppearance = desktopCompanionAppearance
@@ -379,6 +389,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case compactAIMenuBar, notifyAgentEvents, protectConcurrentReminders
         case applicationLauncherEnabled, applicationLauncherShortcut, applicationLauncherSkin, skydiveEnabled
+        case launcherPalette, radialPalette
         case showCPU, showMemory, showNetwork, showThermal, showGPU
         case menuBarMetricColumns
         case menuBarShowCPU, menuBarShowMemory, menuBarShowNetwork, menuBarShowTokenRate, menuBarShowThermal, menuBarShowGPU
@@ -410,6 +421,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         else { applicationLauncherShortcut = .controlSpace }
         skydiveEnabled = try container.decodeIfPresent(Bool.self, forKey: .skydiveEnabled) ?? true
         applicationLauncherSkin = (try? container.decode(LauncherSkin.self, forKey: .applicationLauncherSkin)) ?? .classic
+        launcherPalette = (try? container.decode(LauncherPalette.self, forKey: .launcherPalette)) ?? .original
+        radialPalette = (try? container.decode(LauncherPalette.self, forKey: .radialPalette)) ?? .original
         desktopPetDockPosition = (try container.decodeIfPresent(PetDockPosition.self, forKey: .desktopPetDockPosition) ?? .bottomRight).fixedPosition
         desktopCompanionAppearance = try container.decodeIfPresent(CompanionAppearance.self, forKey: .desktopCompanionAppearance) ?? .biti
         desktopCompanionHeadDisplay = (try? container.decode(CompanionHeadDisplay.self, forKey: .desktopCompanionHeadDisplay)) ?? .activityTicker
@@ -511,6 +524,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         try container.encode(applicationLauncherShortcut, forKey: .applicationLauncherShortcut)
         try container.encode(skydiveEnabled, forKey: .skydiveEnabled)
         try container.encode(applicationLauncherSkin, forKey: .applicationLauncherSkin)
+        try container.encode(launcherPalette, forKey: .launcherPalette)
+        try container.encode(radialPalette, forKey: .radialPalette)
         try container.encode(desktopPetDockPosition, forKey: .desktopPetDockPosition)
         try container.encode(desktopCompanionAppearance, forKey: .desktopCompanionAppearance)
         try container.encode(desktopCompanionHeadDisplay, forKey: .desktopCompanionHeadDisplay)

@@ -41,6 +41,8 @@ final class AppSettingsTests: XCTestCase {
         settings.menuBarCatIconScale = 0.75
         settings.menuBarIconStyle = .lineCPU
         settings.applicationLauncherSkin = .cyber
+        settings.launcherPalette = .tokyo
+        settings.radialPalette = .seoul
         settings.showDesktopPet = false
         settings.pollIntervalSeconds = 7
         settings.menuBarRefreshIntervalSeconds = 2.5
@@ -206,6 +208,8 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(loaded.menuBarMetricColumns, [.init(top: .memory), .init(top: .codexFiveHour, bottom: .codexWeekly)])
         // New fields get defaults when absent.
         XCTAssertEqual(loaded.applicationLauncherSkin, .classic)
+        XCTAssertEqual(loaded.launcherPalette, .original)
+        XCTAssertEqual(loaded.radialPalette, .original)
         XCTAssertTrue(loaded.menuBarShowCatIcon)
         XCTAssertEqual(loaded.menuBarCatIconScale, AppSettings.defaultCatIconScale)
         XCTAssertEqual(loaded.menuBarIconStyle, .rainTokcat)

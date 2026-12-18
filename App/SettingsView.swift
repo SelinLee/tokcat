@@ -507,6 +507,9 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                LauncherPalettePicker(selection: settings.applicationLauncherSkin == .radial
+                    ? binding(\.radialPalette) : binding(\.launcherPalette),
+                    radial: settings.applicationLauncherSkin == .radial)
                 if settings.applicationLauncherSkin == .radial {
                     Text("输入框中，← → 移动光标，↑ ↓ 翻历史，⌘↑ 直接选中上方结果。到最旧记录或当前草稿后再按一次，即可选中该方向的结果。选中结果后，用四个方向键移动，回车执行。按住 ⌘ 锁定鼠标，以色散光线指向结果，松开执行；Esc 收起。")
                         .font(.caption).foregroundStyle(.secondary)

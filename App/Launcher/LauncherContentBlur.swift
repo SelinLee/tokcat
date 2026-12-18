@@ -2,7 +2,23 @@ import AppKit
 import SwiftUI
 
 /// Blurs the desktop underneath the launcher as one continuous, feathered surface.
-struct LauncherContentBlur: NSViewRepresentable {
+struct LauncherContentBlur: View {
+    let style: LauncherCyberStyle
+
+    var body: some View {
+        LauncherBackdropEffect(style: style)
+            .overlay {
+                if let film = style.film {
+                    film.tint
+                        .padding(.horizontal, LauncherLayout.cyberBackdropMargins.width)
+                        .padding(.vertical, LauncherLayout.cyberBackdropMargins.height)
+                        .blur(radius: 10)
+                }
+            }
+    }
+}
+
+private struct LauncherBackdropEffect: NSViewRepresentable {
     let style: LauncherCyberStyle
 
     private static let mask = featheredMask()
@@ -18,7 +34,9 @@ struct LauncherContentBlur: NSViewRepresentable {
     }
 
     func updateNSView(_ effect: NSVisualEffectView, context: Context) {
-        let appearance: NSAppearance.Name = style == .lightBackdrop ? .aqua : .darkAqua
+        // Leave room for the film tint without making the glass denser.
+        effect.alphaValue = style.film == nil ? 1 : 0.82
+        let appearance: NSAppearance.Name = style.lightBackdrop ? .aqua : .darkAqua
         if effect.appearance?.name != appearance {
             effect.appearance = NSAppearance(named: appearance)
         }

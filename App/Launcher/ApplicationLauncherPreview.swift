@@ -396,6 +396,17 @@ enum ApplicationLauncherPreview {
                 }
             }
         }
+        preferences.radialPalette = .tokyo
+        for palette in [LauncherPalette.seoul, .ocean, .original] {
+            preferences.launcherPalette = palette
+            settings.send(preferences)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            hosting.layoutSubtreeIfNeeded()
+            precondition(controller.palette == palette && field.currentEditor() === editor && editor.string == term)
+            let light = field.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .darkAqua
+            let style = LauncherCyberStyle(lightBackdrop: light, palette: palette)
+            precondition(editor.insertionPointColor == (palette == .original ? .textColor : style.caret))
+        }
         preferences.applicationLauncherSkin = .cyber
         settings.send(preferences)
         for text in ["", "中", "", "Chrome", ""] {

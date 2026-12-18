@@ -19,6 +19,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     }
     @Published private(set) var shortcutError: String?
     @Published private(set) var skin: LauncherSkin = .classic
+    @Published private(set) var palette: LauncherPalette = .original
     @Published private(set) var cyberBackdropIsLight: Bool?
     @Published private(set) var query = ""
     @Published private(set) var results: [LauncherApplication] = []
@@ -256,13 +257,21 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             .removeDuplicates()
             .sink { [weak self] preferences in self?.apply(preferences) }
         skinSubscription = settings
-            .map(\.applicationLauncherSkin)
-            .removeDuplicates()
-            .sink { [weak self] skin in self?.applySkin(skin) }
+            .map { ($0.applicationLauncherSkin, $0.applicationLauncherSkin == .radial ? $0.radialPalette : $0.launcherPalette) }
+            .removeDuplicates(by: ==)
+            .sink { [weak self] skin, palette in self?.applySkin(skin, palette: palette) }
     }
 
-    private func applySkin(_ skin: LauncherSkin) {
-        guard self.skin != skin else { return }
+    private func applySkin(_ skin: LauncherSkin, palette: LauncherPalette) {
+        let paletteChanged = self.palette != palette
+        if paletteChanged { self.palette = palette }
+        guard self.skin != skin else {
+            if paletteChanged {
+                startBackdropSampling()
+                updateRadialDefinitionPanel()
+            }
+            return
+        }
         let wasRadial = self.skin == .radial
         stopRadialTracking()
         self.skin = skin
@@ -401,7 +410,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         guard let searchField, panel.makeFirstResponder(searchField),
               let editor = searchField.currentEditor() as? NSTextView else { return }
         let isLight = cyberBackdropIsLight ?? (panel.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .darkAqua)
-        editor.insertionPointColor = skin.usesCyberAppearance ? LauncherCyberStyle(lightBackdrop: isLight).caret : .textColor
+        editor.insertionPointColor = skin.usesCyberAppearance || palette != .original
+            ? LauncherCyberStyle(lightBackdrop: isLight, palette: palette).caret : .textColor
         editor.shadow = searchField.shadow
     }
 
@@ -638,7 +648,9 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
 
     private func resizePanel() {
         if skin == .radial {
-            radialMotion.update(items: radialItems, layout: radialLayout, animated: panel?.isVisible == true)
+            let items = radialItems
+            let layout = LauncherRadialLayout(weights: items.map(\.weight))
+            radialMotion.update(items: items, layout: layout, animated: panel?.isVisible == true, screen: panel?.screen)
         }
         guard let panel, panel.isVisible else { return }
         if skin == .radial {
@@ -1034,11 +1046,12 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
                 "inputSelection": radialInputSelection.location]
     }
 
-    func configurePreview(applications: [LauncherApplication], query: String, skin: LauncherSkin = .classic) {
+    func configurePreview(applications: [LauncherApplication], query: String, skin: LauncherSkin = .classic,
+                          palette: LauncherPalette = .original) {
         scanGeneration += 1
         lastScan = Date()
         isIndexing = false
-        applySkin(skin)
+        applySkin(skin, palette: palette)
         index = ApplicationSearchIndex(applications: applications)
         self.query = query
         historyRoll = nil
@@ -1060,7 +1073,8 @@ extension ApplicationLauncherController {
         let size = CGSize(width: canvas.size.width * scale, height: canvas.size.height * scale)
         let origin = CGPoint(x: min(max(anchor.x - size.width / 2, visible.minX + 12), visible.maxX - size.width - 12),
                              y: min(max(anchor.y - canvas.extent * scale, visible.minY + 12), visible.maxY - size.height - 12))
-        setPanelFrame(CGRect(origin: origin, size: size))
+        let frame = CGRect(origin: origin, size: size)
+        if panel.frame != frame { setPanelFrame(frame) }
         radialAnchor = CGPoint(x: origin.x + canvas.center.x * scale, y: origin.y + canvas.extent * scale)
         updateRadialDefinitionPanel()
     }
@@ -1284,7 +1298,7 @@ extension ApplicationLauncherController {
         dictionaryPanel = reading
         let light = cyberBackdropIsLight ?? (panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .darkAqua)
         reading.update(word: dictionaryInput?.text ?? "词典释义", definition: definition,
-                       style: LauncherCyberStyle(lightBackdrop: light))
+                       style: LauncherCyberStyle(lightBackdrop: light, palette: palette))
         let size = reading.preferredSize
         let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? panel.frame
         var origin = CGPoint(x: panel.frame.maxX + 8, y: panel.frame.maxY - size.height)

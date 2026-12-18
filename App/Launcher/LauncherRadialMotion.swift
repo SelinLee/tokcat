@@ -49,13 +49,12 @@ final class LauncherRadialMotion: ObservableObject {
     var onSettled: (() -> Void)?
     private var destination = Frame()
     private var source = Frame()
-    private var timer: Timer?
+    private var frameClock: AnyCancellable?
     private var started: TimeInterval = 0
     private let duration: TimeInterval = 0.96
+    private let fadeDuration: CGFloat = 0.46
 
-    deinit { timer?.invalidate() }
-
-    func update(items: [LauncherRadialItem], layout: LauncherRadialLayout, animated: Bool) {
+    func update(items: [LauncherRadialItem], layout: LauncherRadialLayout, animated: Bool, screen: NSScreen? = nil) {
         let entries = layout.slots.map { slot in
             Entry(item: items[slot.index], ring: slot.ring, pose: Pose(radius: slot.radius, angle: slot.angle, span: slot.span))
         }
@@ -85,7 +84,6 @@ final class LauncherRadialMotion: ObservableObject {
             }
             return
         }
-        timer?.invalidate()
         let previous = Dictionary(uniqueKeysWithValues: frame.entries.map { ($0.id, $0) })
         let liveIDs = Set(entries.map(\.id))
         var from = entries.map { entry -> Entry in
@@ -114,16 +112,32 @@ final class LauncherRadialMotion: ObservableObject {
         frame = source
         isAnimating = true
         started = ProcessInfo.processInfo.systemUptime
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.advance() }
+        // A new keystroke changes the destination, not the refresh cadence.
+        guard frameClock == nil else { return }
+        if #available(macOS 14, *), let screen = screen ?? NSScreen.main {
+            let target = FrameTarget()
+            target.motion = self
+            let link = screen.displayLink(target: target, selector: #selector(FrameTarget.tick))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            frameClock = AnyCancellable { link.invalidate() }
+        } else {
+            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.advance() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            frameClock = AnyCancellable { timer.invalidate() }
         }
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    // CADisplayLink retains its target until invalidation.
+    @MainActor private final class FrameTarget: NSObject {
+        weak var motion: LauncherRadialMotion?
+        @objc func tick() { motion?.advance() }
     }
 
     func finishImmediately() {
-        timer?.invalidate()
-        timer = nil
+        frameClock = nil
         isAnimating = false
         frame = destination
     }
@@ -153,16 +167,21 @@ final class LauncherRadialMotion: ObservableObject {
         // bubbles separate and their surface tension settles.
         let t = CGFloat(elapsed)
         let spring = 1 - exp(-7.5 * t) * (cos(11 * t) + 7.5 / 11 * sin(11 * t))
-        let fade = min(1, t / 0.46)
+        let fade = min(1, t / fadeDuration)
         let alpha = fade * fade * (3 - 2 * fade)
         let envelope = pow(max(0, sin(.pi * t / CGFloat(duration))), 0.75)
         let flow = min(1.35, source.flow * (1 - alpha) + envelope)
         func interpolate(_ from: Pose, _ to: Pose) -> Pose {
             let angleDelta = atan2(sin(to.angle - from.angle), cos(to.angle - from.angle))
+            // Retiring items must keep fading across keystrokes. Restarting the
+            // easing curve from each intermediate opacity keeps old results alive
+            // indefinitely during rapid typing, even after they become invisible.
+            let opacity = to.opacity == 0 ? max(0, from.opacity - t / fadeDuration)
+                : from.opacity + (to.opacity - from.opacity) * alpha
             return Pose(radius: max(24, from.radius + (to.radius - from.radius) * spring),
                 angle: from.angle + angleDelta * spring,
                 span: min(.pi * 2, max(0.08, from.span + (to.span - from.span) * spring)),
-                opacity: from.opacity + (to.opacity - from.opacity) * alpha,
+                opacity: opacity,
                 compression: from.compression * (1 - alpha))
         }
         let targets = Dictionary(uniqueKeysWithValues: destination.entries.map { ($0.id, $0.pose) })
@@ -174,8 +193,10 @@ final class LauncherRadialMotion: ObservableObject {
             result.opacity = 0
             return result
         }
-        var entries = source.entries.map { entry in
-            Entry(item: entry.item, ring: entry.ring, pose: interpolate(entry.pose, targets[entry.id] ?? retiring(entry.pose)), isDeparting: entry.isDeparting)
+        var entries = source.entries.compactMap { entry -> Entry? in
+            let pose = interpolate(entry.pose, targets[entry.id] ?? retiring(entry.pose))
+            if entry.isDeparting && pose.opacity <= 0 { return nil }
+            return Entry(item: entry.item, ring: entry.ring, pose: pose, isDeparting: entry.isDeparting)
         }
         // Interaction is angular and strictly local to one circle. Neither
         // radial boundaries nor centers bend, and different rings never fuse.
@@ -222,8 +243,10 @@ final class LauncherRadialMotion: ObservableObject {
             entries[i].pose.angle += min(0.09, max(-0.09, angularOffsets[i])) * alpha
             entries[i].pose.compression += contacts[i] * alpha
         }
-        frame = Frame(entries: entries, bands: source.bands.map { band in
-            Band(id: band.id, ring: band.ring, pose: interpolate(band.pose, bandTargets[band.id] ?? retiring(band.pose)))
+        frame = Frame(entries: entries, bands: source.bands.compactMap { band in
+            let pose = interpolate(band.pose, bandTargets[band.id] ?? retiring(band.pose))
+            guard pose.opacity > 0 || bandTargets[band.id] != nil else { return nil }
+            return Band(id: band.id, ring: band.ring, pose: pose)
         }, bridges: bridges, flow: flow, phase: source.phase + t * 8, extent: source.extent)
     }
 }

@@ -86,12 +86,13 @@ enum LauncherRadialPreview {
         verifyBubbleMotion(controller)
         for dark in [false, true] {
             NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            for state in ["empty", "pair", "pressed", "aiming", "many", "outer-aiming", "calculator", "translation", "word-option", "word-selected", "chinese", "long-input"] {
-                let query = state == "empty" ? "" : state == "calculator" ? "sqrt(9)+2^3"
+            for state in ["empty", "pair", "pressed", "aiming", "many", "outer-aiming", "calculator", "translation",
+                          "word-option", "word-selected", "chinese", "long-input", "film-empty", "film-pair", "film-aiming"] {
+                let query = state.hasSuffix("empty") ? "" : state == "calculator" ? "sqrt(9)+2^3"
                     : state == "translation" ? "tran+How are you?" : state.hasPrefix("word-") ? "apple" : state == "chinese" ? "计算器"
                     : state == "long-input" ? "输入很长的中文测试👩‍🚀与 English 12345678901234567890" : "app"
                 controller.configurePreview(applications: state == "many" || state == "outer-aiming" ? applications : Array(applications.prefix(2)),
-                                            query: query, skin: .radial)
+                                            query: query, skin: .radial, palette: state.hasPrefix("film-") ? .tokyo : .original)
                 if state == "word-selected" {
                     controller.revealDictionaryDefinition()
                     let deadline = Date().addingTimeInterval(2)
@@ -108,9 +109,9 @@ enum LauncherRadialPreview {
                 host.layoutSubtreeIfNeeded()
                 guard let field = controller.searchField else { preconditionFailure("No radial input") }
                 precondition(window.makeFirstResponder(field))
-                if ["pressed", "aiming", "outer-aiming"].contains(state) {
+                if ["pressed", "aiming", "outer-aiming", "film-aiming"].contains(state) {
                     precondition(controller.beginRadialAim(capturePointer: false))
-                    if state == "aiming" { controller.moveRadialAim(dx: 90, dy: 90) }
+                    if state == "aiming" || state == "film-aiming" { controller.moveRadialAim(dx: 90, dy: 90) }
                     if state == "outer-aiming" {
                         controller.moveRadialAim(dx: 0, dy: LauncherRadialLayout.resultRadius + LauncherRadialLayout.ringSpacing)
                     }
@@ -291,6 +292,14 @@ enum LauncherRadialPreview {
             RunLoop.main.run(until: Date().addingTimeInterval(1.12))
             precondition(!motion.isAnimating && motion.frame.entries.count == many.count)
             precondition(motion.frame.entries.allSatisfy { !$0.isDeparting && $0.pose.opacity == 1 && $0.pose.compression == 0 })
+
+            // Repeated input must not keep discarded titles and outer rings alive.
+            for count in [1, 2, 1, 2, 1, 2, 1, 2] {
+                let subset = Array(many.prefix(count))
+                motion.update(items: subset, layout: LauncherRadialLayout(count: count), animated: true)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.09))
+            }
+            precondition(motion.frame.entries.count == 2 && motion.frame.bands.allSatisfy { $0.ring < 2 })
         }
         // Close sectors on different radii must never acquire a liquid link.
         controller.configurePreview(applications: applications, query: "apple", skin: .radial)
