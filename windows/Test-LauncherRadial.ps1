@@ -16,6 +16,20 @@ try {
     $top=300; $bottom=0
     foreach($y in 40..120) { foreach($x in 50..250) { if($arc.GetPixel($x,$y).R -gt 100) { $top=[Math]::Min($top,$y); $bottom=[Math]::Max($bottom,$y) } } }
     Assert-Radial ($bottom-$top -gt 24) 'Letters must follow a circular baseline instead of joining into a flat text run.'
+    # Clipping a long paste must keep the same glyphs, selection and marked
+    # range as the local text around the caret, including joined emoji.
+    function Get-ArcHash([string]$text,[int]$caret) {
+        $arcGraphics.Clear([Drawing.Color]::Black)
+        [TokcatLauncherRadial]::DrawArcText($arcGraphics,$text,76,[Math]::PI*1.5,[Math]::PI*0.76,$arcFont,[Drawing.Color]::White,$true,$caret,2,$caret,3)
+        $stream=[IO.MemoryStream]::new(); $hash=[Security.Cryptography.SHA256]::Create()
+        try { $arc.Save($stream,[Drawing.Imaging.ImageFormat]::Png); return [Convert]::ToBase64String($hash.ComputeHash($stream.ToArray())) }
+        finally { $stream.Dispose(); $hash.Dispose() }
+    }
+    $padding='abcd' * 1024
+    $local=('abcd' * 10)+'👩‍💻中文'+('efgh' * 10)
+    Assert-Radial ((Get-ArcHash ($padding+$local+$padding) ($padding.Length+40)) -eq (Get-ArcHash $local 40)) 'A middle caret must retain local glyphs and IME marks.'
+    Assert-Radial ((Get-ArcHash ($padding+$local) ($padding.Length+$local.Length)) -eq (Get-ArcHash $local $local.Length)) 'A trailing caret must retain the visible suffix.'
+    Assert-Radial ((Get-ArcHash ($local+$padding) 0) -eq (Get-ArcHash $local 0)) 'A leading caret must retain the visible prefix.'
 } finally { $arcFont.Dispose();$arcGraphics.Dispose();$arc.Dispose() }
 # Match the Mac layout's published test vectors, including its lower-pair scan.
 $weighted=[TokcatRadialLayout]::new([double[]]@(1,4,2,0.25))

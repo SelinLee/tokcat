@@ -245,7 +245,9 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     public double LastRenderMilliseconds { get; private set; }
     Bitmap contentLayer, presentation;
     byte[] maskPixels, animatedMaskPixels, maskRasterPixels;
+    byte[] maskScratch;
     int[] framePixels;
+    bool fogDirty;
     readonly int[] fogPalette = new int[256];
     int fogColor;
     string contentKey;
@@ -550,14 +552,17 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
                 var live = surface.Bounds;
                 if (live.IsEmpty) Follow(pointer); else window.Location = live.Location;
             }
-            else if (!Aiming)
+            else
             {
                 var point = LocalPoint(pointer);
-                string id = Motion.HitTest(point); int index = Array.FindIndex(Items, r => r.Key == id);
-                if (index >= 0) window.Results.SelectedIndex = index;
-                else if (OverInput(point)) window.Results.SelectedIndex = TokcatRadialLayout.InputIndex;
+                string id = Motion.HitTest(point);
+                int index = Array.FindIndex(accessibleItems, r => r.Key == id);
+                if ((index >= 0 || OverInput(point)) && index != window.Results.SelectedIndex)
+                {
+                    window.Results.SelectedIndex = index;
+                    dirty = true;
+                }
             }
-            if (!Following) dirty = true;
         }
         previousPointer = pointer;
         if (Following && !surface.Bounds.IsEmpty) window.Location = surface.Bounds.Location;
@@ -603,7 +608,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         if (preciseTimer) { timeEndPeriod(1); preciseTimer = false; }
         if (contentLayer != null) { contentLayer.Dispose(); contentLayer = null; }
         if (presentation != null) { presentation.Dispose(); presentation = null; }
-        maskPixels = animatedMaskPixels = maskRasterPixels = null; framePixels = null; contentKey = null;
+        maskPixels = animatedMaskPixels = maskRasterPixels = maskScratch = null; framePixels = null; contentKey = null;
         maskKey = null; maskCache.Clear();
         foreach (var sprite in resultSprites.Values) sprite.Dispose(); resultSprites.Clear(); spriteOrder.Clear(); resultGeometry.Clear();
         ClearLabelGlyphs();
@@ -689,33 +694,37 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             if (Aiming) DrawRay(g);
         }
     }
-    static void Blur(Bitmap image, int radius)
+    void BlurMask(int width, int height, int stride, int radius)
     {
-        var bounds = new Rectangle(Point.Empty, image.Size);
-        var data = image.LockBits(bounds, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
-        try
+        // Only alpha contributes to the final tint. Keep the raster in memory
+        // between the separable box passes and the upsampler.
+        if (maskScratch == null || maskScratch.Length != width * height) maskScratch = new byte[width * height];
+        int box = Math.Max(1, (int)Math.Round(radius * 0.58)), size = box * 2 + 1;
+        for (int pass = 0; pass < 3; pass++)
         {
-            int width = image.Width, height = image.Height, stride = data.Stride;
-            byte[] pixels = new byte[stride * height], scratch = new byte[stride * height];
-            Marshal.Copy(data.Scan0, pixels, 0, pixels.Length);
-            // Three separable box passes approximate the Mac Gaussian blur.
-            int box = Math.Max(1, (int)Math.Round(radius * 0.58)), size = box * 2 + 1;
-            for (int pass = 0; pass < 3; pass++)
+            for (int y = 0; y < height; y++)
             {
-                for (int y = 0; y < height; y++) for (int c = 0; c < 4; c++)
+                int row = y * stride + 3, sum = 0;
+                for (int k = 0; k <= box && k < width; k++) sum += maskRasterPixels[row + k * 4];
+                for (int x = 0; x < width; x++)
                 {
-                    int sum = 0; for (int k = 0; k <= box && k < width; k++) sum += pixels[y * stride + k * 4 + c];
-                    for (int x = 0; x < width; x++) { scratch[y * stride + x * 4 + c] = (byte)(sum / size); if (x - box >= 0) sum -= pixels[y * stride + (x - box) * 4 + c]; if (x + box + 1 < width) sum += pixels[y * stride + (x + box + 1) * 4 + c]; }
-                }
-                for (int x = 0; x < width; x++) for (int c = 0; c < 4; c++)
-                {
-                    int sum = 0; for (int k = 0; k <= box && k < height; k++) sum += scratch[k * stride + x * 4 + c];
-                    for (int y = 0; y < height; y++) { pixels[y * stride + x * 4 + c] = (byte)(sum / size); if (y - box >= 0) sum -= scratch[(y - box) * stride + x * 4 + c]; if (y + box + 1 < height) sum += scratch[(y + box + 1) * stride + x * 4 + c]; }
+                    maskScratch[y * width + x] = (byte)(sum / size);
+                    if (x >= box) sum -= maskRasterPixels[row + (x - box) * 4];
+                    if (x + box + 1 < width) sum += maskRasterPixels[row + (x + box + 1) * 4];
                 }
             }
-            Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+            for (int x = 0; x < width; x++)
+            {
+                int sum = 0;
+                for (int k = 0; k <= box && k < height; k++) sum += maskScratch[k * width + x];
+                for (int y = 0; y < height; y++)
+                {
+                    maskRasterPixels[y * stride + x * 4 + 3] = (byte)(sum / size);
+                    if (y >= box) sum -= maskScratch[(y - box) * width + x];
+                    if (y + box + 1 < height) sum += maskScratch[(y + box + 1) * width + x];
+                }
+            }
         }
-        finally { image.UnlockBits(data); }
     }
     void DrawWheelContents(Graphics g)
     {
@@ -756,7 +765,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         string geometry = size.Width + ":" + size.Height + ":" + Scale + ":" + Motion.Extent + ":" + centerFog + ":" + animated + ":" +
             string.Join(";", Motion.Bands.Select(b => string.Join(",", new object[] { b.Pose.Radius, b.Pose.Angle, b.Pose.Span, b.Pose.Opacity })));
         if (maskPixels != null && maskKey == geometry) return;
-        maskKey = geometry;
+        maskKey = geometry; fogDirty = true;
         if (!animated && maskCache.TryGetValue(geometry, out maskPixels)) return;
         int length = size.Width * size.Height;
         if (animated)
@@ -783,7 +792,6 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
                 }
                 if (centerFog) using (var fill = new SolidBrush(Color.White)) g.FillEllipse(fill, -34, -34, 68, 68);
             }
-            Blur(small, Math.Max(1, (int)Math.Round(8 * Scale * detail)));
             // Only alpha is needed. Upsample the blurred mask directly instead
             // of scaling an ARGB bitmap and reading all four channels back.
             var data = small.LockBits(new Rectangle(Point.Empty, small.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
@@ -793,6 +801,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
                 if (maskRasterPixels == null || maskRasterPixels.Length != stride * small.Height) maskRasterPixels = new byte[stride * small.Height];
                 Marshal.Copy(data.Scan0, maskRasterPixels, 0, maskRasterPixels.Length);
                 int smallWidth = small.Width, smallHeight = small.Height;
+                BlurMask(smallWidth, smallHeight, stride, Math.Max(1, (int)Math.Round(8 * Scale * detail)));
                 int width = size.Width, height = size.Height;
                 for (int y = 0; y < height; y++)
                 {
@@ -822,16 +831,20 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         Color color = window.Appearance.Surface;
         if (fogColor != color.ToArgb())
         {
-            fogColor = color.ToArgb();
+            fogColor = color.ToArgb(); fogDirty = true;
             for (int alpha = 0; alpha < 256; alpha++) fogPalette[alpha] = (alpha << 24) | (color.R * alpha / 255 << 16) | (color.G * alpha / 255 << 8) | (color.B * alpha / 255);
         }
         var data = image.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
         try
         {
             int stride = data.Stride / 4, length = stride * height;
-            if (framePixels == null || framePixels.Length != length) framePixels = new int[length];
-            for (int y = 0; y < height; y++) for (int x = 0; x < width; x++)
-                framePixels[y * stride + x] = fogPalette[maskPixels[y * width + x]];
+            if (framePixels == null || framePixels.Length != length) { framePixels = new int[length]; fogDirty = true; }
+            if (fogDirty)
+            {
+                for (int y = 0; y < height; y++) for (int x = 0; x < width; x++)
+                    framePixels[y * stride + x] = fogPalette[maskPixels[y * width + x]];
+                fogDirty = false;
+            }
             Marshal.Copy(framePixels, 0, data.Scan0, length);
         }
         finally { image.UnlockBits(data); }
@@ -950,24 +963,45 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         foreach (var glyph in labelGlyphs.Values) glyph.Outline.Dispose();
         labelGlyphs.Clear();
     }
+    // .NET Framework splits emoji sequences into several text elements.
+    // Keep UTF-16 offsets for the caret, selection and IME underline.
+    static List<int> GlyphStarts(string text)
+    {
+        var starts = new List<int>();
+        var elements = StringInfo.GetTextElementEnumerator(text);
+        while (elements.MoveNext())
+        {
+            int i = elements.ElementIndex;
+            if (i > 0)
+            {
+                if (text[i] == '\u200d' || text[i - 1] == '\u200d') continue;
+                if (char.IsSurrogatePair(text, i))
+                {
+                    int scalar = char.ConvertToUtf32(text, i);
+                    if (scalar >= 0x1f3fb && scalar <= 0x1f3ff) continue;
+                    if (scalar >= 0x1f1e6 && scalar <= 0x1f1ff && starts[starts.Count - 1] == i - 2 &&
+                        char.IsSurrogatePair(text, i - 2))
+                    {
+                        int previous = char.ConvertToUtf32(text, i - 2);
+                        if (previous >= 0x1f1e6 && previous <= 0x1f1ff) continue;
+                    }
+                }
+            }
+            starts.Add(i);
+        }
+        starts.Add(text.Length);
+        return starts;
+    }
     GraphicsPath BuildArcOutline(Graphics g, string text, double radius, double span, Font font, bool upper)
     {
         var result = new GraphicsPath();
-        var glyphs = new List<string>();
-        var enumerator = StringInfo.GetTextElementEnumerator(text ?? "");
+        var starts = GlyphStarts(text ?? "");
         using (var format = (StringFormat)StringFormat.GenericTypographic.Clone())
         using (var emojiFont = new Font("Segoe UI Emoji", font.Size, font.Style, GraphicsUnit.Pixel))
         using (var regularFamily = font.FontFamily)
         using (var emojiFamily = emojiFont.FontFamily)
         {
             format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
-            while (enumerator.MoveNext())
-            {
-                string glyph = enumerator.GetTextElement();
-                int scalar = char.IsSurrogatePair(glyph, 0) ? char.ConvertToUtf32(glyph, 0) : glyph[0];
-                bool join = glyphs.Count > 0 && (glyph[0] == '\u200d' || glyphs.Last().EndsWith("\u200d", StringComparison.Ordinal) || (scalar >= 0x1f3fb && scalar <= 0x1f3ff) || (scalar >= 0x1f1e6 && scalar <= 0x1f1ff && glyphs.Last().Length == 2 && char.ConvertToUtf32(glyphs.Last(), 0) >= 0x1f1e6 && char.ConvertToUtf32(glyphs.Last(), 0) <= 0x1f1ff));
-                if (join) glyphs[glyphs.Count - 1] += glyph; else glyphs.Add(glyph);
-            }
             // Only the visible prefix fits on the arc. Share glyph outlines
             // across the multiple application labels introduced by one key.
             if (labelGlyphs.Count > 512) ClearLabelGlyphs();
@@ -975,8 +1009,9 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             double width = 0, textRadius = radius + 12;
             string keyPrefix = Scale + "|" + font.Size + "|";
             format.Alignment = StringAlignment.Center; format.LineAlignment = StringAlignment.Center;
-            foreach (string glyph in glyphs)
+            for (int i = 0; i + 1 < starts.Count; i++)
             {
+                string glyph = text.Substring(starts[i], starts[i + 1] - starts[i]);
                 string key = keyPrefix + glyph;
                 LabelGlyph shape;
                 if (!labelGlyphs.TryGetValue(key, out shape))
@@ -1009,28 +1044,46 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     public static void DrawArcText(Graphics g, string text, double radius, double angle, double maxSpan, Font font, Color color, bool upper, int caret, int selection, int markedStart, int markedLength, double rollAngle = 0)
     {
         if (string.IsNullOrEmpty(text)) return;
-        var glyphs = new List<string>(); var advances = new List<double>(); var ranges = new List<int>();
-        var enumerator = StringInfo.GetTextElementEnumerator(text);
+        var ranges = GlyphStarts(text);
+        int first = 0, last = ranges.Count - 1;
+        // Each advance is at least two pixels. Apply the same caret-centered
+        // clipping before asking GDI+ to measure a potentially huge paste.
+        double available = maxSpan * radius;
+        while (last - first > 1 && (last - first) * 2 > available)
+        {
+            if (caret < 0 || caret < (ranges[first] + ranges[last - 1]) / 2) last--;
+            else first++;
+        }
+        if (first > 0)
+        {
+            ranges.RemoveRange(0, first);
+            last -= first;
+            first = 0;
+        }
+        var glyphs = new string[last];
+        var advances = new double[last];
         using (var format = (StringFormat)StringFormat.GenericTypographic.Clone())
         using (var emojiFont = new Font("Segoe UI Emoji", font.Size, font.Style, GraphicsUnit.Pixel))
         {
             format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
-            while (enumerator.MoveNext())
+            double width = 0;
+            for (int i = first; i < last; i++)
             {
-                string glyph = enumerator.GetTextElement();
-                int scalar = char.IsSurrogatePair(glyph, 0) ? char.ConvertToUtf32(glyph, 0) : glyph[0];
-                bool join = glyphs.Count > 0 && (glyph[0] == '\u200d' || glyphs.Last().EndsWith("\u200d", StringComparison.Ordinal) || (scalar >= 0x1f3fb && scalar <= 0x1f3ff) || (scalar >= 0x1f1e6 && scalar <= 0x1f1ff && glyphs.Last().Length == 2 && char.ConvertToUtf32(glyphs.Last(), 0) >= 0x1f1e6 && char.ConvertToUtf32(glyphs.Last(), 0) <= 0x1f1ff));
-                if (join) glyphs[glyphs.Count - 1] += glyph;
-                else { glyphs.Add(glyph); ranges.Add(enumerator.ElementIndex); }
+                string glyph = text.Substring(ranges[i], ranges[i + 1] - ranges[i]);
+                glyphs[i] = glyph;
+                double advance = Math.Max(2, g.MeasureString(glyph, char.IsSurrogatePair(glyph, 0) ? emojiFont : font, PointF.Empty, format).Width + 0.35);
+                advances[i] = advance;
+                width += advance;
             }
-            foreach (string glyph in glyphs) advances.Add(Math.Max(2, g.MeasureString(glyph, char.IsSurrogatePair(glyph, 0) ? emojiFont : font, PointF.Empty, format).Width + 0.35));
-            int first = 0, last = glyphs.Count; double width = advances.Sum();
-            while (width > maxSpan * radius && last - first > 1)
+            while (width > available && last - first > 1)
             {
-                if (caret < 0 || caret < (ranges[first] + ranges[last - 1]) / 2) { last--; width -= advances[last]; }
-                else { width -= advances[first]; first++; }
+                if (caret < 0 || caret < (ranges[first] + ranges[last - 1]) / 2) width -= advances[--last];
+                else width -= advances[first++];
             }
             double offset = -width / 2; double? insertion = null;
+            format.Alignment = StringAlignment.Center;
+            format.LineAlignment = StringAlignment.Center;
+            using (var brush = new SolidBrush(color))
             for (int i = first; i < last; i++)
             {
                 if (caret == ranges[i]) insertion = offset;
@@ -1041,10 +1094,10 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
                     g.TranslateTransform(0, (float)(Math.Sin(rollAngle) * font.Size * 0.67));
                     g.ScaleTransform(1, (float)Math.Max(0.001, Math.Cos(rollAngle)));
                 }
-                int end = i + 1 < ranges.Count ? ranges[i + 1] : text.Length;
+                int end = ranges[i + 1];
                 if (selection > 0 && end > caret && ranges[i] < caret + selection)
                     using (var fill = new SolidBrush(Color.FromArgb((int)(color.A * 0.22), color))) g.FillRectangle(fill, (float)-advances[i] / 2, -font.Size * 0.65f, (float)advances[i], font.Size * 1.3f);
-                using (var brush = new SolidBrush(color)) { format.Alignment = StringAlignment.Center; format.LineAlignment = StringAlignment.Center; g.DrawString(glyphs[i], char.IsSurrogatePair(glyphs[i], 0) ? emojiFont : font, brush, PointF.Empty, format); }
+                g.DrawString(glyphs[i], char.IsSurrogatePair(glyphs[i], 0) ? emojiFont : font, brush, PointF.Empty, format);
                 if (markedStart >= 0 && markedLength > 0 && end > markedStart && ranges[i] < markedStart + markedLength) using (var pen = new Pen(color, 0.8f)) g.DrawLine(pen, (float)-advances[i] / 2, font.Size * 0.62f, (float)advances[i] / 2, font.Size * 0.62f);
                 g.Restore(state); offset += advances[i]; if (caret == end) insertion = offset;
             }

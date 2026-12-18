@@ -117,7 +117,10 @@ function Set-DesktopSelection {
     $form.ReadButton.Enabled = $script:unread.ContainsKey($list.SelectedItems[0].Name)
 }
 
+$script:desktopPending = $false
 function Update-DesktopSessions {
+    if (-not $list.Visible) { $script:desktopPending = $true; return }
+    $script:desktopPending = $false
     $selectedKey = if ($list.SelectedItems.Count -gt 0) { $list.SelectedItems[0].Name } else { $null }
     $topKey = if ($list.IsHandleCreated -and $list.TopItem) { $list.TopItem.Name } else { $null }
     $visible = @(Select-DesktopSessions $script:latestSessions $form.Search.Text ([string]$form.SourceFilter.SelectedItem) $form.StateFilter.SelectedIndex ([datetimeoffset]::UtcNow))
@@ -254,6 +257,7 @@ function Update-LauncherTasks {
 }
 
 function Save-CurrentReminders {
+    $script:liveDotSessions = @(Select-LiveDotSessions $script:latestSessions $script:unread)
     Update-LauncherTasks
     if (-not $script:reminderError) {
         try { Sync-ReminderStore $script:latestSessions $script:unread $script:savedReminders ([datetimeoffset]::UtcNow); Write-ReminderStore $script:reminderPath $script:savedReminders } catch { $script:reminderError = $true }
@@ -262,11 +266,12 @@ function Save-CurrentReminders {
 
 function Update-AgentDots {
     if (-not $script:bootstrapped -or $script:agentReadError) { $script:viewedReminders.Clear(); return }
+    if (-not $script:liveDotSessions.Count -and $script:dotSignature -and -not $script:taskbarDots.Count -and -not $script:viewedReminders.Count) { return }
     $now = [datetimeoffset]::UtcNow
     $foreground = if ($SmokeTest -or -not $script:unread.Count) { '' } else { [TokcatForegroundAgent]::CurrentSource() }
     $codex = $null
     if (-not $SmokeTest -and $script:unread.Count -and ($foreground -eq 'Codex' -or $now -ge $script:nextCodexRead)) {
-        $native = @(foreach ($s in $script:latestSessions) {
+        $native = @(foreach ($s in $script:liveDotSessions) {
             if ($s.Source -eq 'Codex' -and $s.State -in @('completed','failed') -and $script:unread.ContainsKey('Codex:' + $s.Id)) { $s }
         })
         if ($native.Count) {
@@ -278,7 +283,7 @@ function Update-AgentDots {
             $codex = Receive-CodexReadState $script:codexReader $CodexHome $ids $window $now $visibleWindow
         }
     }
-    $viewed = Update-ViewedReminders $script:latestSessions $script:unread $script:viewedReminders $foreground $now $codex
+    $viewed = Update-ViewedReminders $script:liveDotSessions $script:unread $script:viewedReminders $foreground $now $codex
     # Keep sampling foreground chat switches even before a countdown starts.
     # Only throttle unmatched background reminders.
     if ($foreground -eq 'Codex') { $script:nextCodexRead = [datetimeoffset]::MinValue }
@@ -286,7 +291,7 @@ function Update-AgentDots {
         $script:nextCodexRead = $now.AddSeconds(2)
     }
     if ($viewed.Changed) { Save-CurrentReminders }
-    $dots = Get-TaskbarDotPresentation $script:latestSessions $script:unread $viewed.FlashingSince $now (-not [TokcatForegroundAgent]::AnimationsEnabled)
+    $dots = Get-TaskbarDotPresentation $script:liveDotSessions $script:unread $viewed.FlashingSince $now (-not [TokcatForegroundAgent]::AnimationsEnabled)
     $signature = ($dots.States -join ',') + '|' + ($dots.Dimmed -join ',')
     if ($signature -ne $script:dotSignature) {
         $script:dotSignature = $signature; $script:taskbarDots = $dots.States
@@ -339,9 +344,9 @@ function Update-Sessions($Snapshot = $null) {
         $summary = "运行$($counts.running) 等$($counts.waiting + $counts.approval) $quotaText CPU$cpu GPU$gpu 内存$memory ↓$downShort ↑$upShort"
         $script:traySummary = $summary
         $script:taskbarQuota = $quota
+        # Each snapshot resets dotSignature, so this also publishes the new
+        # summary and metrics even when the visible states haven't changed.
         Update-AgentDots
-        Set-TrayIcon $script:taskbarDots $summary
-        Update-SystemDisplay $false
         if ($notificationMenu.Checked -and $alerts.Count -gt 0 -and -not $SmokeTest) {
             $detail = if ($alerts.Count -eq 1) {
                 $alert = $alerts[0]; $label = switch ($alert.State) { 'waiting' {'等待回答'} 'approval' {'等待授权'} 'failed' {'本轮失败'} default {'本轮结束'} }
@@ -375,6 +380,7 @@ $form.RefreshButton.Add_Click({ Update-Sessions })
 $form.Search.Add_TextChanged({ Update-DesktopSessions })
 $form.SourceFilter.Add_SelectedIndexChanged({ Update-DesktopSessions })
 $form.StateFilter.Add_SelectedIndexChanged({ Update-DesktopSessions })
+$list.Add_VisibleChanged({ if ($list.Visible -and $script:desktopPending) { Update-DesktopSessions } })
 $list.Add_SelectedIndexChanged({ Set-DesktopSelection })
 $list.Add_KeyDown({ param($sender,$event) if ($event.KeyCode -eq 'Enter') { Open-SelectedConversation; $event.SuppressKeyPress = $true } })
 $list.Add_MouseDown({ param($sender,$event) if ($event.Button -eq 'Right') { $hit = $list.HitTest($event.Location); if ($hit.Item) { $list.SelectedItems.Clear(); $hit.Item.Selected = $true } } })
@@ -497,6 +503,13 @@ if ($SmokeTest) {
         if ($metricsTimer.Interval -ne 1000 -or -not $metricsTimer.Enabled) { $script:smokeError = 'Lightweight metrics must refresh independently every second.' }
         if (-not $form.Visible -or -not $form.IsHandleCreated -or -not $list.IsHandleCreated -or -not $form.ShowInTaskbar -or -not $tray.Visible -or $null -eq $tray.Icon -or $null -eq $form.Icon) { $script:smokeError = 'Window, taskbar, or tray was not initialized.' }
         # The taskbar toggle now lives on Settings; hidden WinForms buttons do not PerformClick.
+        $form.ShowSettings($true)
+        $before = $list.Items.Count
+        $form.Search.Text = 'hidden-no-matching-task-fixture-83c12'
+        if (-not $script:desktopPending -or $list.Items.Count -ne $before) { $script:smokeError = 'Hidden task rows were rebuilt.' }
+        $form.ShowSettings($false)
+        if ($script:desktopPending -or $list.Items.Count -ne 0) { $script:smokeError = 'Showing the task list did not apply its pending filter.' }
+        $form.Search.Clear()
         $form.ShowSettings($true)
         $stripButton.PerformClick()
         if ($taskbarWidget.Visible -or $stripMenu.Checked) { $script:smokeError = 'Taskbar widget did not hide.' }

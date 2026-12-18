@@ -71,6 +71,17 @@ try {
     Assert-Launcher ($index.Search('记事本')[0].Target -eq 'notepad.exe') 'Search finds Chinese application names.'
     Assert-Launcher ($index.Search('notepad')[0].Target -eq 'notepad.exe') 'Search also matches executable aliases.'
     Assert-Launcher ($index.Search('vsc')[0].Target -eq 'code.exe') 'Search matches application initials.'
+    # A broad prefix can fill the limit before a better alias is encountered.
+    $catalog = [TokcatLauncherApp[]]@(
+        foreach ($i in 250..1) { [TokcatLauncherApp]@{Name=('Tool {0:D3}' -f $i);Target="app$i.exe"} }
+        [TokcatLauncherApp]@{Name='Zeta';Alias='Tool';Target='first.exe'}
+        [TokcatLauncherApp]@{Name='Zeta';Alias='Tool';Target='second.exe'}
+    )
+    $broad = [TokcatLauncherIndex]::new($catalog)
+    $top = $broad.SearchMatches('tool',500)
+    Assert-Launcher ($top.Count -eq 200 -and $top[-1].Application.Name -eq 'Tool 198') 'Cap results after ordering by score and name.'
+    Assert-Launcher (($top[0..2].Application.Target -join ',') -eq 'first.exe,second.exe,app1.exe') 'Keep better aliases and preserve catalog order for ties.'
+    Assert-Launcher (($top[0..2].Score -join ',') -eq '0,0,10' -and $broad.SearchMatches('tool',0).Length -eq 0) 'Respect match scores and zero limits.'
     $shellItem=[TokcatLauncherApp]::FromShellItem('Virtual Application','virtual|registered-app')
     Assert-Launcher ($shellItem.Packaged -and $shellItem.TargetAlias -eq 'virtual|registered-app') 'Shell identifiers retain their opaque parsing names.'
     $withVirtual=[TokcatLauncherApp[]](@($apps)+@($shellItem))

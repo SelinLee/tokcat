@@ -57,6 +57,16 @@ function Get-ReminderRevision($Session) {
     return $Session.State + '|' + ([datetimeoffset]$stamp).UtcDateTime.Ticks + '|' + [string](Get-Field $Session 'TurnId')
 }
 
+function Select-LiveDotSessions([object[]]$Sessions, [hashtable]$Unread) {
+    # Reminder changes rebuild this subset. Keep time-dependent states here
+    # so foreground checks, flashing and stall detection still run every tick.
+    foreach ($session in $Sessions) {
+        if ($session.State -notin @('completed','failed','interrupted') -or $Unread.ContainsKey($session.Source + ':' + $session.Id)) {
+            $session
+        }
+    }
+}
+
 function Update-ViewedReminders([object[]]$Sessions, [hashtable]$Unread, [hashtable]$Pending, [string]$ForegroundSource, [datetimeoffset]$Now, $Codex=$null) {
     $visible=@{}; $flashing=@{}; $changed=$false
     if ($ForegroundSource -and $ForegroundSource -ne 'Codex') {

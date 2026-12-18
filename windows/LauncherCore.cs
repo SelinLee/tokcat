@@ -470,7 +470,9 @@ public sealed class TokcatLauncherIndex
     readonly Entry[] entries;
     public TokcatLauncherIndex(IEnumerable<TokcatLauncherApp> apps)
     {
-        entries = apps.Select(app => new Entry
+        // Sort once on the catalog worker. Each score bucket then receives
+        // matches in display order, including stable ties for duplicate names.
+        entries = apps.OrderBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase).Select(app => new Entry
         {
             App = app,
             Terms = new[] { Normalize(app.Name), Normalize(Latin(app.Name)), Normalize(app.Alias),
@@ -484,15 +486,40 @@ public sealed class TokcatLauncherIndex
     }
     public TokcatLauncherMatch[] SearchMatches(string text, int limit)
     {
+        limit = Math.Min(limit, 200);
         string query = Normalize(text).Replace(" ", "");
-        if (query.Length == 0) return new TokcatLauncherMatch[0];
+        if (limit <= 0 || query.Length == 0) return new TokcatLauncherMatch[0];
         // A partially committed IME query can mix Chinese and pinyin (网yi).
         // Keep literal matches first, then try its phonetic form once per query.
         string phonetic = text.Any(c => c > 127) && text.Any(c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
             ? Normalize(Latin(text)).Replace(" ", "") : query;
-        return entries.Select(e => new { Entry = e, Score = e.Terms.Min(t => Math.Min(Score(t, query), phonetic == query ? 100 : Score(t, phonetic) + 1)) })
-            .Where(e => e.Score < 100).OrderBy(e => e.Score).ThenBy(e => e.Entry.App.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Take(Math.Max(0, Math.Min(limit, 200))).Select(e => new TokcatLauncherMatch { Application = e.Entry.App, Score = e.Score }).ToArray();
+        bool mixed = phonetic != query;
+        var buckets = new List<TokcatLauncherApp>[100];
+        foreach (var entry in entries)
+        {
+            int best = buckets.Length;
+            foreach (var term in entry.Terms)
+            {
+                best = Math.Min(best, Score(term, query));
+                if (best == 0) break;
+                if (mixed) best = Math.Min(best, Score(term, phonetic) + 1);
+            }
+            if (best == buckets.Length) continue;
+            var bucket = buckets[best] ?? (buckets[best] = new List<TokcatLauncherApp>());
+            if (bucket.Count < limit) bucket.Add(entry.App);
+            if (best == 0 && bucket.Count == limit) break;
+        }
+        var matches = new List<TokcatLauncherMatch>();
+        for (int score = 0; score < buckets.Length && matches.Count < limit; score++)
+        {
+            if (buckets[score] == null) continue;
+            foreach (var app in buckets[score])
+            {
+                matches.Add(new TokcatLauncherMatch { Application = app, Score = score });
+                if (matches.Count == limit) break;
+            }
+        }
+        return matches.ToArray();
     }
     static string Normalize(string text)
     {
@@ -501,6 +528,7 @@ public sealed class TokcatLauncherIndex
     static int Score(SearchTerm term, string query)
     {
         string compact = term.Compact;
+        if (query.Length > compact.Length) return 100;
         if (compact == query) return 0;
         if (compact.StartsWith(query, StringComparison.Ordinal)) return 10;
         if (compact.Contains(query)) return 30;
@@ -508,8 +536,7 @@ public sealed class TokcatLauncherIndex
         if (query.Length >= 2)
         {
             int cursor = 0;
-            foreach (char c in compact) if (cursor < query.Length && c == query[cursor]) cursor++;
-            if (cursor == query.Length) return 50;
+            foreach (char c in compact) if (c == query[cursor] && ++cursor == query.Length) return 50;
         }
         return 100;
     }

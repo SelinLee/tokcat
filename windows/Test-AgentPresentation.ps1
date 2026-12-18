@@ -17,6 +17,13 @@ $a='01900000-0000-7000-8000-00000000000a'; $b='01900000-0000-7000-8000-000000000
 $first=Session $a; $second=Session $b 'Codex' 'failed' 13
 $firstKey='Codex:'+$a; $secondKey='Codex:'+$b
 $unread=@{$firstKey=$true; $secondKey=$true}; $pending=@{}
+$history=@($first,$second,(Session 'read'),(Session 'live' 'Claude Code' 'running'),(Session 'recent' 'Codex Work' 'unknown'))
+$live=@(Select-LiveDotSessions $history $unread)
+Check $live.Count 4 'only read terminal sessions leave the fast poll'
+foreach ($time in @(1,11,14,121)) {
+    Check ((Dots $live $unread $time).States -join ',') ((Dots $history $unread $time).States -join ',') 'filtered polling preserves expiration and stall transitions'
+}
+Check (@(Select-LiveDotSessions $history @{}).Count) 2 'cleared reminders leave the fast poll'
 Check (Get-CodexRouteId ('{"route":"/local/'+$a+'","row":{"value":5}}')) $a 'native route'
 foreach ($path in @('/local/other',"/local/$a/", "/local/$a#tab", "/LOCAL/$a", "/c/$a", "/local/$a/$b")) {
     Check (Get-CodexRouteId ('{"route":"'+$path+'"}')) $null 'ambiguous or unsupported route'
