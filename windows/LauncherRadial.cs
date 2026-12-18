@@ -117,6 +117,10 @@ public sealed class TokcatRadialMotion
     Entry[] source = new Entry[0], destination = new Entry[0];
     Band[] sourceBands = new Band[0], destinationBands = new Band[0];
     double targetExtent = 113, sourceFlow, sourcePhase;
+    // The canvas stays large enough for outgoing items. Ease the gradient
+    // independently so it is already at its final scale when the canvas shrinks.
+    double sourceTintExtent = 113;
+    public double TintExtent = 113;
     readonly Stopwatch clock = new Stopwatch();
     public void Update(TokcatLauncherResult[] items, TokcatRadialLayout layout, bool animated)
     {
@@ -150,10 +154,10 @@ public sealed class TokcatRadialMotion
             return new Band { Id = b.Id, Ring = b.Ring, Pose = pose };
         }).Concat(Bands.Where(b => b.Pose.Opacity > 0.02 && !destinationBands.Any(n => n.Id == b.Id))
             .OrderByDescending(b => b.Pose.Opacity).Take(TokcatRadialLayout.MaxRings)).ToArray();
-        Extent = Math.Max(Extent, targetExtent); sourceFlow = Flow; sourcePhase = Phase;
+        sourceTintExtent = TintExtent; Extent = Math.Max(Extent, targetExtent); sourceFlow = Flow; sourcePhase = Phase;
         Entries = source; Bands = sourceBands; IsAnimating = true; clock.Restart();
     }
-    public void Finish() { Entries = destination; Bands = destinationBands; Bridges = new Bridge[0]; Extent = targetExtent; Flow = Phase = 0; IsAnimating = false; clock.Stop(); }
+    public void Finish() { Entries = destination; Bands = destinationBands; Bridges = new Bridge[0]; TintExtent = Extent = targetExtent; Flow = Phase = 0; IsAnimating = false; clock.Stop(); }
     static Pose Retiring(Pose p) { var r = p.Copy(); r.Radius -= 19; if (r.Span < Math.PI * 1.99) r.Span *= 0.8; r.Opacity = 0; return r; }
     public void Advance(double elapsed)
     {
@@ -162,6 +166,7 @@ public sealed class TokcatRadialMotion
         if (t >= 0.96) { Finish(); return; }
         double spring = 1 - Math.Exp(-7.5 * t) * (Math.Cos(11 * t) + 7.5 / 11 * Math.Sin(11 * t));
         double fade = Math.Min(1, t / 0.46), alpha = fade * fade * (3 - 2 * fade);
+        TintExtent = sourceTintExtent + (targetExtent - sourceTintExtent) * alpha;
         double visibility = Math.Min(1, t / 0.11);
         visibility *= 2 - visibility;
         Flow = Math.Min(1.35, sourceFlow * (1 - alpha) + Math.Pow(Math.Max(0, Math.Sin(Math.PI * t / 0.96)), 0.75));
@@ -246,7 +251,9 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     Bitmap contentLayer, presentation;
     byte[] maskPixels, animatedMaskPixels, maskRasterPixels;
     byte[] maskScratch;
-    int[] framePixels;
+    int[] framePixels, tintMap;
+    int[] cachedTint;
+    double tintExtent;
     bool fogDirty;
     readonly int[] fogPalette = new int[256];
     int fogColor;
@@ -608,7 +615,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         if (preciseTimer) { timeEndPeriod(1); preciseTimer = false; }
         if (contentLayer != null) { contentLayer.Dispose(); contentLayer = null; }
         if (presentation != null) { presentation.Dispose(); presentation = null; }
-        maskPixels = animatedMaskPixels = maskRasterPixels = maskScratch = null; framePixels = null; contentKey = null;
+        maskPixels = animatedMaskPixels = maskRasterPixels = maskScratch = null; framePixels = tintMap = cachedTint = null; contentKey = null;
         maskKey = null; maskCache.Clear();
         foreach (var sprite in resultSprites.Values) sprite.Dispose(); resultSprites.Clear(); spriteOrder.Clear(); resultGeometry.Clear();
         ClearLabelGlyphs();
@@ -664,7 +671,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             return;
         }
         bool status = Aiming || window.RadialError || (window.Query.DisplayText.Length > 0 && Items.Length == 0);
-        string key = string.Join("|", new object[] { iconRevision, window.Appearance.IsLight, Aiming, Reading, AimIndex,
+        string key = string.Join("|", new object[] { iconRevision, window.Appearance.Film, window.Appearance.IsLight, Aiming, Reading, AimIndex,
             window.Results.SelectedIndex, window.RadialError, status, status ? window.Hint.Text : "", Motion.Flow, Motion.Phase }) +
             string.Join(";", Motion.Entries.Select(e => string.Join(":", new object[] { e.Item.Title, e.Item.Kind, e.Id == "web-search", e.Item.App == null ? "" : e.Item.App.Target,
                 e.Pose.Radius, e.Pose.Angle, e.Pose.Span, e.Pose.Opacity, e.Pose.Compression })));
@@ -730,14 +737,23 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     {
         var style = window.Appearance; var items = accessibleItems;
         int selection = Aiming ? AimIndex : window.Results.SelectedIndex;
-        StrokeGlow(g, 76, Math.PI, Math.PI, style.Accent, !Aiming && selection == TokcatRadialLayout.InputIndex ? 38 : 13);
+        StrokeGlow(g, 76, Math.PI, Math.PI, style.Accent, !Aiming && selection == TokcatRadialLayout.InputIndex ? (style.Film == null ? 38 : 20) : 13);
         foreach (var entry in Motion.Entries)
         {
             var p = entry.Pose; if (p.Opacity <= 0.003) continue;
             int index = Array.FindIndex(items, r => r.Key == entry.Id);
             bool selected = index >= 0 && selection == index;
             double span = p.Span * (1 - p.Compression * 0.12);
-            StrokeGlow(g, p.Radius, p.Angle - span / 2 + 0.022, Math.Max(0.01, span - 0.044), style.Pink, p.Opacity * (selected ? 36 : Aiming ? 17 : 8));
+            StrokeGlow(g, p.Radius, p.Angle - span / 2 + 0.022, Math.Max(0.01, span - 0.044), style.SecondaryAccent, p.Opacity * (selected ? 36 : Aiming ? 17 : 8));
+            if (selected && style.Film != null && span > 0.124)
+            {
+                float r = (float)p.Radius + 20;
+                int alpha = (int)(255 * Math.Min(1, p.Opacity));
+                using (var gradient = new LinearGradientBrush(new RectangleF(-r, -r, r * 2, r * 2),
+                    Color.FromArgb(alpha, style.Accent), Color.FromArgb(alpha, style.SecondaryAccent), 0f))
+                using (var pen = new Pen(gradient, 2))
+                    g.DrawArc(pen, -r, -r, r * 2, r * 2, (float)((p.Angle - span / 2 + .062) * 180 / Math.PI), (float)((span - .124) * 180 / Math.PI));
+            }
         }
         foreach (var link in Motion.Bridges)
             StrokeGlow(g, link.Radius, link.Start, link.End - link.Start, style.Accent, 255 * link.Opacity * (0.14 + Math.Cos(Motion.Phase + link.Start * 2) * 0.04));
@@ -760,9 +776,10 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     // Its alpha is cached; text and icons remain at the native display scale.
     void EnsureMask(Size size)
     {
+        int centerRadius = window.Appearance.Film == null ? 34 : 40;
         bool centerFog = Aiming || (window.Query.DisplayText.Length > 0 && Items.Length == 0) || window.RadialError;
         bool animated = Motion.IsAnimating;
-        string geometry = size.Width + ":" + size.Height + ":" + Scale + ":" + Motion.Extent + ":" + centerFog + ":" + animated + ":" +
+        string geometry = size.Width + ":" + size.Height + ":" + Scale + ":" + Motion.Extent + ":" + (centerFog ? centerRadius : 0) + ":" + animated + ":" +
             string.Join(";", Motion.Bands.Select(b => string.Join(",", new object[] { b.Pose.Radius, b.Pose.Angle, b.Pose.Span, b.Pose.Opacity })));
         if (maskPixels != null && maskKey == geometry) return;
         maskKey = geometry; fogDirty = true;
@@ -790,7 +807,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
                     using (var pen = new Pen(Color.FromArgb((int)(255 * Math.Min(1, Math.Max(0, p.Opacity))), Color.White), 46))
                         g.DrawArc(pen, -r, -r, r * 2, r * 2, (float)((p.Angle - p.Span / 2) * 180 / Math.PI), (float)(p.Span * 180 / Math.PI));
                 }
-                if (centerFog) using (var fill = new SolidBrush(Color.White)) g.FillEllipse(fill, -34, -34, 68, 68);
+                if (centerFog) using (var fill = new SolidBrush(Color.White)) g.FillEllipse(fill, -centerRadius, -centerRadius, centerRadius * 2, centerRadius * 2);
             }
             // Only alpha is needed. Upsample the blurred mask directly instead
             // of scaling an ARGB bitmap and reading all four channels back.
@@ -825,9 +842,26 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         }
         if (!animated) { if (maskCache.Count >= 8) maskCache.Clear(); maskCache[geometry] = maskPixels; }
     }
+    // Sample a small premultiplied texture. The wheel is square, so the same
+    // coordinate map handles both axes and clamps the fading outer rings.
+    void UpdateTintMap(int side)
+    {
+        var tint = window.Appearance.RadialTint;
+        if (cachedTint == tint && (tint == null || (tintExtent == Motion.TintExtent && tintMap.Length == side))) return;
+        cachedTint = tint; fogDirty = true;
+        if (tint == null) return;
+        tintExtent = Motion.TintExtent;
+        if (tintMap == null || tintMap.Length != side) tintMap = new int[side];
+        int size = TokcatLauncherFilm.TextureSize;
+        double scale = size / (2 * tintExtent * Scale);
+        for (int x = 0; x < side; x++)
+            tintMap[x] = Math.Max(0, Math.Min(size - 1, (int)((x + 0.5 - side / 2.0) * scale + size / 2.0)));
+    }
+
     void PaintFog(Bitmap image)
     {
         int width = image.Width, height = image.Height;
+        UpdateTintMap(Math.Max(width, height));
         Color color = window.Appearance.Surface;
         if (fogColor != color.ToArgb())
         {
@@ -837,12 +871,33 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         var data = image.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
         try
         {
-            int stride = data.Stride / 4, length = stride * height;
+            int length = width * height;
             if (framePixels == null || framePixels.Length != length) { framePixels = new int[length]; fogDirty = true; }
             if (fogDirty)
             {
-                for (int y = 0; y < height; y++) for (int x = 0; x < width; x++)
-                    framePixels[y * stride + x] = fogPalette[maskPixels[y * width + x]];
+                if (cachedTint == null)
+                {
+                    for (int i = 0; i < length; i++) framePixels[i] = fogPalette[maskPixels[i]];
+                }
+                else
+                {
+                    // Blend inside the existing mask so gaps stay transparent.
+                    for (int y = 0; y < height; y++)
+                    {
+                        int row = tintMap[y] * TokcatLauncherFilm.TextureSize;
+                        for (int x = 0; x < width; x++)
+                        {
+                            int i = y * width + x, alpha = maskPixels[i];
+                            if (alpha == 0) { framePixels[i] = 0; continue; }
+                            int tint = cachedTint[row + tintMap[x]];
+                            int rgb = (fogPalette[255 - (int)((uint)tint >> 24)] & 0xffffff) + (tint & 0xffffff);
+                            int r = ((rgb >> 16) & 255) * alpha / 255;
+                            int g = ((rgb >> 8) & 255) * alpha / 255;
+                            int b = (rgb & 255) * alpha / 255;
+                            framePixels[i] = (alpha << 24) | (r << 16) | (g << 8) | b;
+                        }
+                    }
+                }
                 fogDirty = false;
             }
             Marshal.Copy(framePixels, 0, data.Scan0, length);
@@ -899,7 +954,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             g.TranslateTransform((float)pose.Radius, 0);
             g.ScaleTransform((float)(1 - pose.Compression * 0.13), (float)(Math.Max(0.05, pose.Span / reference.Span) * (1 + pose.Compression * 0.13)));
             if (sprite.Text.PointCount > 0) using (var brush = new SolidBrush(Color.FromArgb((int)(255 * Math.Min(1, pose.Opacity)), sprite.TextColor))) g.FillPath(brush, sprite.Text);
-            g.TranslateTransform(-12, 0); g.RotateTransform(upper ? 90 : -90);
+            g.TranslateTransform(style.Film == null ? -12 : -10, 0); g.RotateTransform(upper ? 90 : -90);
             var iconBounds = new Rectangle(-sprite.Size / 2 - 2, -sprite.Size / 2 - 2, sprite.Size + 4, sprite.Size + 4);
             if (pose.Opacity >= 0.999) g.DrawImage(sprite.Icon, iconBounds);
             else using (var attributes = new ImageAttributes())
@@ -912,7 +967,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         if (Aiming || (query.Length > 0 && Items.Length == 0) || window.RadialError)
         {
             string text = Reading ? "滚动阅读" : Aiming ? (Items.Length == 0 ? "松开返回" : "松开执行") : window.Hint.Text;
-            using (var font = new Font("Microsoft YaHei UI", 9, GraphicsUnit.Pixel)) DrawArcText(g, text, 29, Math.PI / 2, Math.PI * 0.92, font, window.RadialError ? style.Pink : style.Secondary, false, -1, 0, -1, 0);
+            using (var font = new Font("Microsoft YaHei UI", 9, GraphicsUnit.Pixel)) DrawArcText(g, text, 29, Math.PI / 2, Math.PI * 0.92, font, window.RadialError ? style.SecondaryAccent : style.Secondary, false, -1, 0, -1, 0);
         }
     }
     // Build curved glyph outlines and small icons once in local coordinates.
@@ -923,7 +978,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         var style = window.Appearance;
         int revision = System.Threading.Volatile.Read(ref iconRevision);
         string key = string.Join("|", new object[] { entry.Item.Title, entry.Item.Kind, entry.Id == "web-search", entry.Item.App == null ? "" : entry.Item.App.Target,
-            style.IsLight, selected, upper, Scale, reference.Radius, reference.Span });
+            style.Film, style.IsLight, selected, upper, Scale, reference.Radius, reference.Span });
         ResultSprite sprite;
         if (resultSprites.TryGetValue(key, out sprite))
         {
@@ -945,7 +1000,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
                 g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 g.ScaleTransform(Scale, Scale); g.TranslateTransform(2, 2);
                 if (entry.Item.Kind == "application" && entry.Item.App != null) icons.Draw(g, entry.Item.App, new Rectangle(0, 0, size, size));
-                else { var state = g.Save(); g.TranslateTransform(size / 2f, size / 2f); DrawSymbol(g, entry.Item.Kind, size, selected ? style.Accent : style.Pink); g.Restore(state); }
+                else { var state = g.Save(); g.TranslateTransform(size / 2f, size / 2f); DrawSymbol(g, entry.Item.Kind, size, selected ? style.Accent : style.SecondaryAccent); g.Restore(state); }
                 using (var font = new Font("Microsoft YaHei UI", entry.Id == "web-search" ? 11 : 13, FontStyle.Regular, GraphicsUnit.Pixel))
                     text = BuildArcOutline(g, entry.Item.Title, radius, span, font, upper);
             }
@@ -1006,7 +1061,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             // across the multiple application labels introduced by one key.
             if (labelGlyphs.Count > 512) ClearLabelGlyphs();
             var shapes = new List<LabelGlyph>();
-            double width = 0, textRadius = radius + 12;
+            double width = 0, textRadius = radius + (window.Appearance.Film == null ? 12 : 10);
             string keyPrefix = Scale + "|" + font.Size + "|";
             format.Alignment = StringAlignment.Center; format.LineAlignment = StringAlignment.Center;
             for (int i = 0; i + 1 < starts.Count; i++)
@@ -1137,6 +1192,8 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     void DrawRay(Graphics g)
     {
         Color[] spectrum = { Color.FromArgb(112,89,255), Color.FromArgb(31,158,255), Color.FromArgb(38,240,240), Color.FromArgb(133,255,179), Color.FromArgb(255,217,97), Color.FromArgb(255,102,133), Color.FromArgb(242,87,214) };
+        var style = window.Appearance;
+        if (style.Film != null) spectrum = new[] { style.Film.Right, style.SecondaryAccent, style.Foreground, style.Accent, style.Film.Left };
         PointF vector = AimVector; double length = Math.Sqrt(vector.X * vector.X + vector.Y * vector.Y);
         if (length > 2)
         {
@@ -1144,7 +1201,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             float spread = (float)Math.Min(4.5, length * 0.023);
             for (int i = 0; i < spectrum.Length; i++)
             {
-                float shift = (i - 3) / 3f * spread;
+                float shift = (2f * i / (spectrum.Length - 1) - 1) * spread;
                 PointF end = new PointF(vector.X - vector.Y / (float)length * shift, vector.Y + vector.X / (float)length * shift);
                 using (var path = new GraphicsPath())
                 {

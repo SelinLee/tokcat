@@ -76,6 +76,7 @@ $palette=[Drawing.Color[]]@([Drawing.Color]::WhiteSmoke,[Drawing.Color]::White,[
 $controller=$null
 try {
     $settings=[TokcatLauncherSettings]::new(); $settings.Skin='radial'; $settings.AutoTextColor=$true
+    $settings.LauncherPalette='silver'; $settings.RadialPalette='tokyo'
     $settings.DictionaryPath=Join-Path $testRoot 'dictionary.json'
     $settings.Remember('tran+first history',$null); $settings.Remember('tran+second history',$null)
     [IO.File]::WriteAllText($settings.DictionaryPath,'{"hello":"你好；问候。\nHello, world!\n这是一段可以滚动阅读和复制的词典释义。"}',[Text.UTF8Encoding]::new($false))
@@ -84,6 +85,7 @@ try {
     $controller=[TokcatLauncherController]::new($settingsPath,$palette,$false)
     $controller.Show(); Pump-Radial 100
     $window=$controller.Window; $nativeEditor=$window.Query
+    Assert-Radial ($window.Appearance.Film.Id -eq 'tokyo') 'A reopened real wheel uses its independent palette.'
     Assert-Radial ($window.Appearance.IsRadial -and $window.Radial.Following -and $window.Width -eq $window.Height) 'The real radial popup opens as a square following the pointer.'
     Assert-Radial ($window.Results.Items.Count -eq 0 -and -not $window.Hint.Visible) 'The empty wheel contains only its input arc.'
     Assert-Radial ($null -ne $window.Query.Region) 'The native editor remains focusable with its straight selection fill clipped out.'
@@ -191,6 +193,24 @@ try {
                 } finally { $image.Dispose() }
             }
         }
+        # Keep the same items, size and theme while switching films. Both the
+        # gradient and the curved label/icon caches must follow the new pick.
+        $pixels=@{}
+        foreach ($film in [TokcatLauncherFilm]::All) {
+            $preview.Appearance.Configure('radial',$true,$film.Id)
+            $preview.Appearance.UpdateBrightness(1)
+            Assert-Radial ($preview.Appearance.Foreground -eq $film.Ink) 'Light backgrounds use the ink color.'
+            $preview.Appearance.UpdateBrightness(0)
+            Assert-Radial ($preview.Appearance.Foreground -eq $film.Light) 'Dark backgrounds use the light color.'
+            $builds=$preview.Radial.SpriteBuildCount
+            $frame=$preview.Radial.Render()
+            try {
+                Assert-Radial ($frame.GetPixel(0,0).A -eq 0 -and $frame.GetPixel($frame.Width/2,$frame.Height/2).A -eq 0) 'Film tint stays inside the fog mask.'
+                $pixels[$frame.GetPixel($frame.Width/2,[int]($frame.Height/2+76*$preview.Radial.Scale)).ToArgb()]=$true
+                Assert-Radial ($preview.Radial.SpriteBuildCount -gt $builds) 'A palette change refreshes the curved labels.'
+            } finally { $frame.Dispose() }
+        }
+        Assert-Radial ($pixels.Count -eq 10) 'Each palette renders a distinct wheel.'
     } finally { $preview.Dispose() }
     Write-Output 'Windows radial launcher parity checks passed.'
     Write-Output $OutputDirectory

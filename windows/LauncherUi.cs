@@ -39,6 +39,7 @@ public sealed class TokcatLauncherWindow : Form
     public event EventHandler WebTranslationRequested;
     public float LayoutScale { get { return DeviceDpi / 96f; } }
     public int InputHeight { get { return input.Height; } }
+    internal Color ClassicSurface { get { return palette[1]; } }
     public bool ClassicIsLight { get { return palette[1].GetBrightness() > 0.5f; } }
     public string DictionaryDefinition { get { return activeDefinition; } }
     public int DefinitionHeight { get { return dictionaryPanel.Height; } }
@@ -139,16 +140,17 @@ public sealed class TokcatLauncherWindow : Form
     public void ApplyColors()
     {
         bool cyber = Appearance != null && Appearance.IsCyber;
-        Color surface = cyber ? Appearance.Surface : palette[1];
-        Color text = cyber ? Appearance.Foreground : palette[2];
-        Color secondary = cyber ? Appearance.Secondary : palette[3];
+        bool styled = Appearance != null && Appearance.Styled;
+        Color surface = styled ? Appearance.Surface : palette[1];
+        Color text = styled ? Appearance.Foreground : palette[2];
+        Color secondary = styled ? Appearance.Secondary : palette[3];
         BackColor = cyber ? surface : palette[0];
         input.BackColor = surface; Query.BackColor = surface; Query.ForeColor = text;
         Results.BackColor = surface; Results.ForeColor = text; ForeColor = text;
-        searchIcon.ForeColor = cyber ? Appearance.Accent : secondary;
+        searchIcon.ForeColor = styled ? Appearance.Accent : secondary;
         searchIcon.BackColor = Color.Transparent;
-        Hint.ForeColor = secondary; Hint.BackColor = cyber ? Color.Transparent : surface;
-        placeholder.ForeColor = secondary; placeholder.BackColor = cyber ? Color.Transparent : surface;
+        Hint.ForeColor = secondary; Hint.BackColor = styled ? Color.Transparent : surface;
+        placeholder.ForeColor = secondary; placeholder.BackColor = styled ? Color.Transparent : surface;
         dictionaryPanel.BackColor = surface; definition.BackColor = surface; definition.ForeColor = text;
         webTranslation.BackColor = surface; webTranslation.ForeColor = text;
         Padding = new Padding(cyber ? 0 : Math.Max(1, (int)LayoutScale));
@@ -230,7 +232,7 @@ public sealed class TokcatLauncherWindow : Form
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         if (Appearance != null && Appearance.IsRadial) e.Graphics.Clear(TokcatLauncherRadial.TransparentKey);
-        else if (Appearance != null && Appearance.IsCyber) Appearance.Paint(e.Graphics, ClientRectangle, Point.Empty);
+        else if (Appearance != null && Appearance.Styled) Appearance.Paint(e.Graphics, ClientRectangle, Point.Empty);
         else base.OnPaintBackground(e);
     }
 
@@ -326,7 +328,7 @@ public sealed class TokcatLauncherWindow : Form
     {
         if (e.Index < 0) return;
         var result = (TokcatLauncherResult)Results.Items[e.Index];
-        if (Appearance.IsCyber)
+        if (Appearance.Styled)
         {
             Appearance.Paint(e.Graphics, e.Bounds, new Point(Results.Left, Results.Top + e.Bounds.Top));
             if ((e.State & DrawItemState.Selected) != 0)
@@ -679,7 +681,7 @@ public sealed class TokcatLauncherController : IDisposable
         try { settings = TokcatLauncherSettings.Load(path); }
         catch (Exception error) { settings = new TokcatLauncherSettings(); configurationValid = false; Status = "设置读取失败 · " + error.Message; }
         Window = new TokcatLauncherWindow(palette);
-        Window.Appearance.Configure(settings.Skin, settings.AutoTextColor);
+        Window.Appearance.Configure(settings);
         fileSearch = new TokcatEverythingSearch();
         Window.VisibleChanged += delegate { if (!Window.Visible && !disposed) { ClearFileQuery(); ClearDictionaryQuery(); } };
         dictionaryDebounce.Tick += delegate { dictionaryDebounce.Stop(); LookupDictionary(); };
@@ -1160,7 +1162,7 @@ public sealed class TokcatLauncherController : IDisposable
             if (!clearsHistory) { next.History = settings.History; next.Usage = settings.Usage; }
             next.Save(path); settings = next;
             ClearDictionaryQuery();
-            Window.Appearance.Configure(settings.Skin, settings.AutoTextColor);
+            Window.Appearance.Configure(settings);
             Window.Results.SelectedIndex = -1; UpdateResults();
             if (Window.Visible) { Window.Appearance.Prepare(); Window.Appearance.Presented(); }
         }
@@ -1304,6 +1306,27 @@ public sealed class TokcatLauncherSettingsWindow : Form
     readonly DataGridView translations = new DataGridView();
     readonly ComboBox skin = new ComboBox(), searchEngine = new ComboBox();
     readonly CheckBox automaticText = new CheckBox();
+    readonly Label paletteCaption = new Label { AutoSize = true };
+    readonly Button resetPalette = new Button { Text = "恢复原配色", Name = "resetPalette" };
+    readonly List<TokcatPaletteButton> swatches = new List<TokcatPaletteButton>();
+
+    void UpdatePalettePicker()
+    {
+        bool radial = PreviewSkin == "radial";
+        string id = radial ? Settings.RadialPalette : Settings.LauncherPalette;
+        paletteCaption.Text = radial ? "轮盘配色" : "列表配色";
+        resetPalette.Enabled = id != "original";
+        foreach (var swatch in swatches) swatch.Checked = swatch.Name == id;
+    }
+
+    void PickPalette(string id)
+    {
+        if (PreviewSkin == "radial") Settings.RadialPalette = id;
+        else Settings.LauncherPalette = id;
+        UpdatePalettePicker();
+        if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty);
+    }
+
     readonly TextBox dictionaryPath = new TextBox();
     int modifiers, key;
 
@@ -1323,9 +1346,9 @@ public sealed class TokcatLauncherSettingsWindow : Form
         BackColor = palette[0]; ForeColor = palette[2]; StartPosition = FormStartPosition.CenterParent;
         var tabs = Tabs;
         var general = new TabPage("通用") { BackColor = palette[1], ForeColor = palette[2], Padding = new Padding(24), AutoScroll = true };
-        enabled.Text = "启用全局快捷键"; enabled.Checked = settings.Enabled; enabled.SetBounds(24, 108, 300, 30);
-        var caption = new Label { Text = "点击下方输入框，按下新的组合键", AutoSize = true, Location = new Point(24, 150) };
-        shortcut.ReadOnly = true; shortcut.Text = TokcatLauncherController.FormatShortcut(modifiers, key); shortcut.SetBounds(24, 178, 350, 30);
+        enabled.Text = "启用全局快捷键"; enabled.Checked = settings.Enabled; enabled.SetBounds(24, 256, 300, 30);
+        var caption = new Label { Text = "点击下方输入框，按下新的组合键", AutoSize = true, Location = new Point(24, 298) };
+        shortcut.ReadOnly = true; shortcut.Text = TokcatLauncherController.FormatShortcut(modifiers, key); shortcut.SetBounds(24, 326, 350, 30);
         shortcut.AccessibleName = "录入快速启动快捷键";
         shortcut.KeyDown += delegate(object sender, KeyEventArgs e)
         {
@@ -1339,11 +1362,25 @@ public sealed class TokcatLauncherSettingsWindow : Form
         skin.DropDownStyle = ComboBoxStyle.DropDownList; skin.Items.AddRange(new object[] { "经典", "赛博悬浮", "赛博轮盘" });
         skin.SelectedIndex = settings.Skin == "radial" ? 2 : settings.Skin == "cyber" ? 1 : 0; skin.SetBounds(150, 22, 224, 30); skin.AccessibleName = "启动器皮肤";
         automaticText.Text = "赛博皮肤：根据背景自动调整字色（仅打开时在内存采样）";
-        automaticText.Checked = settings.AutoTextColor; automaticText.SetBounds(24, 66, 660, 30);
-        skin.SelectedIndexChanged += delegate { if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
+        paletteCaption.Location = new Point(24, 68);
+        resetPalette.SetBounds(470, 60, 110, 28);
+        resetPalette.Click += delegate { PickPalette("original"); };
+        general.Controls.AddRange(new Control[] { paletteCaption, resetPalette });
+        foreach (var film in TokcatLauncherFilm.All)
+        {
+            var swatch = new TokcatPaletteButton(film);
+            int index = swatches.Count;
+            swatch.SetBounds(22 + index % 5 * 113, 94 + index / 5 * 60, 108, 56);
+            swatch.Click += delegate { PickPalette(swatch.Name); };
+            swatches.Add(swatch);
+            general.Controls.Add(swatch);
+        }
+        UpdatePalettePicker();
+        automaticText.Checked = settings.AutoTextColor; automaticText.SetBounds(24, 219, 560, 30);
+        skin.SelectedIndexChanged += delegate { UpdatePalettePicker(); if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
         automaticText.CheckedChanged += delegate { if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
-        var hint = new Label { Text = "粘贴路径可定位或打开文件；运行 Everything 后可按名称搜索\n任务 关键词、待处理 · tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑ 直接选中上方结果\n结果中用四个方向键选择，Enter 执行\n按住 Ctrl 指向，松开执行；Ctrl+滚轮阅读释义；Esc 收起", Location = new Point(24, 246), Size = new Size(650, 108) };
-        var clear = new Button { Text = "清空历史与使用权重", Location = new Point(24, 360), Size = new Size(200, 32) };
+        var hint = new Label { Text = "粘贴路径可定位或打开文件；运行 Everything 后可按名称搜索\n任务 关键词、待处理 · tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑ 直接选中上方结果\n结果中用四个方向键选择，Enter 执行\n按住 Ctrl 指向，松开执行；Ctrl+滚轮阅读释义；Esc 收起", Location = new Point(24, 372), Size = new Size(650, 108) };
+        var clear = new Button { Text = "清空历史与使用权重", Location = new Point(24, 490), Size = new Size(200, 32) };
         clear.Click += delegate { settings.History.Clear(); settings.Usage.Clear(); ClearsHistory = true; clear.Text = "保存后清空历史与权重"; };
         general.Controls.AddRange(new Control[] { enabled, caption, shortcut, skinCaption, skin, automaticText, hint, clear });
         tabs.TabPages.Add(general);

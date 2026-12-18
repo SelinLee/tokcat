@@ -135,6 +135,9 @@ try {
     $legacyPath=Join-Path $testRoot 'legacy.json'
     [IO.File]::WriteAllText($legacyPath,'{"Version":1,"History":[{"Text":"editor","Application":{"Name":"Beta Editor","Target":"beta.exe"}}]}')
     $legacy=[TokcatLauncherSettings]::Load($legacyPath)
+    Assert-Launcher ($legacy.LauncherPalette -eq 'original' -and $legacy.RadialPalette -eq 'original') 'Existing settings keep both original palettes.'
+    $legacy.LauncherPalette='future'; $legacy.RadialPalette='hongKong'; $legacy.Validate()
+    Assert-Launcher ($legacy.LauncherPalette -eq 'original' -and $legacy.RadialPalette -ceq 'hongKong') 'An unknown palette only resets its own skin group.'
     Assert-Launcher ($legacy.History.Count -eq 1 -and $legacy.Usage[0].Count -eq 1 -and [TokcatLauncherRanking]::History($legacy)[0].Kind -eq 'application') 'Older history is migrated into usage statistics.'
 
     foreach($query in @('tran+hello','TRAN hello','  tran + hello  ',"tran`thello")) {
@@ -245,7 +248,17 @@ try {
         Assert-Launcher ($page.Editor.Visible -and $page.Preview.Launcher.Visible -and -not $pageController.Window.Visible) 'The embedded settings page shows a native preview without opening the real launcher.'
         $skinControl=$page.Editor.GetType().GetField('skin',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($page.Editor)
         $previewInput=$page.Preview.Launcher.Query
+        $films=[TokcatLauncherFilm]::All
+        Assert-Launcher (($films.Id -join ',') -ceq 'tokyo,california,hongKong,paris,arrakis,seoul,nordic,rome,ocean,silver') 'Film IDs and order match macOS.'
+        foreach ($film in $films) {
+            $swatch=$page.Editor.Controls.Find($film.Id,$true)[0]
+            $swatch.PerformClick()
+            Assert-Launcher ($swatch.Checked -and $page.Preview.Launcher.Appearance.Film.Id -ceq $film.Id) ('Classic palette preview: '+$film.Name)
+        }
+        $page.Editor.Controls.Find('tokyo',$true)[0].PerformClick()
+        Assert-LauncherBackdrop $page.Preview.Launcher $previewInput 'Classic gradient'
         $skinControl.SelectedIndex=1
+        Assert-Launcher ($page.Preview.Launcher.Appearance.Film.Id -eq 'tokyo') 'Classic and cyber share the list palette.'
         [Windows.Forms.Application]::DoEvents()
         Assert-Launcher ($page.Preview.Launcher.Appearance.IsCyber -and $page.Preview.Launcher.Query -eq $previewInput) 'Changing skin updates the embedded native preview immediately.'
         $page.Sample.SelectedIndex=3
@@ -268,9 +281,17 @@ try {
         }
         $page.Preview.Launcher.Query.ReadOnly=$true
         $page.Editor.CancelSettings.PerformClick(); [Windows.Forms.Application]::DoEvents()
-        Assert-Launcher (-not $page.Preview.Launcher.Appearance.IsCyber) 'Cancel restores the saved skin and preview.'
+        Assert-Launcher (-not $page.Preview.Launcher.Appearance.IsCyber -and $null -eq $page.Preview.Launcher.Appearance.Film) 'Cancel restores the saved skin and palette.'
         $skinControl=$page.Editor.GetType().GetField('skin',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($page.Editor)
+        $page.Editor.Controls.Find('paris',$true)[0].PerformClick()
+        $skinControl.SelectedIndex=2
+        Assert-Launcher ($null -eq $page.Preview.Launcher.Appearance.Film) 'The wheel starts with its own palette.'
+        $page.Editor.Controls.Find('ocean',$true)[0].PerformClick()
+        $page.Editor.Controls.Find('resetPalette',$true)[0].PerformClick()
+        Assert-Launcher ($null -eq $page.Preview.Launcher.Appearance.Film -and $page.Editor.Settings.LauncherPalette -eq 'paris') 'Reset affects only the active palette.'
+        $page.Editor.Controls.Find('arrakis',$true)[0].PerformClick()
         $skinControl.SelectedIndex=1
+        Assert-Launcher ($page.Editor.Controls.Find('paris',$true)[0].Checked -and $null -eq $pageController.Window.Appearance.Film) 'Draft picks survive skin switches without changing the live window.'
         $page.OpenLauncher.PerformClick()
         Assert-Launcher $pageController.Window.Visible 'The page provides a separate action to try the real launcher.'
         $pageController.Window.Query.Text='setup'
@@ -278,6 +299,7 @@ try {
         [Windows.Forms.Application]::DoEvents()
         $page.Editor.SaveSettings.PerformClick(); [Windows.Forms.Application]::DoEvents()
         $inlineSaved=[TokcatLauncherSettings]::Load((Join-Path $testRoot 'inline-page.json'))
+        Assert-Launcher ($inlineSaved.LauncherPalette -eq 'paris' -and $inlineSaved.RadialPalette -eq 'arrakis' -and $pageController.Window.Appearance.Film.Id -eq 'paris') 'Saving persists both palettes and applies the active one.'
         Assert-Launcher ($inlineSaved.Skin -eq 'cyber' -and $inlineSaved.History[0].Text -eq 'setup') 'Saving embedded settings applies the skin and retains usage recorded while the page was open.'
         Assert-Launcher ($pageHost.Visible -and $page.Editor.Visible) 'Saving keeps the embedded settings page open.'
     } finally { $pageHost.Dispose(); $pageController.Dispose() }

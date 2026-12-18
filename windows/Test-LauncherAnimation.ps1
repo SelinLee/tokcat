@@ -1,3 +1,4 @@
+param([string]$PaletteId='original')
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Load-Launcher.ps1')
 function Assert-Animation($condition,[string]$message) { if(-not $condition) { throw $message } }
@@ -28,7 +29,7 @@ function Measure-SettleChange($before,$after) {
 $palette=[Drawing.Color[]]@([Drawing.Color]::Black,[Drawing.Color]::FromArgb(32,35,40),[Drawing.Color]::White,[Drawing.Color]::Silver,[Drawing.Color]::DarkCyan)
 $window=[TokcatLauncherWindow]::new($palette);$window.IsPreview=$true
 try {
-    $window.Appearance.Configure('radial',$false);$window.Query.Text='application'
+    $window.Appearance.Configure('radial',$false,$PaletteId);$window.Query.Text='application'
     $window.SetResults((New-AnimationRows 9 0),'');$frame=$window.Radial.Render();$frame.Dispose()
     $window.IsPreview=$false;$window.SetResults((New-AnimationRows 9 3 9),'')
     if([TokcatRadialMotion]::ReducedMotion) {
@@ -60,6 +61,24 @@ try {
             Write-Output ('Changed visible samples on settling ('+$count+' results): '+[Math]::Round($changed,2)+'%.')
             Assert-Animation ($changed -lt 2) 'Settling may finish minor spring motion but must not repaint the whole wheel differently.'
         }
+
+        # The gradient must finish shrinking before its outer canvas disappears.
+        foreach ($film in [TokcatLauncherFilm]::All) {
+            $window.IsPreview=$true
+            $window.Appearance.Configure('radial',$false,$film.Id)
+            $window.SetResults((New-AnimationRows 4 0),'')
+            $window.IsPreview=$false
+            $window.SetResults((New-AnimationRows 1 0),'')
+            $window.Radial.Motion.Advance(.9599)
+            $before=$window.Radial.Render()
+            try {
+                $window.Radial.Motion.Advance(.96); $window.Radial.Update($false)
+                $after=$window.Radial.Render()
+                try { $changed=Measure-SettleChange $before $after } finally { $after.Dispose() }
+            } finally { $before.Dispose() }
+            Assert-Animation ($changed -lt 2) ('Shrinking the canvas must keep the gradient stable for '+$film.Id)
+        }
+        $window.Appearance.Configure('radial',$false,$PaletteId)
 
         # Interrupt before settling, with both replacements and different ring
         # counts. Departing entries, masks and glyph caches must stay bounded.

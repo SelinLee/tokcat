@@ -74,6 +74,8 @@ public sealed class TokcatLauncherSettings
     public int? X { get; set; }
     public int? Y { get; set; }
     public string Skin { get; set; }
+    public string LauncherPalette { get; set; }
+    public string RadialPalette { get; set; }
     public bool AutoTextColor { get; set; }
     public string PreferredSearchKeyword { get; set; }
     public string DefaultTranslationId { get; set; }
@@ -91,6 +93,7 @@ public sealed class TokcatLauncherSettings
         Modifiers = 1;
         Key = 32;
         Skin = "classic";
+        LauncherPalette = RadialPalette = "original";
         Translations = TokcatLauncherTranslationProvider.Defaults();
         DefaultTranslationId = Translations[0].Id;
         Commands = new List<TokcatLauncherShortcut>();
@@ -118,6 +121,8 @@ public sealed class TokcatLauncherSettings
         if (Commands == null || Websites == null || History == null || Commands.Count + Websites.Count > 200)
             throw new InvalidDataException("启动器设置内容无效。");
         if (Skin != "classic" && Skin != "cyber" && Skin != "radial") throw new InvalidDataException("请选择有效的启动器皮肤。");
+        if (TokcatLauncherFilm.Find(LauncherPalette) == null) LauncherPalette = "original";
+        if (TokcatLauncherFilm.Find(RadialPalette) == null) RadialPalette = "original";
         if (Translations == null || Translations.Count > 100 || Translations.Any(p => p == null) ||
             Translations.Select(p => p.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != Translations.Count)
             throw new InvalidDataException("翻译方式配置无效或重复。");

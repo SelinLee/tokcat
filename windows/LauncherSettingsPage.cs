@@ -95,7 +95,7 @@ public sealed class TokcatLauncherPreviewScene : Panel
     public void Configure(TokcatLauncherSettings draft, int sample, bool lightBackground)
     {
         light = lightBackground;
-        Launcher.Appearance.Configure(draft.Skin, draft.AutoTextColor);
+        Launcher.Appearance.Configure(draft);
         switch (sample)
         {
             case 0: Launcher.Query.Text = ""; Launcher.SetResults(new TokcatLauncherResult[0], ""); break;

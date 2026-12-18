@@ -25,14 +25,18 @@ public sealed class TokcatLauncherAppearance : IDisposable
     bool transparency = true;
     bool? light;
     public bool IsCyber { get { return cyber; } }
+    public TokcatLauncherFilm Film { get; private set; }
+    public bool Styled { get { return cyber || Film != null; } }
+    Bitmap tintLayer;
+    internal int[] RadialTint { get; private set; }
     public bool IsRadial { get; private set; }
     public bool IsLight { get { return light ?? window.ClassicIsLight; } }
     public int MarginX { get { return IsRadial ? 0 : (int)Math.Round(16 * window.LayoutScale); } }
     public int MarginY { get { return IsRadial ? 0 : (int)Math.Round(26 * window.LayoutScale); } }
-    public Color Foreground { get { return IsLight ? Color.FromArgb(10, 36, 43) : Color.FromArgb(232, 255, 245); } }
-    public Color Secondary { get { return IsLight ? Color.FromArgb(31, 64, 69) : Color.FromArgb(196, 240, 224); } }
-    public Color Accent { get { return IsLight ? Color.FromArgb(5, 77, 74) : Color.FromArgb(120, 255, 209); } }
-    public Color Pink { get { return IsLight ? Color.FromArgb(143, 26, 99) : Color.FromArgb(255, 148, 204); } }
+    public Color Foreground { get { return Film != null ? (IsLight ? Film.Ink : Film.Light) : IsLight ? Color.FromArgb(10, 36, 43) : Color.FromArgb(232, 255, 245); } }
+    public Color Secondary { get { return Film != null ? Color.FromArgb(232, Foreground) : IsLight ? Color.FromArgb(31, 64, 69) : Color.FromArgb(196, 240, 224); } }
+    public Color Accent { get { return Film != null ? Film.Accent(Film.Left, IsLight) : IsLight ? Color.FromArgb(5, 77, 74) : Color.FromArgb(120, 255, 209); } }
+    public Color SecondaryAccent { get { return Film != null ? Film.Accent(Film.Right, IsLight) : IsLight ? Color.FromArgb(143, 26, 99) : Color.FromArgb(255, 148, 204); } }
     public Color Surface { get; private set; }
     public int BackgroundRevision { get; private set; }
 
@@ -53,16 +57,41 @@ public sealed class TokcatLauncherAppearance : IDisposable
         window.SizeChanged += delegate { if (window.Visible && cyber && !IsRadial && excluded) Capture(); };
     }
 
-    public void Configure(string skin, bool autoTextColor)
+    public void Configure(TokcatLauncherSettings settings)
+    {
+        Configure(settings.Skin, settings.AutoTextColor, settings.Skin == "radial" ? settings.RadialPalette : settings.LauncherPalette);
+    }
+
+    public void Configure(string skin, bool autoTextColor) { Configure(skin, autoTextColor, "original"); }
+    public void Configure(string skin, bool autoTextColor, string palette)
     {
         timer.Stop(); StopRadialCapture(); halo.Hide(); ReleaseImage();
         SetWindowDisplayAffinity(window.Handle, 0); excluded = false;
         IsRadial = skin == "radial" && !SystemInformation.HighContrast;
         cyber = (skin == "cyber" || IsRadial) && !SystemInformation.HighContrast;
+        var film = SystemInformation.HighContrast ? null : TokcatLauncherFilm.Find(palette);
+        if (film != Film)
+        {
+            if (tintLayer != null) tintLayer.Dispose();
+            Film = film;
+            tintLayer = film == null ? null : film.CreateTint();
+            RadialTint = null;
+        }
+        if (IsRadial && tintLayer != null && RadialTint == null)
+        {
+            var data = tintLayer.LockBits(new Rectangle(Point.Empty, tintLayer.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                RadialTint = new int[tintLayer.Width * tintLayer.Height];
+                Marshal.Copy(data.Scan0, RadialTint, 0, RadialTint.Length);
+            }
+            finally { tintLayer.UnlockBits(data); }
+        }
         automatic = autoTextColor;
         light = null;
         transparency = Convert.ToInt32(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1)) != 0;
         Surface = IsLight ? Color.FromArgb(235, 248, 244) : Color.FromArgb(20, 32, 38);
+        if (!cyber) Surface = window.ClassicSurface;
         fogTarget = Surface; fogRed = Surface.R; fogGreen = Surface.G; fogBlue = Surface.B; fogUpdatedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         window.ApplyColors();
     }
@@ -109,6 +138,15 @@ public sealed class TokcatLauncherAppearance : IDisposable
         radialCapture.Enqueue(window.Bounds, SystemInformation.VirtualScreen, Surface, radialHandles, force);
     }
 
+    Color GlassTint { get { return IsLight ? Color.FromArgb(239, 252, 248) : Color.FromArgb(12, 24, 30); } }
+    int GlassAlpha { get { return Film == null ? 150 : 123; } }
+    Color BlendGlass(Color desktop)
+    {
+        Color tint = GlassTint;
+        int a = GlassAlpha, b = 255 - a;
+        return Color.FromArgb((desktop.R * b + tint.R * a) / 255, (desktop.G * b + tint.G * a) / 255, (desktop.B * b + tint.B * a) / 255);
+    }
+
     public bool PollRadialBackground()
     {
         if (!IsRadial || window.IsPreview || !window.Visible || !radialCapturing) return false;
@@ -119,8 +157,7 @@ public sealed class TokcatLauncherAppearance : IDisposable
         {
             if (radialFrame != null) radialFrame.Dispose(); radialFrame = next;
             if (automatic) UpdateBrightness(next.Luminance);
-            Color tint = IsLight ? Color.FromArgb(239,252,248) : Color.FromArgb(12,24,30);
-            fogTarget = Color.FromArgb((next.Color.R * 105 + tint.R * 150) / 255, (next.Color.G * 105 + tint.G * 150) / 255, (next.Color.B * 105 + tint.B * 150) / 255);
+            fogTarget = BlendGlass(next.Color);
         }
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         double elapsed = Math.Min(0.1, (now - fogUpdatedAt) / (double)System.Diagnostics.Stopwatch.Frequency); fogUpdatedAt = now;
@@ -143,6 +180,12 @@ public sealed class TokcatLauncherAppearance : IDisposable
     public void PaintDesktop(Graphics graphics, Rectangle target, Rectangle screen)
     {
         using (var brush = new SolidBrush(Surface)) graphics.FillRectangle(brush, target);
+        PaintTint(graphics, target);
+    }
+
+    internal void PaintTint(Graphics graphics, Rectangle bounds)
+    {
+        if (tintLayer != null) graphics.DrawImage(tintLayer, bounds);
     }
 
     void Capture()
@@ -199,7 +242,8 @@ public sealed class TokcatLauncherAppearance : IDisposable
             {
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.DrawImage(small, new Rectangle(Point.Empty, next.Size));
-                using (var tint = new SolidBrush(Color.FromArgb(150, IsLight ? Color.FromArgb(239, 252, 248) : Color.FromArgb(12, 24, 30)))) g.FillRectangle(tint, 0, 0, next.Width, next.Height);
+                using (var tint = new SolidBrush(Color.FromArgb(GlassAlpha, GlassTint))) g.FillRectangle(tint, 0, 0, next.Width, next.Height);
+                PaintTint(g, new Rectangle(Point.Empty, next.Size));
             }
             ReleaseImage(); backdrop = next;
             Surface = Color.FromArgb(255, backdrop.GetPixel(backdrop.Width / 2, Math.Min(backdrop.Height - 1, IsRadial ? Math.Max(0, backdrop.Height / 2 - (int)(74 * window.Radial.Scale)) : MarginY + window.InputHeight / 2)));
@@ -214,8 +258,7 @@ public sealed class TokcatLauncherAppearance : IDisposable
             Color color = TokcatRadialBackdropCapture.Average(source);
             var sample = new TokcatRadialBackdropCapture.Frame(color, new Rectangle(Point.Empty, source.Size));
             if (automatic) UpdateBrightness(sample.Luminance);
-            Color tint = IsLight ? Color.FromArgb(239,252,248) : Color.FromArgb(12,24,30);
-            Surface = Color.FromArgb((color.R * 105 + tint.R * 150) / 255, (color.G * 105 + tint.G * 150) / 255, (color.B * 105 + tint.B * 150) / 255);
+            Surface = BlendGlass(color);
             ReleaseImage(); window.ApplyColors(); return;
         }
         RenderSource(source); window.ApplyColors();
@@ -232,6 +275,13 @@ public sealed class TokcatLauncherAppearance : IDisposable
         using (var brush = new SolidBrush(Surface)) graphics.FillRectangle(brush, target);
         if (backdrop != null) graphics.DrawImage(backdrop, target,
             new Rectangle(origin.X + MarginX, origin.Y + MarginY, target.Width, target.Height), GraphicsUnit.Pixel);
+        else if (tintLayer != null)
+        {
+            var state = graphics.Save();
+            graphics.SetClip(target, CombineMode.Intersect);
+            PaintTint(graphics, new Rectangle(target.X - origin.X, target.Y - origin.Y, window.ClientSize.Width, window.ClientSize.Height));
+            graphics.Restore(state);
+        }
     }
 
     void ShowHalo()
@@ -259,7 +309,7 @@ public sealed class TokcatLauncherAppearance : IDisposable
     }
 
     void ReleaseImage() { BackgroundRevision++; if (backdrop != null) { backdrop.Dispose(); backdrop = null; } if (radialFrame != null) { radialFrame.Dispose(); radialFrame = null; } }
-    public void Dispose() { timer.Stop(); timer.Dispose(); StopRadialCapture(); radialCapture.Dispose(); halo.Dispose(); ReleaseImage(); }
+    public void Dispose() { timer.Stop(); timer.Dispose(); StopRadialCapture(); radialCapture.Dispose(); halo.Dispose(); ReleaseImage(); if (tintLayer != null) tintLayer.Dispose(); }
 }
 
 sealed class TokcatLauncherBackdrop : Form
@@ -311,7 +361,7 @@ class TokcatLauncherSurfacePanel : Panel
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         if (Launcher != null && Launcher.Appearance != null && Launcher.Appearance.IsRadial) e.Graphics.Clear(TokcatLauncherRadial.TransparentKey);
-        else if (Launcher != null && Launcher.Appearance != null && Launcher.Appearance.IsCyber)
+        else if (Launcher != null && Launcher.Appearance != null && Launcher.Appearance.Styled)
             Launcher.Appearance.Paint(e.Graphics, ClientRectangle, Location);
         else base.OnPaintBackground(e);
     }
@@ -326,7 +376,7 @@ sealed class TokcatLauncherInputPanel : TokcatLauncherSurfacePanel
         int inset = (int)(14 * Launcher.LayoutScale);
         using (var line = new LinearGradientBrush(new Rectangle(inset, Height - 2, Math.Max(1, Width - 2 * inset), 2), Launcher.Appearance.Accent, Color.Transparent, 0f))
             e.Graphics.FillRectangle(line, inset, Height - 2, Width - 2 * inset, Math.Max(1, (int)Launcher.LayoutScale));
-        using (var pink = new SolidBrush(Launcher.Appearance.IsLight ? Color.FromArgb(143, 26, 99) : Color.FromArgb(255, 148, 204)))
+        using (var pink = new SolidBrush(Launcher.Appearance.SecondaryAccent))
             e.Graphics.FillRectangle(pink, inset, Height - 2, (int)(44 * Launcher.LayoutScale), Math.Max(1, (int)Launcher.LayoutScale));
     }
 }
@@ -356,7 +406,7 @@ public sealed class TokcatLauncherTextBox : TextBox
     IntPtr backgroundBrush, backgroundBitmap;
     int backgroundRevision = -1;
     Point backgroundOrigin;
-    Size backgroundSize;
+    Size backgroundSize, backgroundCanvas;
 
     [DllImport("gdi32.dll")] static extern IntPtr CreatePatternBrush(IntPtr bitmap);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr value);
@@ -372,7 +422,8 @@ public sealed class TokcatLauncherTextBox : TextBox
     {
         var origin = BackgroundPainter != null ? Parent.PointToClient(PointToScreen(Point.Empty)) : Launcher.PointToClient(PointToScreen(Point.Empty));
         int revision = BackgroundPainter != null ? BackgroundVersion : Launcher.Appearance.BackgroundRevision;
-        if (backgroundBrush != IntPtr.Zero && backgroundRevision == revision && backgroundOrigin == origin && backgroundSize == ClientSize) return backgroundBrush;
+        Size canvas = BackgroundPainter != null ? Parent.ClientSize : Launcher.ClientSize;
+        if (backgroundBrush != IntPtr.Zero && backgroundRevision == revision && backgroundOrigin == origin && backgroundSize == ClientSize && backgroundCanvas == canvas) return backgroundBrush;
         ReleaseBrush();
         using (var image = new Bitmap(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height)))
         {
@@ -383,7 +434,7 @@ public sealed class TokcatLauncherTextBox : TextBox
             }
             backgroundBitmap = image.GetHbitmap(); backgroundBrush = CreatePatternBrush(backgroundBitmap);
         }
-        backgroundRevision = revision; backgroundOrigin = origin; backgroundSize = ClientSize;
+        backgroundRevision = revision; backgroundOrigin = origin; backgroundSize = ClientSize; backgroundCanvas = canvas;
         return backgroundBrush;
     }
 
@@ -446,7 +497,7 @@ public sealed class TokcatLauncherTextBox : TextBox
 
     internal IntPtr PaintBackground(IntPtr dc)
     {
-        if (BackgroundPainter == null && (Launcher == null || Launcher.Appearance == null || !Launcher.Appearance.IsCyber || Launcher.Appearance.IsRadial)) { ReleaseBrush(); return IntPtr.Zero; }
+        if (BackgroundPainter == null && (Launcher == null || Launcher.Appearance == null || !Launcher.Appearance.Styled || Launcher.Appearance.IsRadial)) { ReleaseBrush(); return IntPtr.Zero; }
         IntPtr brush = BackgroundBrush();
         if (brush != IntPtr.Zero)
         {
