@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Double-click `Tokcat.cmd` on Windows 10 or 11. You can keep the extracted application in a short folder such as `E:\software\Tokcat` and create a desktop shortcut; settings and history continue to live under `%LOCALAPPDATA%\Tokcat`. Windows PowerShell 5.1 and Windows Forms are included with Windows; no API key is needed. Task dots and two lines of metrics are embedded as a native child window inside the primary horizontal taskbar, in free space near the notification area. The detail window starts hidden. Click the taskbar widget to open details; right-click it to hide it or quit. The detail window's **设置** page also toggles visibility. Launching the application again opens the existing detail window.
+Double-click `Tokcat.cmd` on Windows 10 or 11. You can keep the extracted application in a short folder such as `E:\software\Tokcat` and create a desktop shortcut; settings and history continue to live under `%LOCALAPPDATA%\Tokcat`. Windows PowerShell 5.1 and Windows Forms are included with Windows; no API key is needed. Task dots and two lines of metrics are embedded as a native child window inside the primary horizontal taskbar, in free space near the notification area. The detail window starts hidden. Click the taskbar widget to open details. Double-click the upload or download speed to open **网络流量 → 应用排行**. Right-click the widget to hide it or quit. The detail window's **设置** page also toggles visibility. Launching the application again opens the existing detail window.
 
 ## Dashboard and shortcuts
 

@@ -408,7 +408,9 @@ $form.ProjectButton.Add_Click({
 })
 $usageMenu.Add_Click({ $form.Show(); $form.WindowState = 'Normal'; $usageButton.PerformClick(); $form.Activate() })
 $usageButton.Add_Click({ if (-not $form.UsageHost.Controls.Count) { Show-UsageWindow $form $CodexHome -Embedded } })
-$networkMenu.Add_Click({ $form.Show(); $form.WindowState = 'Normal'; $form.ShowNetwork(); $form.Activate() })
+$showNetworkPanel = { $form.Show(); $form.WindowState = 'Normal'; $form.ShowNetwork(); $form.Activate() }
+$networkMenu.Add_Click($showNetworkPanel)
+$taskbarWidget.Add_NetworkDoubleClicked($showNetworkPanel)
 $form.TaskbarPreview.Add_VisibleChanged({ if ($form.TaskbarPreview.Visible) { Update-SystemDisplay $false } })
 $launcherMenu.Add_Click({ $launcher.Show() })
 $toggleStrip = { Set-StatusStrip (-not $script:stripEnabled) }

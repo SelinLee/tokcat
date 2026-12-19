@@ -23,7 +23,13 @@ public sealed class TokcatTaskbarWidget : NativeWindow, IDisposable {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int command);
-    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint colorKey, byte alpha, uint flags);
+    [StructLayout(LayoutKind.Sequential)] struct BlendFunction { public byte Operation, Flags, Opacity, Format; }
+    [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr window, IntPtr destination, IntPtr position,
+        ref Size size, IntPtr source, ref Point origin, uint colorKey, ref BlendFunction blend, uint flags);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr value);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr value);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
     [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr h, IntPtr rect, bool erase);
     [DllImport("user32.dll")] static extern IntPtr BeginPaint(IntPtr h, out PAINTSTRUCT paint);
     [DllImport("user32.dll")] static extern bool EndPaint(IntPtr h, ref PAINTSTRUCT paint);
@@ -60,6 +66,8 @@ public sealed class TokcatTaskbarWidget : NativeWindow, IDisposable {
     bool[] dimmed = new bool[0];
     public ContextMenuStrip Menu { get; set; }
     public event EventHandler Clicked;
+    public event EventHandler NetworkDoubleClicked;
+    bool skipRelease;
     public string Status { get; private set; }
     public bool Embedded { get { return Handle != IntPtr.Zero && GetParent(Handle) == PrimaryTaskbar && IsWindowVisible(Handle); } }
     public static IntPtr PrimaryTaskbar { get { return FindWindow("Shell_TrayWnd", null); } }
@@ -125,6 +133,7 @@ public sealed class TokcatTaskbarWidget : NativeWindow, IDisposable {
         if(enabled) RefreshAttachment();
     }
     int DotsWidth(float scale) { int count=Math.Min(6,states.Length); return (int)((count>3?25:count>0?14:0)*scale) + (states.Length>6?(int)(25*scale):0); }
+    int FirstColumn(float scale) { return DotsWidth(scale)+(int)(4*scale); }
     int Measure(string text,Font font) { return TextRenderer.MeasureText(measureGraphics,text??"",font,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width; }
     int NetworkLabelWidth(Font font) { return Math.Max(Measure("\u2191:",font),Measure("\u2193:",font)); }
     int NetworkSpace(Font font) { return Math.Max(Measure(" ",font),(int)Math.Ceiling(font.Size/4)); }
@@ -158,7 +167,7 @@ public sealed class TokcatTaskbarWidget : NativeWindow, IDisposable {
     }
     public static Font CreateTextFont(uint dpi) { return new Font("Segoe UI",12*(dpi==0?96:dpi)/96f,FontStyle.Bold,GraphicsUnit.Pixel); }
     public int PreferredWidth(uint dpi) {
-        float scale=(dpi==0?96:dpi)/96f; int width=DotsWidth(scale)+(int)(4*scale);
+        float scale=(dpi==0?96:dpi)/96f; int width=FirstColumn(scale);
         using(var font=CreateTextFont(dpi)) for(int i=0;i<columns.Length;i++) width+=ColumnWidth(columns[i],font)+(int)((i==columns.Length-1?2:4)*scale);
         return Math.Max((int)(100*scale),width);
     }
@@ -237,8 +246,9 @@ public sealed class TokcatTaskbarWidget : NativeWindow, IDisposable {
     void Attach(IntPtr parent, Rectangle clientBounds) {
         if (Handle != IntPtr.Zero && GetParent(Handle) != parent) DestroyHandle();
         if (Handle == IntPtr.Zero) {
-            CreateHandle(new CreateParams { Caption="tokcat taskbar", Parent=parent, Style=WS_CHILD|WS_CLIPSIBLINGS, ExStyle=0x08080080 });
-            if(!SetLayeredWindowAttributes(Handle,0x00010001,0,1)) { DestroyHandle(); Status="Taskbar rendering failed"; return; }
+            const int CS_DBLCLKS = 0x0008;
+            CreateHandle(new CreateParams { Caption="tokcat taskbar", Parent=parent, ClassStyle=CS_DBLCLKS,
+                Style=WS_CHILD|WS_CLIPSIBLINGS, ExStyle=0x08080080 });
         }
         SetWindowText(Handle,ContentCaption());
         if (GetParent(Handle) != parent) { ShowWindow(Handle, 0); Status="Taskbar embedding failed"; return; }
@@ -246,14 +256,64 @@ public sealed class TokcatTaskbarWidget : NativeWindow, IDisposable {
         Status="Embedded"; InvalidateRect(Handle, IntPtr.Zero, false);
     }
     public void AttachForTest(IntPtr parent, Rectangle bounds) { Attach(parent, bounds); }
+    public bool IsNetworkMetric(Point point, Size bounds, uint dpi) {
+        if (!new Rectangle(Point.Empty,bounds).Contains(point)) return false;
+        float scale=(dpi==0?96:dpi)/96f;
+        int gap=(int)(4*scale), left=FirstColumn(scale);
+        using (var font=CreateTextFont(dpi)) {
+            foreach (var column in columns) {
+                int right=left+ColumnWidth(column,font);
+                if (point.X>=left-gap/2 && point.X<right+(gap+1)/2)
+                    return (point.Y<bounds.Height/2 ? column.Top : column.Bottom).Network;
+                left=right+gap;
+            }
+        }
+        return false;
+    }
+    // Color-keyed pixels let mouse events fall through to Explorer. Keep the
+    // background at 1/255 opacity so spaces between glyphs also accept input.
+    void PaintLayer(Size size, uint dpi) {
+        if (size.Width<=0 || size.Height<=0) return;
+        using (var bitmap=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb)) {
+            using (var g=Graphics.FromImage(bitmap)) {
+                g.Clear(Color.FromArgb(1,0,0,0));
+                Paint(g,size,dpi);
+            }
+            IntPtr dc=CreateCompatibleDC(IntPtr.Zero);
+            if (dc==IntPtr.Zero) return;
+            try {
+                IntPtr image=bitmap.GetHbitmap(Color.FromArgb(0));
+                IntPtr previous=SelectObject(dc,image);
+                try {
+                    var origin=Point.Empty;
+                    var blend=new BlendFunction { Opacity=255, Format=1 }; // AC_SRC_ALPHA
+                    if (!UpdateLayeredWindow(Handle,IntPtr.Zero,IntPtr.Zero,ref size,dc,ref origin,0,ref blend,2))
+                        Status="Taskbar rendering failed";
+                } finally { SelectObject(dc,previous); DeleteObject(image); }
+            } finally { DeleteDC(dc); }
+        }
+    }
     protected override void WndProc(ref Message m) {
         if (m.Msg == 0x000F) {
-            PAINTSTRUCT paint; IntPtr dc = BeginPaint(Handle, out paint);
-            try { using (var graphics=Graphics.FromHdc(dc)) Paint(graphics,WindowBounds.Size,GetDpiForWindow(Handle)); } finally { EndPaint(Handle, ref paint); }
+            PAINTSTRUCT paint; BeginPaint(Handle, out paint);
+            try { PaintLayer(WindowBounds.Size,GetDpiForWindow(Handle)); } finally { EndPaint(Handle, ref paint); }
             m.Result=IntPtr.Zero; return;
         }
         if (m.Msg == 0x0014) { m.Result=new IntPtr(1); return; }
-        if (m.Msg == 0x0202) { var handler=Clicked; if (handler!=null) handler(this,EventArgs.Empty); m.Result=IntPtr.Zero; return; }
+        if (m.Msg == 0x0201) skipRelease=false; // WM_LBUTTONDOWN
+        if (m.Msg == 0x0203) { // WM_LBUTTONDBLCLK, followed by a second button-up
+            int coordinates=unchecked((int)m.LParam.ToInt64());
+            var point=new Point((short)coordinates,(short)(coordinates>>16));
+            var handler=NetworkDoubleClicked;
+            skipRelease=handler!=null && IsNetworkMetric(point,WindowBounds.Size,GetDpiForWindow(Handle));
+            if (skipRelease) handler(this,EventArgs.Empty);
+            m.Result=IntPtr.Zero; return;
+        }
+        if (m.Msg == 0x0202) {
+            var handler=Clicked;
+            if (!skipRelease && handler!=null) handler(this,EventArgs.Empty);
+            skipRelease=false; m.Result=IntPtr.Zero; return;
+        }
         if (m.Msg == 0x0205) { Point p; if (Menu!=null && GetCursorPos(out p)) Menu.Show(p); m.Result=IntPtr.Zero; return; }
         if (m.Msg == 0x0021) { m.Result=new IntPtr(3); return; } // MA_NOACTIVATE
         base.WndProc(ref m);
@@ -275,7 +335,7 @@ public sealed class TokcatTaskbarWidget : NativeWindow, IDisposable {
         if (bounds.IsEmpty) return; float scale=(dpi==0?96:dpi)/96f;
         bool light = previewTheme ?? UseLightTheme();
         var background=transparent; var foreground=light?Color.FromArgb(20,20,20):Color.White;
-        int left=DotsWidth(scale)+(int)(4*scale), padding=(int)(3*scale); int half=bounds.Height/2;
+        int left=FirstColumn(scale), padding=(int)(3*scale); int half=bounds.Height/2;
         string signature=ContentCaption()+"|"+bounds+"|"+dpi+"|"+left+"|"+light;
         if(textBitmap==null || signature!=textSignature) {
             if(textBitmap!=null) textBitmap.Dispose(); textBitmap=new Bitmap(bounds.Width,bounds.Height); textSignature=signature;
@@ -292,10 +352,11 @@ public sealed class TokcatTaskbarWidget : NativeWindow, IDisposable {
             }
             inkTop=bounds.Height; inkBottom=-1;
             // Align dots with rendered glyphs, rather than the font's line-box padding.
-            for(int y=0;y<bounds.Height;y++) for(int x=DotsWidth(scale)+(int)(4*scale);x<bounds.Width;x++) {
+            for(int y=0;y<bounds.Height;y++) for(int x=FirstColumn(scale);x<bounds.Width;x++) {
                 if(textBitmap.GetPixel(x,y).ToArgb()!=background.ToArgb()) { inkTop=Math.Min(inkTop,y); inkBottom=Math.Max(inkBottom,y); break; }
             }
             if(inkBottom<inkTop) { inkTop=padding; inkBottom=bounds.Height-padding-1; }
+            textBitmap.MakeTransparent(transparent);
         }
         g.DrawImageUnscaled(textBitmap,0,0); g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         int shown=Math.Min(6,states.Length);
