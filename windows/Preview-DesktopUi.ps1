@@ -47,12 +47,19 @@ try {
     $window.LauncherSettingsHost.Controls.Add($launcherPage)
     [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
     $window.Show(); [Windows.Forms.Application]::DoEvents()
-    foreach ($page in @('tasks','settings','network','applications','compact')) {
+    foreach ($page in @('tasks','settings','network','applications','connections','compact')) {
         if ($page -in @('tasks','settings')) { $window.ShowSettings($page -eq 'settings') }
         else {
             $window.ShowNetwork()
             if ($page -eq 'compact') { $window.Size = $window.MinimumSize }
-            $window.Network.Modes.Choose([int]($page -eq 'applications'))
+            if ($page -eq 'connections') {
+                $connections = New-Object TokcatApplicationTraffic
+                foreach ($row in @(@('Microsoft Edge',12),@('Microsoft Edge',8),@('Teams',10),@('OneDrive',5),@('Code',4),@('svchost',1))) {
+                    $connections.AddConnections($row[0],$null,$row[1])
+                }
+                $window.Network.Preview = [TokcatApplicationTraffic[]]@($connections,$connections)
+            }
+            $window.Network.Modes.Choose([int]($page -in @('applications','connections')))
         }
         [Windows.Forms.Application]::DoEvents()
         $bitmap = New-Object Drawing.Bitmap($window.Width, $window.Height)

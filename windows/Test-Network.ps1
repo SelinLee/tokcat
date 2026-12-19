@@ -43,6 +43,46 @@ Assert-Network ($apps.Rank(0).Count -eq 2 -and $apps.Rank(0)[0].Processes -eq 2 
 Assert-Network ($apps.Rank(1).Count -eq 1 -and $apps.Rank(1)[0].Down -eq 50) 'Downloads should exclude zero-share applications.'
 Assert-Network ($apps.Rank(2)[0].Name -eq 'Work' -and $apps.Rank(2)[0].Up/$apps.Total(2) -eq 0.8) 'Upload ranking must use upload totals.'
 
+$tcp = New-Object TokcatApplicationTraffic
+$tcp.AddConnections('Browser','C:\App\Browser.exe',2)
+$tcp.AddConnections('Browser','C:\app\browser.exe',1)
+$tcp.AddConnections('Work','C:\App\Work.exe',1)
+$tcp.AddConnections('Idle',$null,0)
+$rank = $tcp.RankConnections()
+Assert-Network ($rank.Count -eq 2 -and $rank[0].Processes -eq 2 -and $rank[0].Connections -eq 3) 'TCP counts must group processes and rank by established endpoints.'
+Assert-Network ($tcp.ConnectionShare($rank[0]) -eq 0.75 -and $tcp.ConnectionShare($rank[1]) -eq 0.25) 'Shares must use the full scope count.'
+Assert-Network ($tcp.Total(0) -eq 0 -and $tcp.Rank(0).Count -eq 0 -and $apps.Connections -eq 0) 'Connection counts must stay separate from bytes.'
+
+# Both endpoints of a loopback pair belong to this process. A listening
+# socket alone must not enter the established connection ranking.
+function Get-LocalEndpointCount {
+    $path = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $total = 0
+    foreach ($row in ([TokcatTcpConnections]::Read())[1].RankConnections()) {
+        if ($row.Path -eq $path) { $total += $row.Connections }
+    }
+    return $total
+}
+$addresses = @([Net.IPAddress]::Loopback)
+if ([Net.Sockets.Socket]::OSSupportsIPv6) { $addresses += [Net.IPAddress]::IPv6Loopback }
+foreach ($address in $addresses) {
+    $before = Get-LocalEndpointCount
+    $listener = [Net.Sockets.TcpListener]::new($address,0)
+    $client = [Net.Sockets.TcpClient]::new($address.AddressFamily)
+    $peer = $null
+    try {
+        $listener.Start()
+        Assert-Network ((Get-LocalEndpointCount) -eq $before) 'A listener was counted as an established TCP connection.'
+        $client.Connect($address,$listener.LocalEndpoint.Port)
+        $peer = $listener.AcceptTcpClient()
+        Assert-Network ((Get-LocalEndpointCount) -eq ($before + 2)) "Missing established endpoints on $address."
+    } finally {
+        $client.Close()
+        if ($peer) { $peer.Close() }
+        $listener.Stop()
+    }
+}
+
 # Exercise native payload decoding and the actual binary frame format without elevation.
 $trace = New-Object TokcatNetworkTrace
 $buffer = [Runtime.InteropServices.Marshal]::AllocHGlobal(48)
@@ -70,4 +110,4 @@ try {
     $trace.Dispose(); $reader.Dispose(); $writer.Dispose(); $stream.Dispose()
     [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer)
 }
-Write-Output 'Network history, rate smoothing, app ranking and IPv4/IPv6 event checks passed.'
+Write-Output 'Network history, rate smoothing, app ranking, live TCP and IPv4/IPv6 event checks passed.'

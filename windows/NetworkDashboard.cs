@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
-using System.IO;
 using System.Windows.Forms;
 
 internal static class TokcatPaint
@@ -92,12 +91,11 @@ public sealed class TokcatSegments : Panel
 
 public sealed class TokcatNetworkDashboard : Panel
 {
-    public readonly TokcatSegments Modes = new TokcatSegments("网络视图", "整机趋势", "应用实时流量");
+    public readonly TokcatSegments Modes = new TokcatSegments("网络视图", "整机趋势", "应用排行");
     public readonly TokcatSegments Ranges = new TokcatSegments("统计范围", "1 分钟", "5 分钟", "15 分钟", "1 小时");
     public readonly TokcatSegments Filters = new TokcatSegments("流量排序", "合计", "下载", "上传");
-    public readonly TokcatSegments Scope = new TokcatSegments("流量来源", "外部网络", "本机回环");
+    public readonly TokcatSegments Scope = new TokcatSegments("网络范围", "外部网络", "本机回环");
     readonly Button down = Legend("下载", TokcatPaint.Down), up = Legend("上传", TokcatPaint.Up);
-    readonly Button start = TokcatUi.Button("开启应用统计", null, true);
     readonly VScrollBar scroll = new VScrollBar();
     readonly ToolTip tip = new ToolTip();
     readonly Dictionary<string, Icon> icons = new Dictionary<string, Icon>(StringComparer.OrdinalIgnoreCase);
@@ -112,7 +110,7 @@ public sealed class TokcatNetworkDashboard : Panel
     float scale = 1;
     int hover = -1, solo;
     bool minimized;
-    string failure;
+    bool connectionsOnly, failed;
     bool Applications { get { return Modes.Selected == 1; } }
     int W { get { return (int)(ClientSize.Width/scale); } }
     int H { get { return (int)(ClientSize.Height/scale); } }
@@ -133,14 +131,13 @@ public sealed class TokcatNetworkDashboard : Panel
         ResizeRedraw = true;
         AccessibleName = "网络流量";
         BackColor = TokcatUi.Background;
-        Controls.AddRange(new Control[] { Ranges, down, up, Filters, Scope, start, scroll });
+        Controls.AddRange(new Control[] { Ranges, down, up, Filters, Scope, scroll });
         Modes.Changed += delegate { UpdateActivity(); };
         Ranges.Changed += delegate { RefreshData(); };
         Scope.Changed += delegate { scroll.Value = 0; RefreshData(); };
         Filters.Changed += delegate { scroll.Value = 0; RefreshData(); };
         down.Click += delegate { SetLegend(1); };
         up.Click += delegate { SetLegend(2); };
-        start.Click += delegate { StartReader(); };
         scroll.ValueChanged += delegate { Invalidate(); };
         VisibleChanged += delegate { UpdateActivity(); };
         Resize += delegate { LayoutControls(); };
@@ -169,33 +166,27 @@ public sealed class TokcatNetworkDashboard : Panel
         if (IsDisposed || Disposing) return;
         if (!Visible || minimized || !Applications) {
             if (client != null) client.Dispose();
-            client = null; snapshot = null; failure = null; ranking.Clear();
-        } else if (Preview == null && HelperPath != null && client == null && !TokcatTrafficClient.NeedsPermission) {
-            StartReader();
-        }
-        RefreshData();
-    }
-    void StartReader() {
-        if (client != null) client.Dispose();
-        client = null; failure = null;
-        try {
-            if (String.IsNullOrEmpty(HelperPath) || !File.Exists(HelperPath)) throw new FileNotFoundException();
+            client = null; snapshot = null; ranking.Clear();
+        } else if (Preview == null && client == null) {
             client = new TokcatTrafficClient(HelperPath);
-        } catch { failure = "无法启动应用采样进程"; }
+        }
         RefreshData();
     }
     public void RefreshData() {
         if (!Visible || minimized || IsDisposed) return;
         if (Applications) {
-            if (client != null && client.Error != null) {
-                failure = client.Error;
-                client.Dispose(); client = null;
-            }
-            var frame = Preview ?? (client == null ? null : client.Frame);
+            var sample = client == null ? null : client.Latest;
+            failed = sample != null && sample.Failed;
+            var frame = Preview ?? (sample == null ? null : sample.Frame);
             snapshot = frame == null ? null : frame[Scope.Selected];
-            ranking = snapshot == null ? new List<TokcatApplicationTraffic.Row>() : snapshot.Rank(Filters.Selected);
-            AccessibleDescription = snapshot == null ? "等待应用采样" : "下载 " + TokcatPaint.Amount(snapshot.Down) +
-                "，上传 " + TokcatPaint.Amount(snapshot.Up) + (ranking.Count == 0 ? "" : "，占比最高 " + ranking[0].Name);
+            connectionsOnly = Preview == null ? sample != null && sample.ConnectionsOnly : snapshot != null && snapshot.Connections > 0;
+            ranking = snapshot == null ? new List<TokcatApplicationTraffic.Row>() :
+                connectionsOnly ? snapshot.RankConnections() : snapshot.Rank(Filters.Selected);
+            if (snapshot == null) AccessibleDescription = failed ? "无法读取 TCP 连接" : "等待应用采样";
+            else if (connectionsOnly) AccessibleDescription = "已建立 TCP 连接 " + snapshot.Connections +
+                (ranking.Count == 0 ? "" : "，连接占比最高 " + ranking[0].Name + " " + Share(ranking[0]));
+            else AccessibleDescription = "下载 " + TokcatPaint.Amount(snapshot.Down) + "，上传 " +
+                TokcatPaint.Amount(snapshot.Up) + (ranking.Count == 0 ? "" : "，占比最高 " + ranking[0].Name);
         } else {
             summary = History.Last(spans[Ranges.Selected]);
             AccessibleDescription = History.Latest == null ? "等待采样" : "下载 " + TokcatPaint.Amount(History.Latest.Down) +
@@ -207,14 +198,13 @@ public sealed class TokcatNetworkDashboard : Panel
     void LayoutControls() {
         bool apps = Applications;
         Ranges.Visible = down.Visible = up.Visible = !apps;
-        Filters.Visible = Scope.Visible = apps;
+        Scope.Visible = apps;
+        Filters.Visible = apps && !connectionsOnly;
         Ranges.SetBounds(Px(Compact ? W-304 : W-286),Px(Compact ? ChartTop+10 : 0),Px(285),Px(32));
         down.SetBounds(Px(Compact ? W-480 : W-172),Px(ChartTop+11),Px(74),Px(30));
         up.SetBounds(Px(Compact ? W-402 : W-94),Px(ChartTop+11),Px(74),Px(30));
-        Scope.SetBounds(Px(W-394),Px(130),Px(176),Px(32));
+        Scope.SetBounds(Px(W-(connectionsOnly ? 196 : 394)),Px(130),Px(176),Px(32));
         Filters.SetBounds(Px(W-204),Px(130),Px(184),Px(32));
-        start.Visible = apps && Preview == null && client == null;
-        start.SetBounds(Px((W-162)/2),Px(H/2+100),Px(162),Px(34));
         scroll.Visible = apps && ranking.Count > Rows;
         scroll.SetBounds(Px(W-19),Px(212),SystemInformation.VerticalScrollBarWidth,Px(Rows*46));
         scroll.Maximum = Math.Max(0,ranking.Count-1);
@@ -231,7 +221,7 @@ public sealed class TokcatNetworkDashboard : Panel
         if (Applications) {
             int index = scroll.Value + (y-212)/46;
             var row = y >= 212 && index < ranking.Count ? ranking[index] : null;
-            string help = row == null ? null : row.Name + " · " + row.Processes + " 个活跃进程";
+            string help = row == null ? null : row.Name + " · " + row.Processes + " 个进程";
             if (tip.GetToolTip(this) != help) tip.SetToolTip(this, help);
         } else {
             int next = Plot.Contains(x,y) ? x : -1;
@@ -273,6 +263,7 @@ public sealed class TokcatNetworkDashboard : Panel
         int w = (W-26)/3;
         var colors = new [] { TokcatPaint.Down, TokcatPaint.Up, TokcatPaint.Violet };
         string[] labels = { "实时下载", "实时上传", Applications ? new [] { "占比最高", "下载占比最高", "上传占比最高" }[Filters.Selected] : "区间总流量" };
+        if (Applications && connectionsOnly) labels = new [] { "整机下载", "整机上传", "TCP 连接数" };
         for (int i = 0; i < 3; i++) {
             int x = i*(w+13);
             PanelBox(g,x,y,i == 2 ? W-x : w,100);
@@ -284,7 +275,7 @@ public sealed class TokcatNetworkDashboard : Panel
                 }
             } else TokcatPaint.Text(g,i == 0 ? "↓" : "↑",x+15,y+11,28,29,18,colors[i],true,StringAlignment.Center);
             TokcatPaint.Text(g,labels[i],x+49,y+13,w-50,26,13,TokcatUi.Secondary,true);
-            if (i == 2 && Applications && ranking.Count > 0) {
+            if (i == 2 && Applications && !connectionsOnly && ranking.Count > 0) {
                 var row = ranking[0];
                 TokcatPaint.Text(g,Share(row),x+w-83,y+12,68,26,15,TokcatPaint.Violet,true,StringAlignment.Far);
                 DrawApp(g,row,x+16,y+49,w-32,17);
@@ -292,6 +283,7 @@ public sealed class TokcatNetworkDashboard : Panel
             }
             double? value = i == 0 ? rx : i == 1 ? tx : !Applications && summary.Duration > 0 ? (double?)(summary.Received+summary.Sent) : null;
             string amount = value.HasValue ? TokcatPaint.Amount(value.Value,i < 2) : "—";
+            if (i == 2 && Applications && connectionsOnly && snapshot != null) amount = snapshot.Connections.ToString();
             string[] parts = amount.Split(' ');
             int unitX;
             using (var number = new Font("Microsoft YaHei UI",27,FontStyle.Bold,GraphicsUnit.Pixel))
@@ -438,8 +430,11 @@ public sealed class TokcatNetworkDashboard : Panel
         TokcatPaint.Box(g,x,y,width,8,4,fraction == 1 ? TokcatPaint.Down : TokcatPaint.Up);
         if (fraction > 0 && fraction < 1) TokcatPaint.Box(g,x,y,(float)(width*fraction),8,4,TokcatPaint.Down);
     }
+    double Proportion(TokcatApplicationTraffic.Row row) {
+        return connectionsOnly ? snapshot.ConnectionShare(row) : row.Value(Filters.Selected)/snapshot.Total(Filters.Selected);
+    }
     string Share(TokcatApplicationTraffic.Row row) {
-        return TokcatPaint.Percent(row.Value(Filters.Selected)/snapshot.Total(Filters.Selected));
+        return TokcatPaint.Percent(Proportion(row));
     }
     void DrawApp(Graphics g, TokcatApplicationTraffic.Row row, int x, int y, int w, int size) {
         Icon icon = null;
@@ -455,22 +450,24 @@ public sealed class TokcatNetworkDashboard : Panel
         TokcatPaint.Text(g,row.Name,x+35,y,w-35,32,size,TokcatUi.Text,true);
     }
     void DrawApplications(Graphics g) {
-        Cards(g,snapshot == null ? null : (double?)snapshot.Down,snapshot == null ? null : (double?)snapshot.Up);
+        if (connectionsOnly) {
+            var rate = History.Latest;
+            Cards(g,rate == null ? null : (double?)rate.Down,rate == null ? null : (double?)rate.Up);
+        } else Cards(g,snapshot == null ? null : (double?)snapshot.Down,snapshot == null ? null : (double?)snapshot.Up);
         PanelBox(g,0,112,W,H-146);
-        Caption(g,"应用排行",19,132,90);
-        if (snapshot != null) Status(g,true,110,134,"每秒更新");
+        Caption(g,connectionsOnly ? "TCP 连接排行" : "应用实时流量",19,132,116);
+        if (snapshot != null) Status(g,true,139,134,"每秒更新");
         int nameWidth = (W-270)/2, rx = nameWidth+123, tx = rx+115;
         TokcatPaint.Box(g,17,175,W-34,34,8,TokcatUi.Background);
         Hint(g,"应用 / 进程",32,180,nameWidth);
-        Hint(g,"↓  下载速度",rx-105,180,105,true);
-        Hint(g,"↑  上传速度",tx-105,180,105,true);
-        Hint(g,new [] { "流量占比","下载占比","上传占比" }[Filters.Selected],W-150,180,116,true);
+        Hint(g,connectionsOnly ? "进程数" : "↓  下载速度",rx-105,180,105,true);
+        Hint(g,connectionsOnly ? "连接数" : "↑  上传速度",tx-105,180,105,true);
+        Hint(g,connectionsOnly ? "连接占比" : new [] { "流量占比","下载占比","上传占比" }[Filters.Selected],W-150,180,116,true);
         if (ranking.Count == 0) {
-            string msg = start.Visible ? (failure ?? "查看各应用的 TCP / UDP 流量需要 Windows 授权") :
+            string msg = connectionsOnly ? (failed ? "无法读取 TCP 连接，正在重试…" :
+                snapshot == null ? "正在读取 TCP 连接…" : "当前没有已建立的 TCP 连接") :
                 snapshot == null ? "正在采集应用流量…" : "这一秒暂无" + new [] { "", "下载", "上传" }[Filters.Selected] + "流量";
-            int y = (H+176)/2;
-            TokcatPaint.Text(g,msg,20,y-(start.Visible ? 55 : 16),W-40,30,15,TokcatUi.Text,true,StringAlignment.Center);
-            if (start.Visible) TokcatPaint.Text(g,"仅授权独立采样进程，离开此页即停止。",20,y-25,W-40,26,13,TokcatUi.Secondary,false,StringAlignment.Center);
+            TokcatPaint.Text(g,msg,20,(H+176)/2-16,W-40,30,15,TokcatUi.Text,true,StringAlignment.Center);
         }
         for (int i = 0; i < Rows && scroll.Value+i < ranking.Count; i++) {
             int y = 212+i*46, index = scroll.Value+i;
@@ -478,13 +475,16 @@ public sealed class TokcatNetworkDashboard : Panel
             if (i > 0) using (var line = new Pen(TokcatUi.Border)) g.DrawLine(line,24,y,W-24,y);
             Hint(g,(index+1).ToString(),24,y+11,28,true);
             DrawApp(g,row,63,y+7,nameWidth-52,14);
-            Value(g,TokcatPaint.Amount(row.Down),rx,y+11);
-            Value(g,TokcatPaint.Amount(row.Up),tx,y+11);
-            double fraction = Filters.Selected == 0 ? row.Down/(row.Down+row.Up) : Filters.Selected == 1 ? 1 : 0;
-            Bar(g,tx+26,y+19,W-tx-130,row.Value(Filters.Selected)/snapshot.Total(Filters.Selected),fraction);
+            Value(g,connectionsOnly ? row.Processes.ToString() : TokcatPaint.Amount(row.Down),rx,y+11);
+            Value(g,connectionsOnly ? row.Connections.ToString() : TokcatPaint.Amount(row.Up),tx,y+11);
+            double fraction = connectionsOnly ? 1 : Filters.Selected == 0 ? row.Down/(row.Down+row.Up) : Filters.Selected == 1 ? 1 : 0;
+            Bar(g,tx+26,y+19,W-tx-130,Proportion(row),fraction);
             Value(g,Share(row),W-34,y+11);
         }
-        Hint(g,Scope.Selected == 0 ? "占比按本秒可识别的 TCP / UDP 流量计算。使用代理时，外部流量可能记在代理进程名下。" :
+        if (connectionsOnly) {
+            Hint(g,"仅统计已建立的 TCP 连接，含空闲连接。" +
+                (Scope.Selected == 1 ? "回环两端分别计数。" : "") + "连接占比不代表流量占比。",3,H-25,W-6);
+        } else Hint(g,Scope.Selected == 0 ? "占比按本秒可识别的 TCP / UDP 流量计算。使用代理时，外部流量可能记在代理进程名下。" :
             "仅统计本机回环通信。收发两端分别计入，包含本机代理。",3,H-25,W-6);
     }
 }

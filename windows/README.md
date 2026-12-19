@@ -62,9 +62,13 @@ Open **网络流量** from the sidebar or tray. The default **整机趋势** vie
 
 ![System network trend with sample data](docs/network.png)
 
-Switch to **应用实时流量** to rank apps by combined, incoming or outgoing traffic. Select external or loopback traffic. Processes with the same executable path are grouped together. Shares cover the TCP and UDP traffic attributed during that interval. A proxy may account for an app’s external traffic, and both endpoints of a loopback transfer are counted.
+**应用排行** uses built-in Windows APIs. It never requests elevation or connects to third-party tools. Choose external or loopback connections. Processes are grouped by executable path, falling back to the process name when the path is unavailable. Sampling stops when you switch away, minimize or hide the window.
 
-With a standard Windows account, click **开启应用统计** to authorize the separate event tracing helper. Only that helper requests elevation. Declining leaves the system chart available. The helper passes process IDs, interval lengths and byte totals to the local dashboard and writes no trace file. Switching away from app traffic, minimizing or hiding the window stops collection.
+With standard permissions, **TCP 连接排行** counts established IPv4 and IPv6 connections once a second, including idle connections. It excludes listeners and UDP. Each app’s share is its connection count divided by all connections in the selected scope. Loopback counts both endpoints. These percentages do not measure bytes transferred. The download and upload cards show system-wide speeds in both scopes.
+
+![Application connection ranking with sample data](docs/app-connections.png)
+
+If Windows already allows real-time event tracing and collection succeeds, **应用实时流量** ranks apps by combined, incoming or outgoing bytes. Shares cover TCP and UDP bytes attributed during the interval. External traffic may be attributed to a proxy. The bundled reader sends only process IDs, interval lengths and byte totals to the local dashboard and writes no trace file. If tracing fails, the dashboard switches to TCP connection counts.
 
 ![Application traffic ranking with sample data](docs/app-traffic.png)
 
