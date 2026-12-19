@@ -554,7 +554,10 @@ public sealed class TokcatMainWindow : Form
     public void ShowLauncherSettings() {
         Navigate(LauncherButton,"快速启动","LAUNCHER  /  预览、快捷键、命令与翻译");
     }
-    public void ShowNetwork() { Navigate(NetworkButton,"网络流量","NETWORK"); }
+    public void ShowNetwork() {
+        Network.Modes.Choose(1); // Open the app ranking from both the sidebar and the tray.
+        Navigate(NetworkButton,"网络流量","NETWORK");
+    }
     public void ShowUsage() { Navigate(UsageButton,"用量统计","USAGE"); }
 
     public void UpdateMetrics(TokcatSystemMetrics.Snapshot metrics, double? gpu, bool showGpu) {

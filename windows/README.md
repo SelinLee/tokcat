@@ -58,7 +58,7 @@ The sidebar switches between tasks, usage, network traffic, the launcher and set
 
 ### Network traffic
 
-Open **网络流量** from the sidebar or tray. The default **整机趋势** view shares the taskbar’s one-second samples and keeps the last hour in memory. Choose 1, 5, 15 or 60 minutes to see transfer volumes, shares, average rates and peaks. Hover over the chart to inspect a sample or click a legend entry to isolate one direction. Live rates use exponential smoothing. Volumes and averages use adapter byte differences and actual sampled time. Sleep and failed reads leave gaps.
+Opening **网络流量** from the sidebar or tray shows **应用排行** by default. Switch to **整机趋势** to see the system chart. It shares the taskbar’s one-second samples and keeps the last hour in memory. Choose 1, 5, 15 or 60 minutes to see transfer volumes, shares, average rates and peaks. Hover over the chart to inspect a sample or click a legend entry to isolate one direction. Live rates use exponential smoothing. Volumes and averages use adapter byte differences and actual sampled time. Sleep and failed reads leave gaps.
 
 ![System network trend with sample data](docs/network.png)
 

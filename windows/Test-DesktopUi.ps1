@@ -16,8 +16,7 @@ foreach($iteration in 1..2){
         if($window.Sessions.SmallImageList.Images.Count -ne 8){throw 'Task state images were not available after window creation.'}
         $window.NetworkButton.PerformClick()
         if (-not $window.Network.Visible -or $window.Sessions.Visible -or $window.RefreshButton.Visible) { throw 'The network view overlaps the task page.' }
-        $window.Network.Ranges.Choose(3)
-        $window.Network.Modes.Choose(1)
+        if ($window.Network.Modes.Selected -ne 1) { throw 'The sidebar did not open the app ranking by default.' }
         # No trace helper is configured here, even on a privileged test host.
         if (-not $window.Network.Scope.Visible -or $window.Network.Filters.Visible -or $window.Network.Ranges.Visible) { throw 'The TCP view exposed byte filters or trend ranges.' }
         $deadline = [datetime]::UtcNow.AddSeconds(5)
@@ -27,16 +26,21 @@ foreach($iteration in 1..2){
         } while ($window.Network.AccessibleDescription -notmatch 'TCP.+[0-9]' -and [datetime]::UtcNow -lt $deadline)
         if ($window.Network.AccessibleDescription -notmatch 'TCP.+[0-9]') { throw 'Live TCP sampling failed.' }
         $window.Network.Modes.Choose(0)
+        $window.Network.Ranges.Choose(3)
+        $window.Network.RefreshData()
+        if (-not $window.Network.Ranges.Visible -or $window.Network.Scope.Visible) { throw 'A refresh overrode the selected trend view.' }
         $traffic = New-Object TokcatApplicationTraffic
         $traffic.Add('Browser',$null,10,20)
         $window.Network.Preview = [TokcatApplicationTraffic[]]@($traffic,$traffic)
         $window.Network.Modes.Choose(1)
         if (-not $window.Network.Filters.Visible -or $window.Network.Ranges.Visible) { throw 'Traffic controls did not replace the trend range selector.' }
         $window.Network.Modes.Choose(0)
-        $window.Network.Preview = $null
         $window.UsageButton.PerformClick()
         if (-not $window.UsageHost.Visible -or $window.Network.Visible) { throw 'Usage did not replace the network dashboard.' }
         $window.ShowNetwork()
+        if ($window.Network.Modes.Selected -ne 1 -or -not $window.Network.Filters.Visible) { throw 'Reopening the network page did not show the app traffic ranking.' }
+        $window.Network.Modes.Choose(0)
+        $window.Network.Preview = $null
         if ($window.Network.Ranges.Selected -ne 3) { throw 'Switching pages lost the time range.' }
         $window.ShowSettings($true)
         if(-not $window.StripButton.Visible -or -not $window.TaskbarLayoutButton.Visible -or $window.Sessions.Visible){throw 'The settings page did not expose taskbar controls.'}
