@@ -361,10 +361,11 @@ private struct TrafficTrend: View {
 
     @ViewBuilder
     private func tooltip(x: CGFloat, width: CGFloat) -> some View {
-        let target = summary.end.addingTimeInterval((x / width - 1) * summary.span)
+        let fraction = Double(x / width)
+        let target = summary.end.addingTimeInterval((fraction - 1) * summary.span)
         if let sample = summary.samples.first(where: { $0.end >= target }),
            sample.start.timeIntervalSince(target) < 0.05 {
-            let position = width * (1 + sample.end.timeIntervalSince(summary.end) / summary.span)
+            let position = width * CGFloat(1 + sample.end.timeIntervalSince(summary.end) / summary.span)
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(MonitorTheme.secondaryText.opacity(0.35))
                     .frame(width: 1, height: plotHeight)
