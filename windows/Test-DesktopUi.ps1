@@ -1,7 +1,7 @@
 ﻿$ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 . (Join-Path $PSScriptRoot 'Load-TaskbarWidget.ps1')
-Add-Type -Path (Join-Path $PSScriptRoot 'DesktopUi.cs') -ReferencedAssemblies @([Windows.Forms.Form].Assembly.Location,[Drawing.Color].Assembly.Location)
+. (Join-Path $PSScriptRoot 'Load-DesktopUi.ps1')
 [Windows.Forms.Application]::EnableVisualStyles()
 # A native handle failure must terminate a test instead of opening an unattended error dialog.
 [Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.Forms.UnhandledExceptionMode]::ThrowException)
@@ -14,6 +14,16 @@ foreach($iteration in 1..2){
         # ImageList reads its bitmaps lazily; creating the real window catches disposed source images.
         if($window.Sessions.SmallImageList.Handle -eq [IntPtr]::Zero){throw 'The task icon image list did not create a native handle.'}
         if($window.Sessions.SmallImageList.Images.Count -ne 8){throw 'Task state images were not available after window creation.'}
+        $window.NetworkButton.PerformClick()
+        if (-not $window.Network.Visible -or $window.Sessions.Visible -or $window.RefreshButton.Visible) { throw 'The network view overlaps the task page.' }
+        $window.Network.Ranges.Choose(3)
+        $window.Network.Modes.Choose(1)
+        if (-not $window.Network.Filters.Visible -or $window.Network.Ranges.Visible) { throw 'Application controls did not replace the trend range selector.' }
+        $window.Network.Modes.Choose(0)
+        $window.UsageButton.PerformClick()
+        if (-not $window.UsageHost.Visible -or $window.Network.Visible) { throw 'Usage did not replace the network dashboard.' }
+        $window.ShowNetwork()
+        if ($window.Network.Ranges.Selected -ne 3) { throw 'Switching pages lost the time range.' }
         $window.ShowSettings($true)
         if(-not $window.StripButton.Visible -or -not $window.TaskbarLayoutButton.Visible -or $window.Sessions.Visible){throw 'The settings page did not expose taskbar controls.'}
         $window.ShowSettings($false)

@@ -1,7 +1,8 @@
 ﻿param(
     [string]$CodexHome = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }),
     [switch]$SmokeTest,
-    [switch]$ShowLauncherSettings
+    [switch]$ShowLauncherSettings,
+    [switch]$ShowNetwork
 )
 
 . (Join-Path $PSScriptRoot 'Instance.ps1')
@@ -13,8 +14,20 @@ if (-not $instance.IsFirst) {
 }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+if ($SmokeTest) {
+    # Fail automated runs on UI thread exceptions instead of waiting for a dialog.
+    $ErrorActionPreference = 'Stop'
+    [Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.Forms.UnhandledExceptionMode]::CatchException)
+    [Windows.Forms.Application]::add_ThreadException({
+        param($sender, $failure)
+        [Console]::Error.WriteLine($failure.Exception.ToString())
+        if ($failure.Exception -is [Management.Automation.RuntimeException]) {
+            [Console]::Error.WriteLine($failure.Exception.ErrorRecord.ScriptStackTrace)
+        }
+        [Environment]::Exit(1)
+    })
+}
 . (Join-Path $PSScriptRoot 'Load-TaskbarWidget.ps1')
-Add-Type -Path (Join-Path $PSScriptRoot 'SystemMetrics.cs')
 Add-Type -Path (Join-Path $PSScriptRoot 'GpuMetrics.cs') -ReferencedAssemblies System.Management.dll
 Add-Type -Path (Join-Path $PSScriptRoot 'CodexLogReader.cs')
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; namespace Tokcat { public static class Native { [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); [DllImport("kernel32.dll")] public static extern bool FreeConsole(); [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appId); } }'
@@ -29,7 +42,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'WorkCatalog.cs')
 . (Join-Path $PSScriptRoot 'Usage.ps1')
 . (Join-Path $PSScriptRoot 'UsageWindow.ps1')
 . (Join-Path $PSScriptRoot 'DesktopPresentation.ps1')
-Add-Type -Path (Join-Path $PSScriptRoot 'DesktopUi.cs') -ReferencedAssemblies @([Windows.Forms.Form].Assembly.Location, [Drawing.Color].Assembly.Location)
+. (Join-Path $PSScriptRoot 'Load-DesktopUi.ps1')
 . (Join-Path $PSScriptRoot 'Load-Launcher.ps1')
 
 $applicationIcon = [Drawing.Icon]::new((Join-Path $PSScriptRoot 'Tokcat.ico'))
@@ -37,6 +50,7 @@ $notificationIcon = [Drawing.Icon]::new((Join-Path $PSScriptRoot 'Tokcat.ico'), 
 [TokcatUi]::ApplicationIcon = $applicationIcon
 $form = New-Object TokcatMainWindow
 $form.ShowInTaskbar = $true
+$form.Network.HelperPath = Join-Path $PSScriptRoot 'Start-NetworkTrace.ps1'
 $launcherPalette = [Drawing.Color[]]@([TokcatUi]::Background,[TokcatUi]::Surface,[TokcatUi]::Text,[TokcatUi]::Secondary,[TokcatUi]::Selection)
 $launcherPath = Join-Path $env:LOCALAPPDATA 'Tokcat\launcher.json'
 $launcher = [TokcatLauncherHost]::new($form,$launcherPath,$launcherPalette,(-not $SmokeTest))
@@ -52,6 +66,7 @@ $open = $menu.Items.Add('打开监控窗口')
 $launcherMenu = $menu.Items.Add('快速启动')
 $refresh = $menu.Items.Add('立即刷新')
 $usageMenu = $menu.Items.Add('用量统计')
+$networkMenu = $menu.Items.Add('网络流量')
 $notificationMenu = $menu.Items.Add('启用状态通知')
 $stripMenu = $menu.Items.Add('显示任务栏监控')
 $metricsMenu = $menu.Items.Add('任务栏指标')
@@ -64,7 +79,7 @@ $memoryMenu = $metricsMenu.DropDownItems.Add('内存'); $memoryMenu.Tag = 'Memor
 $exit = $menu.Items.Add('退出 tokcat')
 $tray = New-Object Windows.Forms.NotifyIcon
 $tray.ContextMenuStrip = $menu; $tray.Icon = $notificationIcon; $tray.Visible = $true
-$script:quitting = $false; $script:scanning = $false
+$script:quitting = $false; $script:scanning = $false; $script:taskRowsPending = $false
 $script:smokeError = $null
 $script:dshBaseline = @{}; $script:dshUsagePath = Join-Path $env:LOCALAPPDATA 'Tokcat\dsh-usage.jsonl'; $script:dshUsageError = $false
 $script:metricsPreferencePath = Join-Path $env:LOCALAPPDATA 'Tokcat\taskbar-metrics.json'; $script:metricsPreferenceError = $false
@@ -128,8 +143,9 @@ function Update-DesktopSessions {
             $s = $entry.Session; $key = $entry.Key
             $row = New-Object Windows.Forms.ListViewItem((Get-DesktopStateLabel $entry.State))
             $row.Name = $key; $row.ImageKey = $entry.State
+            $row.ToolTipText = "$($s.Title)`n$($s.Project)`n$($s.Source) · $($s.Model) · $($s.Phase)"
             $rate = if ($script:latestRates.ContainsKey($key)) { '{0:N1}' -f $script:latestRates[$key] } else { '—' }
-            foreach ($value in @($s.Source, $s.Title, $s.Project, $s.Phase, $s.Model, $s.OutputTokens, $rate, $s.Updated.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss'))) { [void]$row.SubItems.Add([string]$value) }
+            foreach ($value in @($s.Source, $s.Title, $s.Project, $s.Phase, $s.Model, $s.OutputTokens, $rate, $s.Updated.ToLocalTime().ToString('MM-dd HH:mm:ss'))) { [void]$row.SubItems.Add([string]$value) }
             $row.Tag = $s; [void]$list.Items.Add($row)
             if ($key -eq $selectedKey) { $row.Selected = $true; $row.Focused = $true }
         }
@@ -163,12 +179,6 @@ function Set-StatusStrip([bool]$Enabled, [bool]$Persist = $true) {
     $stripButton.Text = if ($Enabled) { '隐藏任务栏' } else { '显示任务栏' }
     Sync-DesktopPreferences
     $taskbarWidget.SetEnabled($Enabled -and -not $SmokeTest)
-}
-
-function Format-NetworkRate($BytesPerSecond) {
-    if ($null -eq $BytesPerSecond) { return '—' }
-    if ($BytesPerSecond -ge 1048576) { return ('{0:N1} MiB/s' -f ($BytesPerSecond / 1048576)) }
-    return ('{0:N1} KiB/s' -f ($BytesPerSecond / 1024))
 }
 
 function Format-NetworkRateShort($BytesPerSecond) {
@@ -236,6 +246,10 @@ function Update-SystemDisplay([bool]$Sample = $true) {
         Cpu = $cpu; Gpu = $gpu; Memory = $memory
     }
     $taskbarWidget.SetMetricColumns($script:taskbarDots, $rows, $values)
+    $form.UpdateMetrics($metrics, $gpuValue, $script:taskbarMetrics.Gpu)
+    if ($form.TaskbarPreview.Visible) {
+        $form.UpdatePreview($taskbarWidget.RenderPreview([uint32]$form.AutoScaleDimensions.Width, (-not [TokcatUi]::Dark)))
+    }
 }
 
 function Update-LauncherTasks {
@@ -321,7 +335,6 @@ function Update-Sessions($Snapshot = $null) {
         $gpuValue = if ($script:gpuSampler) { $script:gpuSampler.Read() } else { $null }
         $gpu = if ($null -ne $gpuValue) { '{0:N0}%' -f $gpuValue } else { '—' }
         $memory = if ($null -ne $metrics.MemoryPercent) { '{0:N0}%' -f $metrics.MemoryPercent } else { '—' }
-        $networkDown = Format-NetworkRate $metrics.NetworkDown; $networkUp = Format-NetworkRate $metrics.NetworkUp
         $counts = @{ running=0; waiting=0; approval=0; stalled=0; failed=0; completed=0; interrupted=0 }
         $alerts = @(Get-NewSessionAlerts $sessions $script:seenStates $script:bootstrapped $script:launchedAt)
         Restore-Reminders $sessions $script:seenStates $script:unread $script:savedReminders
@@ -332,7 +345,7 @@ function Update-Sessions($Snapshot = $null) {
             if ($counts.ContainsKey($state)) { $counts[$state]++ }
         }
         $script:latestRates = $rates
-        Update-DesktopSessions
+        if ($list.Visible) { Update-DesktopSessions } else { $script:taskRowsPending = $true }
         $form.SetTotals($counts.running, ($counts.waiting + $counts.approval), $counts.completed, ($counts.failed + $counts.stalled))
         $script:bootstrapped = $true
         $downShort = Format-NetworkRateShort $metrics.NetworkDown; $upShort = Format-NetworkRateShort $metrics.NetworkUp
@@ -350,7 +363,7 @@ function Update-Sessions($Snapshot = $null) {
             $tray.ShowBalloonTip(5000, 'tokcat', $detail, [Windows.Forms.ToolTipIcon]::Info)
         }
         $form.Text = "tokcat · 运行 $($counts.running) · 等待 $($counts.waiting + $counts.approval) · 无活动 $($counts.stalled)"
-        $note.Text = "CPU $cpu · GPU $gpu · 内存 $memory · 网络 ↓ $networkDown ↑ $networkUp`n最近 7 天共 $($sessions.Count) 项 · 双击查看对话" + $(if ($workError) { ' · Work 数据暂不可读' } else { '' }) + $(if ($buddyError) { ' · WorkBuddy 数据暂不可读' } else { '' }) + $(if ($script:dshUsageError) { ' · DeepSeek 用量保存不可用' } else { '' }) + $(if ($script:reminderError) { ' · 提醒保存不可用' } else { '' }) + $(if ($script:preferenceError -or $script:stripPreferenceError) { ' · 设置保存不可用' } else { '' })
+        $note.Text = "最近 7 天共 $($sessions.Count) 项 · 更新于 $([datetime]::Now.ToString('HH:mm:ss'))" + $(if ($workError) { ' · Work 数据暂不可读' } else { '' }) + $(if ($buddyError) { ' · WorkBuddy 数据暂不可读' } else { '' }) + $(if ($script:dshUsageError) { ' · DeepSeek 用量保存不可用' } else { '' }) + $(if ($script:reminderError) { ' · 提醒保存不可用' } else { '' }) + $(if ($script:preferenceError -or $script:stripPreferenceError) { ' · 设置保存不可用' } else { '' })
     } catch {
         $note.Text = '刷新失败：' + $_.Exception.Message
         if ($SmokeTest) { $script:smokeError = $_.Exception.Message }
@@ -375,6 +388,9 @@ $form.RefreshButton.Add_Click({ Update-Sessions })
 $form.Search.Add_TextChanged({ Update-DesktopSessions })
 $form.SourceFilter.Add_SelectedIndexChanged({ Update-DesktopSessions })
 $form.StateFilter.Add_SelectedIndexChanged({ Update-DesktopSessions })
+$list.Add_VisibleChanged({
+    if ($list.Visible -and $script:taskRowsPending) { Update-DesktopSessions; $script:taskRowsPending = $false }
+})
 $list.Add_SelectedIndexChanged({ Set-DesktopSelection })
 $list.Add_KeyDown({ param($sender,$event) if ($event.KeyCode -eq 'Enter') { Open-SelectedConversation; $event.SuppressKeyPress = $true } })
 $list.Add_MouseDown({ param($sender,$event) if ($event.Button -eq 'Right') { $hit = $list.HitTest($event.Location); if ($hit.Item) { $list.SelectedItems.Clear(); $hit.Item.Selected = $true } } })
@@ -390,8 +406,10 @@ $form.ProjectButton.Add_Click({
         Invoke-Item -LiteralPath $project -ErrorAction Stop
     } catch { [void][Windows.Forms.MessageBox]::Show($form, '无法打开项目：' + $_.Exception.Message, 'tokcat') }
 })
-$usageMenu.Add_Click({ Show-UsageWindow $form $CodexHome })
-$usageButton.Add_Click({ Show-UsageWindow $form $CodexHome })
+$usageMenu.Add_Click({ $form.Show(); $form.WindowState = 'Normal'; $usageButton.PerformClick(); $form.Activate() })
+$usageButton.Add_Click({ if (-not $form.UsageHost.Controls.Count) { Show-UsageWindow $form $CodexHome -Embedded } })
+$networkMenu.Add_Click({ $form.Show(); $form.WindowState = 'Normal'; $form.ShowNetwork(); $form.Activate() })
+$form.TaskbarPreview.Add_VisibleChanged({ if ($form.TaskbarPreview.Visible) { Update-SystemDisplay $false } })
 $launcherMenu.Add_Click({ $launcher.Show() })
 $toggleStrip = { Set-StatusStrip (-not $script:stripEnabled) }
 $stripMenu.Add_Click($toggleStrip); $stripButton.Add_Click($toggleStrip)
@@ -473,7 +491,7 @@ $instanceTimer = New-Object Windows.Forms.Timer
 $instanceTimer.Interval = 500
 $instanceTimer.Add_Tick({ if ($instance.Event.WaitOne(0)) { $form.Show(); $form.WindowState = 'Normal'; $form.Activate() }; if ($script:stripEnabled -and $taskbarWidget.Status -ne 'Embedded') { $quotaLabel.Text = '任务栏监控暂不可用：' + $(switch ($taskbarWidget.Status) { 'No free taskbar space' { '任务栏空间不足' } 'Waiting for taskbar layout' { '正在读取布局' } default { '等待任务栏恢复' } }) } })
 Set-TrayIcon @('unknown') 'tokcat: 正在读取 Codex 会话'
-$form.Add_Shown({ Update-SystemDisplay; Update-Sessions; if ($script:stripEnabled) { Set-StatusStrip $true $false } else { $stripButton.Text = '显示任务栏' }; $timer.Start(); $metricsTimer.Start(); $snapshotPoll.Start(); $instanceTimer.Start(); if ($ShowLauncherSettings) { $form.ShowLauncherSettings() } elseif (-not $SmokeTest) { $form.Hide() } })
+$form.Add_Shown({ Update-SystemDisplay; Update-Sessions; if ($script:stripEnabled) { Set-StatusStrip $true $false } else { $stripButton.Text = '显示任务栏' }; $timer.Start(); $metricsTimer.Start(); $snapshotPoll.Start(); $instanceTimer.Start(); if ($ShowLauncherSettings) { $form.ShowLauncherSettings() } elseif ($ShowNetwork) { $form.ShowNetwork() } elseif (-not $SmokeTest) { $form.Hide() } })
 if ($SmokeTest) {
     $testController = $launcher.GetType().GetField('controller',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($launcher)
     $testWindow = $testController.Window
@@ -496,6 +514,10 @@ if ($SmokeTest) {
         $smokeTimer.Stop()
         if ($metricsTimer.Interval -ne 1000 -or -not $metricsTimer.Enabled) { $script:smokeError = 'Lightweight metrics must refresh independently every second.' }
         if (-not $form.Visible -or -not $form.IsHandleCreated -or -not $list.IsHandleCreated -or -not $form.ShowInTaskbar -or -not $tray.Visible -or $null -eq $tray.Icon -or $null -eq $form.Icon) { $script:smokeError = 'Window, taskbar, or tray was not initialized.' }
+        $form.NetworkButton.PerformClick()
+        if (-not $form.Network.Visible -or $list.Visible -or -not $form.Network.History.Latest) { $script:smokeError = 'Network page did not receive live metrics.' }
+        $usageButton.PerformClick()
+        if (-not $form.UsageHost.Visible -or $form.UsageHost.Controls.Count -ne 1 -or $form.Network.Visible) { $script:smokeError = 'Usage did not open in the main window.' }
         # The taskbar toggle now lives on Settings; hidden WinForms buttons do not PerformClick.
         $form.ShowSettings($true)
         $stripButton.PerformClick()
