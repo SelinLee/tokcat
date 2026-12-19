@@ -94,7 +94,7 @@ enum StatsDashboardPreview {
             // after midnight. The narrow view covers the current partial day.
             let date = name == "narrow" ? today : yesterday
             let content = HStack(spacing: 0) {
-                MainSidebar(selection: .constant(.stats)).frame(width: 140)
+                MainSidebar(selection: .constant(.stats), model: model).frame(width: MainSidebar.width(for: width))
                 Divider()
                 StatsDashboardView(model: model, groupBy: name == "projects" ? .project : .provider,
                                    metric: name == "projects" ? .cost : .speed, date: date, quotaStore: quota)

@@ -107,6 +107,48 @@ final class NetworkRateSamplerTests: XCTestCase {
         XCTAssertEqual(idle.outbound, 500 * exp(-1), accuracy: 0.0001)
     }
 
+    func testTrafficVolumeUsesCounterDeltasEvenWhenRatesAreSmoothed() throws {
+        var sampler = NetworkRateSampler()
+        _ = sampler.sample(counters: [wifi: bytes(1_000, 500)], at: 0)
+        XCTAssertNil(sampler.transfer)
+        _ = sampler.sample(counters: [wifi: bytes(9_000, 600)], at: 2)
+        XCTAssertEqual(sampler.transfer?.received, 8_000)
+        XCTAssertEqual(sampler.transfer?.sent, 100)
+        XCTAssertEqual(sampler.transfer?.duration, 2)
+        let idle = sampler.sample(counters: [wifi: bytes(9_000, 600)], at: 3)
+        XCTAssertGreaterThan(idle.inbound, 0)
+        XCTAssertEqual(sampler.transfer?.received, 0)
+        _ = sampler.sample(counters: [wifi: bytes(10_000, 900)], at: 3)
+        XCTAssertNil(sampler.transfer)
+        _ = sampler.sample(counters: nil, at: 4)
+        XCTAssertNil(sampler.transfer)
+    }
+
+    func testTrafficHistoryClipsFirstIntervalAndExcludesMissingSamples() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var history = NetworkTrafficHistory()
+        func record(_ offset: Double, _ volume: Double) {
+            let end = start.addingTimeInterval(offset)
+            history.record(.init(end: end, duration: 10, received: volume, sent: 20,
+                                 downloadRate: volume / 10, uploadRate: 2), at: end)
+        }
+        record(10, 1_000)
+        history.record(nil, at: start.addingTimeInterval(25))
+        XCTAssertNil(history.latest)
+        record(65, 200)
+        let result = history.summary(last: 60)
+        XCTAssertEqual(result.duration, 15)
+        XCTAssertEqual(result.received, 700)
+        XCTAssertEqual(result.sent, 30)
+        XCTAssertEqual(result.peakDownload, 100)
+        XCTAssertEqual(result.peakUpload, 2)
+        XCTAssertEqual(history.summary(last: 300).received, 1_200)
+        record(3_665, 50)
+        XCTAssertEqual(history.summary(last: 3_600).samples.count, 1)
+        record(3_661, 40)
+        XCTAssertEqual(history.summary(last: 3_600).received, 40)
+    }
+
     private func message(index: UInt16, flags: Int32 = 0, inbound: UInt64, outbound: UInt64) -> Data {
         var header = if_msghdr2()
         header.ifm_msglen = UInt16(MemoryLayout<if_msghdr2>.size)

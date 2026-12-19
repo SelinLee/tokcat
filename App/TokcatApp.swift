@@ -32,6 +32,12 @@ struct TokcatLauncher {
             ApplicationLauncherPreview.runLive()
             return
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--preview-network-dashboard"),
+           CommandLine.arguments.count > index + 1 {
+            do { try NetworkDashboardPreview.render(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])) }
+            catch { FileHandle.standardError.write(Data("\(error)\n".utf8)); exit(1) }
+            return
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--preview-usage-dashboard"),
            CommandLine.arguments.count > index + 1 {
             do { try StatsDashboardPreview.render(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])) }
@@ -91,7 +97,7 @@ struct TokcatApp: App {
 }
 
 /// Use a single image to append colored task dots after the configured metric strip.
-private struct MenuBarLabelView: View {
+struct MenuBarLabelView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var live: LiveMetricsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

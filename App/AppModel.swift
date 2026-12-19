@@ -20,6 +20,9 @@ final class AppModel: ObservableObject {
     /// window is not rebuilt on every menu-bar animation tick.
     let liveMetrics = LiveMetricsStore()
     let taskMonitor = TaskMonitorStore()
+    let networkTraffic = NetworkTrafficStore()
+    let applicationTraffic = ApplicationTrafficStore()
+    private var networkDashboardVisible = false
 
     var systemMetrics: SystemMetrics { liveMetrics.systemMetrics }
     var tokensPerSecond: Double { liveMetrics.tokensPerSecond }
@@ -204,6 +207,7 @@ final class AppModel: ObservableObject {
 
 
     func stop() {
+        applicationTraffic.stop()
         for observer in codexClientObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         codexClientObservers.removeAll()
         codexUsageRead?.cancel()
@@ -323,12 +327,10 @@ final class AppModel: ObservableObject {
         if oldValue.pollIntervalSeconds != settings.pollIntervalSeconds {
             rescheduleTimer()
         }
-        if oldValue.menuBarRefreshIntervalSeconds != settings.menuBarRefreshIntervalSeconds {
-            rescheduleNetworkTimer(resetSampling: false)
-        }
-        if oldValue.showNetwork != settings.showNetwork
-            || oldValue.showsMenuBarNetwork != settings.showsMenuBarNetwork {
+        if (networkTimer != nil) != needsNetworkSampling {
             rescheduleNetworkTimer(resetSampling: true)
+        } else if oldValue.menuBarRefreshIntervalSeconds != settings.menuBarRefreshIntervalSeconds {
+            rescheduleNetworkTimer(resetSampling: false)
         }
         if oldValue.showsMenuBarCodexUsage != settings.showsMenuBarCodexUsage
             || oldValue.showCodexUsageSummary != settings.showCodexUsageSummary {
@@ -382,6 +384,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private var needsNetworkSampling: Bool {
+        settings.showNetwork || settings.showsMenuBarNetwork || networkDashboardVisible
+    }
+
+    func setNetworkDashboardVisible(_ visible: Bool) {
+        let wasSampling = needsNetworkSampling
+        networkDashboardVisible = visible
+        if wasSampling != needsNetworkSampling {
+            rescheduleNetworkTimer(resetSampling: true)
+        }
+    }
+
     /// Runs the menu-bar network sampler at the user's chosen refresh cadence.
     /// Decoupled from `rescheduleTimer` so the status bar stays snappy even when
     /// the heavier general poll backs off while the machine is idle.
@@ -391,7 +405,7 @@ final class AppModel: ObservableObject {
         if resetSampling {
             systemMetricsMonitor.resetNetworkSampling()
         }
-        guard settings.showNetwork || settings.showsMenuBarNetwork else { return }
+        guard needsNetworkSampling else { return }
 
         let interval = settings.clampedMenuBarRefreshIntervalSeconds
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
@@ -405,9 +419,10 @@ final class AppModel: ObservableObject {
 
     @MainActor
     private func refreshNetworkMetrics() {
-        guard settings.showNetwork || settings.showsMenuBarNetwork else { return }
+        guard needsNetworkSampling else { return }
         let now = Date()
         let rates = systemMetricsMonitor.sampleNetwork(now: now)
+        networkTraffic.record(systemMetricsMonitor.lastNetworkSample, at: now)
         var metrics = liveMetrics.systemMetrics
         metrics.networkInBytesPerSecond = rates.inbound
         metrics.networkOutBytesPerSecond = rates.outbound

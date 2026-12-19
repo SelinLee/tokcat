@@ -7,6 +7,7 @@ import TokcatKit
 enum MonitorTheme {
     static let accent = Color(red: 0.91, green: 0.61, blue: 0.37)       // #E89B5F
     static let token = Color(red: 0.42, green: 0.55, blue: 1.0)         // #6C8CFF
+    static let violet = Color(red: 0.58, green: 0.44, blue: 0.91)
     static let screenTitleFont = Font.system(.title2, design: .rounded).weight(.bold)
     static let utilityFont = Font.caption.weight(.bold)
 
