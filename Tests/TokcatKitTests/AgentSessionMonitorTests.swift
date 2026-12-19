@@ -87,6 +87,57 @@ final class AgentSessionMonitorTests: XCTestCase {
                             claudeSessionsDirectory: nil)
     }
 
+    func testRestartShowsSessionCacheBeforeLoadingTimelinesOrReplayingLogs() throws {
+        let (logs, support, file) = try fixture()
+        let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 30)
+        let running = AgentSession(event: .init(sessionID: "s", source: .codexCLI, timestamp: start,
+                                                kind: .started, turnID: "t"))
+        let disabled = AgentSession(event: .init(sessionID: "disabled", source: .claudeCode,
+                                                 timestamp: start, kind: .started))
+        let expired = AgentSession(event: .init(sessionID: "expired", source: .codexCLI,
+                                                timestamp: start.addingTimeInterval(-7 * 86_400), kind: .started))
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try JSONEncoder().encode([running, disabled, expired]).write(to: support.appendingPathComponent("agent-sessions.json"))
+        try append(file, at: start, type: "session_meta", payload: ["id": "s"])
+        try append(file, at: start.addingTimeInterval(10), payload: ["type": "task_complete", "turn_id": "t"])
+
+        let monitor = codexMonitor(logs: logs, support: support)
+        let cached = monitor.snapshot(enabled: [.codexCLI])
+        XCTAssertEqual(cached, [running])
+        XCTAssertTrue(try XCTUnwrap(cached.first).showsMenuBarDot(at: Date()))
+
+        // A timeline supplied after the first snapshot must still be loaded.
+        let record = AgentTaskRecord(session: running, title: "Cached title")
+        try JSONEncoder().encode([record]).write(to: support.appendingPathComponent("agent-task-history.json"))
+        XCTAssertEqual(monitor.taskSnapshot(enabled: [.codexCLI]).first?.title, "Cached title")
+        let refreshed = monitor.poll(enabled: [.codexCLI])
+        let completed = try XCTUnwrap(refreshed.sessions.first)
+        XCTAssertEqual(completed.state, .completed)
+        XCTAssertFalse(completed.showsMenuBarDot(at: Date()))
+        XCTAssertTrue(refreshed.alerts.isEmpty)
+        XCTAssertEqual(refreshed.tasks.first?.title, "Cached title")
+    }
+
+    func testUnreadCacheSurvivesRestartAndReadBeforeFirstPollPreservesHistory() throws {
+        let (logs, support, _) = try fixture()
+        let unread = AgentSession(event: .init(sessionID: "s", source: .codexCLI, timestamp: Date(), kind: .completed))
+        let record = AgentTaskRecord(session: unread, title: "Retained")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try JSONEncoder().encode([unread]).write(to: support.appendingPathComponent("agent-sessions.json"))
+        try JSONEncoder().encode([record]).write(to: support.appendingPathComponent("agent-task-history.json"))
+        let monitor = codexMonitor(logs: logs, support: support)
+        let cached = try XCTUnwrap(monitor.snapshot(enabled: [.codexCLI]).first)
+        XCTAssertTrue(cached.showsMenuBarDot(at: Date()))
+        _ = monitor.markRead(id: cached.id, enabled: [.codexCLI])
+
+        let restarted = codexMonitor(logs: logs, support: support)
+        XCTAssertFalse(try XCTUnwrap(restarted.snapshot(enabled: [.codexCLI]).first).showsMenuBarDot(at: Date()))
+        let refreshed = restarted.poll(enabled: [.codexCLI])
+        XCTAssertTrue(refreshed.alerts.isEmpty)
+        XCTAssertEqual(refreshed.tasks.first?.title, "Retained")
+        XCTAssertFalse(try XCTUnwrap(refreshed.tasks.first).session.unread)
+    }
+
     private func appendImageTurn(_ file: URL, at start: Date) throws {
         try append(file, at: start, type: "session_meta", payload: ["id": "s", "cwd": "/demo"])
         try append(file, at: start, payload: ["type": "task_started", "turn_id": "current"])

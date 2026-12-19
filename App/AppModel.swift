@@ -57,6 +57,7 @@ final class AppModel: ObservableObject {
     private let sessionQueue = DispatchQueue(label: "com.tokcat.sessions", qos: .utility)
     private var sessionTimer: Timer?
     private var isSessionPolling = false
+    private var hasPolledSessions = false
     private var agentViewing = AgentViewingTracker()
     private var agentActivationObserver: NSObjectProtocol?
     private var viewedReminderTimer: Timer?
@@ -151,6 +152,12 @@ final class AppModel: ObservableObject {
                            enabled: settings.enabledAgents, pricing: pricing)
         }
         if store == nil { usageWriteError = "用量数据库不可用，已暂停采集。请检查磁盘空间与访问权限后重启。" }
+
+        // Seed the very first menu bar label before handing the monitor to sessionQueue.
+        let cached = sessionMonitor.snapshot(enabled: settings.enabledAgents)
+        liveMetrics.setAgentSessions(cached)
+        taskMonitor.update(sessions: cached, tasks: [], enabled: settings.enabledAgents)
+        refreshMenuBarActivity()
     }
 
     func attachCompanionWindow(_ controller: DesktopCompanionWindowController) {
@@ -699,13 +706,23 @@ final class AppModel: ObservableObject {
     private func pollSessions() {
         guard !isSessionPolling else { return }
         isSessionPolling = true
+        let restoreHistory = !hasPolledSessions
         let enabled = settings.enabledAgents
         let desktopLaunchedAt = Self.codexDesktopClient?.launchDate
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            if restoreHistory {
+                // Make cached titles and timelines available while log replay is running.
+                let tasks = self.sessionMonitor.taskSnapshot(enabled: enabled)
+                DispatchQueue.main.async {
+                    self.taskMonitor.update(sessions: self.liveMetrics.agentSessions, tasks: tasks,
+                                            enabled: self.settings.enabledAgents)
+                }
+            }
             let result = self.sessionMonitor.poll(enabled: enabled, codexDesktopLaunchedAt: desktopLaunchedAt)
             DispatchQueue.main.async {
                 self.isSessionPolling = false
+                self.hasPolledSessions = true
                 self.liveMetrics.setAgentSessions(result.sessions.filter { self.settings.enabledAgents.contains($0.source) })
                 self.refreshLiveRates(now: Date())
                 self.taskMonitor.update(sessions: result.sessions, tasks: result.tasks, enabled: self.settings.enabledAgents)
@@ -747,7 +764,8 @@ final class AppModel: ObservableObject {
     }
 
     private func acknowledgeViewedReminders() {
-        guard sessionTimer != nil else { return }
+        // Cached reminders can be superseded while the app is closed.
+        guard sessionTimer != nil, hasPolledSessions else { return }
         reminderRevision &+= 1
         viewedReminderTimer?.invalidate()
         viewedReminderTimer = nil

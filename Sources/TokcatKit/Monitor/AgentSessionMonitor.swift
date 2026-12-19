@@ -16,8 +16,16 @@ public final class AgentSessionMonitor {
     private var previousEnabled: Set<AgentSource> = []
     private let launchedAt: Date
     private var sessionArchive: SessionArchive<AgentSession>
-    private var history = AgentTaskHistory()
     private var taskArchive: SessionArchive<AgentTaskRecord>
+    // Menu bar startup needs only the small session archive. Decode timelines
+    // on first use by the serial monitor queue, before applying live events.
+    private lazy var history: AgentTaskHistory = {
+        var history = AgentTaskHistory(records: taskArchive.load())
+        for session in sessions.values { history.observe(session, event: nil) }
+        // DSH publishes its own state now. Retire old passive-only records.
+        history.removeActivityOnly(source: .deepseekHarness)
+        return history
+    }()
     private let codexTitles: CodexSessionTitleReader
     private let recentReader: RecentAgentTaskReader
     private let claudeOutputReader = ClaudeOutputReader()
@@ -72,11 +80,6 @@ public final class AgentSessionMonitor {
         for session in sessionArchive.load() where now.timeIntervalSince(session.lastActivityAt) < 7 * 86_400 {
             sessions[session.id] = session
         }
-        history = AgentTaskHistory(records: taskArchive.load())
-        for session in sessions.values { history.observe(session, event: nil) }
-        // DSH publishes its own state now, so activity-only records left behind by
-        // the earlier passive-only scan can never be superseded — they are clutter.
-        history.removeActivityOnly(source: .deepseekHarness)
     }
 
     public struct PollResult: Sendable {
@@ -86,6 +89,8 @@ public final class AgentSessionMonitor {
     }
 
     public func poll(enabled: Set<AgentSource>, now: Date = Date(), codexDesktopLaunchedAt: Date? = nil) -> PollResult {
+        // Callers may poll directly without requesting a cached task snapshot.
+        if firstPoll { _ = history }
         var alerts: [String: AgentSession] = [:]
         if enabled.contains(.codexCLI) {
             let candidates = reader.candidateFileInfos(under: codexDirectory, recursive: true)
