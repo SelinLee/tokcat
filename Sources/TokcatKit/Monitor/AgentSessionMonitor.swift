@@ -161,7 +161,9 @@ public final class AgentSessionMonitor {
                     guard let event = parser.parse(Data(line)) else { continue }
                     let historical = firstPoll || !previousEnabled.contains(.codexCLI)
                         || event.timestamp < launchedAt
-                    ingest(event, historical: historical, replay: bootstrap, alerts: &alerts, logPath: path)
+                    let silent = parser.isSilentHeartbeat(event, in: handle, before: start + skipped + UInt64(line.startIndex))
+                    ingest(event, historical: historical, replay: bootstrap, alerts: &alerts, logPath: path,
+                           silentHeartbeat: silent)
                 }
                 offsets[path] = start + skipped + UInt64(newline + 1)
                 parsers[path] = parser
@@ -355,7 +357,7 @@ public final class AgentSessionMonitor {
     }
 
     private func ingest(_ event: AgentSessionEvent, historical: Bool, replay: Bool,
-                        alerts: inout [String: AgentSession], logPath: String? = nil) {
+                        alerts: inout [String: AgentSession], logPath: String? = nil, silentHeartbeat: Bool = false) {
         let id = event.source.rawValue + ":" + event.sessionID
         let old = sessions[id]
         if old == nil && event.kind == .metadata { return }
@@ -389,7 +391,11 @@ public final class AgentSessionMonitor {
             }
         }
         var next: AgentSession
-        if var previous = old {
+        if silentHeartbeat, let old, old.turnID == event.turnID, old.state == .completed,
+           old.endedAt == event.timestamp, old.unread {
+            // Repair an exact cached completion before duplicate-event filtering.
+            next = old
+        } else if var previous = old {
             if (event.kind != .started || event.turnID == previous.turnID),
                history.records[AgentTaskRecord.key(for: previous)]?.alreadyObserved(event) == true { return }
             // Registry revisions must not consume hooks written after inbox enumeration.
@@ -402,6 +408,17 @@ public final class AgentSessionMonitor {
         if hookEvent {
             next.claudeHookActivityAt = event.timestamp
             next.lastHookKind = event.kind
+        }
+        if silentHeartbeat {
+            next.silentHeartbeat = true
+            next.unread = false
+            history.observe(next, event: old?.state == .completed ? nil : event, logPath: logPath)
+            // A background check must not consume the preceding user's unread reply.
+            let previous = history.records.values.lazy.map(\.session).filter {
+                $0.id == id && $0.silentHeartbeat != true && $0.lastActivityAt < next.lastActivityAt
+            }.max { $0.lastActivityAt < $1.lastActivityAt }
+            sessions[id] = previous.flatMap { $0.unread && $0.state.isTerminal ? $0 : nil } ?? next
+            return
         }
         sessions[id] = next
         history.observe(next, event: event, logPath: logPath ?? event.transcriptPath)
@@ -432,7 +449,7 @@ public final class AgentSessionMonitor {
     public func markViewedRead(_ reminders: [AgentViewingTracker.Reminder], enabled: Set<AgentSource>) -> [AgentSession] {
         for reminder in reminders {
             guard let session = sessions[reminder.id], enabled.contains(session.source),
-                  AgentViewingTracker.Reminder(session) == reminder else { continue }
+                  AgentViewingTracker.Reminder(session, includingInterrupted: true) == reminder else { continue }
             sessions[reminder.id]?.unread = false
             if let updated = sessions[reminder.id] { history.observe(updated, event: nil) }
         }

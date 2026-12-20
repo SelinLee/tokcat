@@ -738,18 +738,15 @@ final class AppModel: ObservableObject {
     }
 
     func markSessionRead(_ id: String) {
-        let enabled = settings.enabledAgents
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            let sessions = self.sessionMonitor.markRead(id: id, enabled: enabled)
-            let tasks = self.sessionMonitor.taskSnapshot(enabled: enabled)
-            DispatchQueue.main.async {
-                self.liveMetrics.setAgentSessions(sessions.filter { self.settings.enabledAgents.contains($0.source) })
-                self.taskMonitor.update(sessions: sessions, tasks: tasks, enabled: self.settings.enabledAgents)
-                self.refreshMenuBarActivity()
-                self.acknowledgeViewedReminders()
-            }
-        }
+        guard let session = liveMetrics.agentSessions.first(where: { $0.id == id }) else { return }
+        markCardRead(session)
+    }
+
+    /// Opening another app is asynchronous. Only acknowledge the result on the
+    /// clicked card, even if a new turn has ended before Launch Services replies.
+    func markCardRead(_ session: AgentSession) {
+        guard let reminder = AgentViewingTracker.Reminder(session, includingInterrupted: true) else { return }
+        acknowledgeReminders([reminder])
     }
 
     private func agentActivated(bundleIdentifier: String?, now: Date) {
@@ -825,11 +822,15 @@ final class AppModel: ObservableObject {
             RunLoop.main.add(timer, forMode: .common)
             viewedReminderTimer = timer
         }
-        guard !update.acknowledgements.isEmpty else { return }
+        acknowledgeReminders(update.acknowledgements)
+    }
+
+    private func acknowledgeReminders(_ reminders: [AgentViewingTracker.Reminder]) {
+        guard !reminders.isEmpty else { return }
         let enabled = settings.enabledAgents
         sessionQueue.async { [weak self] in
             guard let self else { return }
-            let sessions = self.sessionMonitor.markViewedRead(update.acknowledgements, enabled: enabled)
+            let sessions = self.sessionMonitor.markViewedRead(reminders, enabled: enabled)
             let tasks = self.sessionMonitor.taskSnapshot(enabled: enabled)
             DispatchQueue.main.async {
                 self.liveMetrics.setAgentSessions(sessions.filter { self.settings.enabledAgents.contains($0.source) })

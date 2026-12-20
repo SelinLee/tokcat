@@ -90,10 +90,14 @@ public final class CodexReadStateReader {
         // even if the others are unreadable or point at non-conversation pages.
         guard sqlite3_step(statement) == SQLITE_ROW,
               let raw = text(statement, 0),
-              sqlite3_step(statement) == SQLITE_DONE,
-              let navigation = try? JSONDecoder().decode(Navigation.self, from: Data(raw.utf8)),
-              navigation.route.hasPrefix("/local/") else { return nil }
-        let id = String(navigation.route.dropFirst("/local/".count))
+              sqlite3_step(statement) == SQLITE_DONE else { return nil }
+        // Desktop stores either a navigation object or just the JSON string.
+        let data = Data(raw.utf8)
+        let decoder = JSONDecoder()
+        guard let path = (try? decoder.decode(String.self, from: data))
+                ?? (try? decoder.decode(Navigation.self, from: data).route),
+              path.hasPrefix("/local/") else { return nil }
+        let id = String(path.dropFirst("/local/".count))
         guard id.utf8.count == 36, UUID(uuidString: id) != nil else { return nil }
         return id
     }

@@ -37,6 +37,8 @@ public struct AgentSessionEvent: Codable, Equatable, Sendable {
     public var toolName: String?
     /// Distinguishes concurrent calls to the same tool without retaining arguments.
     var toolCallID: String?
+    /// Only the structured decision is retained, never the heartbeat message.
+    var hasSilentHeartbeatDecision: Bool?
     public var turnTokens: Int?
     public var transcriptPath: String?
     public var turnOutputTokens: Int?
@@ -87,6 +89,7 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
     public var waitingSince: Date?
     public var accumulatedWait: TimeInterval = 0
     public var unread: Bool = false
+    var silentHeartbeat: Bool?
     public var outputRate: SessionOutputRate?
 
     public var needsAttention: Bool {
@@ -187,6 +190,7 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
             waitingSince = nil
             accumulatedWait = 0
             unread = false
+            silentHeartbeat = nil
             outputRate = nil
             turnID = event.turnID
         } else if source == .claudeCode && state == .completed && event.kind == .activity {

@@ -87,6 +87,110 @@ final class AgentSessionMonitorTests: XCTestCase {
                             claudeSessionsDirectory: nil)
     }
 
+    private let silentResult = """
+        <heartbeat>
+          <automation_id>sample</automation_id>
+          <decision>DONT_NOTIFY</decision>
+          <message>Nothing changed.</message>
+        </heartbeat>
+        """
+
+    func testHeartbeatOnlySuppressesAnExplicitSilentDecisionForTheScheduledTurn() throws {
+        let (logs, support, file) = try fixture()
+        let now = Date().addingTimeInterval(-60)
+        try append(file, at: now, type: "session_meta", payload: ["id": "s"])
+        let monitor = AgentSessionMonitor(codexDirectory: logs, supportDirectory: support, now: now, recentRoots: [])
+        _ = monitor.poll(enabled: [.codexCLI])
+        let scheduled = "automation_heartbeat_scheduled"
+        let cases = [(scheduled, silentResult, false),
+                     ("composer", silentResult, true),
+                     (scheduled, silentResult.replacingOccurrences(of: "DONT_NOTIFY", with: "NOTIFY"), true),
+                     (scheduled, "A quote: " + silentResult, true),
+                     (scheduled, "missing decision", true)]
+        for (index, item) in cases.enumerated() {
+            let (trigger, message, expected) = item
+            let date = now.addingTimeInterval(Double(index * 3 + 1))
+            let id = "turn-\(index)"
+            try append(file, at: date, payload: ["type": "task_started", "turn_id": id,
+                "turn_attribution": ["turn_trigger": trigger]])
+            XCTAssertEqual(monitor.poll(enabled: [.codexCLI]).sessions.first?.state, .running)
+            try append(file, at: date.addingTimeInterval(1), payload: ["type": "task_complete",
+                "turn_id": id, "last_agent_message": message])
+            let result = monitor.poll(enabled: [.codexCLI])
+            let turn = try XCTUnwrap(result.sessions.first)
+            XCTAssertEqual(turn.turnID, id)
+            XCTAssertEqual(turn.state, .completed)
+            XCTAssertEqual(turn.showsMenuBarDot(at: Date()), expected)
+            XCTAssertEqual(result.alerts.count, expected ? 1 : 0)
+            XCTAssertEqual(result.tasks.first?.session.unread, expected)
+        }
+        let archive = try String(contentsOf: support.appendingPathComponent("agent-task-history.json"), encoding: .utf8)
+        XCTAssertFalse(archive.contains("Nothing changed."))
+    }
+
+    func testRestartRepairsOnlyTheCachedSilentHeartbeatEvenWhenStartIsOutsideTail() throws {
+        for large in [false, true] {
+            let (logs, support, file) = try fixture()
+            let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 10)
+            try append(file, at: now, type: "session_meta", payload: ["id": "s"])
+            try append(file, at: now, payload: ["type": "task_started", "turn_id": "pulse",
+                "turn_attribution": ["turn_trigger": "automation_heartbeat_scheduled"]])
+            if large {
+                try append(file, at: now, type: "response_item", payload: ["type": "message", "role": "user",
+                    "content": String(repeating: "x", count: 600_000)])
+            }
+            let end = now.addingTimeInterval(1)
+            try append(file, at: end, payload: ["type": "task_complete", "turn_id": "pulse",
+                                                "last_agent_message": silentResult])
+            let event = AgentSessionEvent(sessionID: "s", source: .codexCLI, timestamp: end,
+                                          kind: .completed, turnID: "pulse")
+            let stale = AgentSession(event: event)
+            var other = stale
+            other.sessionID = "other"
+            var history = AgentTaskHistory()
+            history.observe(stale, event: event)
+            history.observe(other, event: nil)
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            try JSONEncoder().encode([stale, other]).write(to: support.appendingPathComponent("agent-sessions.json"))
+            let tasks = support.appendingPathComponent("agent-task-history.json")
+            try JSONEncoder().encode(Array(history.records.values)).write(to: tasks)
+            let monitor = codexMonitor(logs: logs, support: support)
+            let result = monitor.poll(enabled: [.codexCLI])
+            XCTAssertTrue(result.alerts.isEmpty)
+            XCTAssertEqual(result.sessions.filter(\.unread).map(\.id), [other.id])
+            XCTAssertEqual(AgentSessionSummary(sessions: result.sessions).label, "完成 1")
+            let saved = try JSONDecoder().decode([AgentTaskRecord].self, from: Data(contentsOf: tasks))
+            XCTAssertEqual(saved.map(\.session).filter(\.unread).map(\.id), [other.id])
+            let restarted = codexMonitor(logs: logs, support: support)
+            XCTAssertEqual(restarted.snapshot(enabled: [.codexCLI]).filter(\.unread).map(\.id), [other.id])
+        }
+    }
+
+    func testRepeatedSilentChecksPreserveThePreviousUnreadReply() throws {
+        let (logs, support, file) = try fixture()
+        let now = Date().addingTimeInterval(-30)
+        try append(file, at: now, type: "session_meta", payload: ["id": "s"])
+        try append(file, at: now, payload: ["type": "task_started", "turn_id": "original"])
+        let monitor = AgentSessionMonitor(codexDirectory: logs, supportDirectory: support, now: now, recentRoots: [])
+        _ = monitor.poll(enabled: [.codexCLI])
+        try append(file, at: now.addingTimeInterval(1), payload: ["type": "task_complete", "turn_id": "original"])
+        let original = try XCTUnwrap(monitor.poll(enabled: [.codexCLI]).sessions.first)
+        XCTAssertTrue(original.unread)
+        for i in 1...2 {
+            let date = now.addingTimeInterval(Double(i * 3))
+            try append(file, at: date, payload: ["type": "task_started", "turn_id": "pulse-\(i)",
+                "turn_attribution": ["turn_trigger": "automation_heartbeat_scheduled"]])
+            try append(file, at: date.addingTimeInterval(1), payload: ["type": "task_complete",
+                "turn_id": "pulse-\(i)", "last_agent_message": silentResult])
+            let result = monitor.poll(enabled: [.codexCLI])
+            XCTAssertEqual(result.sessions, [original])
+            XCTAssertTrue(result.alerts.isEmpty)
+        }
+        _ = monitor.markRead(id: original.id, enabled: [.codexCLI])
+        let restarted = codexMonitor(logs: logs, support: support)
+        XCTAssertTrue(restarted.poll(enabled: [.codexCLI]).sessions.filter(\.unread).isEmpty)
+    }
+
     func testRestartShowsSessionCacheBeforeLoadingTimelinesOrReplayingLogs() throws {
         let (logs, support, file) = try fixture()
         let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 30)
@@ -325,6 +429,25 @@ final class AgentSessionMonitorTests: XCTestCase {
             XCTAssertFalse(try XCTUnwrap(restart.snapshot(enabled: [.workBuddy]).first { $0.sessionID == id }).unread)
             XCTAssertFalse(try XCTUnwrap(restart.taskSnapshot(enabled: [.workBuddy]).first { $0.session.sessionID == id }).session.unread)
         }
+    }
+
+    func testInterruptedCardCanOnlyBeDismissedExplicitlyForThatTurn() throws {
+        let (logs, support, _) = try fixture()
+        let interrupted = AgentSession(event: .init(sessionID: "s", source: .codexCLI,
+            timestamp: Date(), kind: .interrupted, turnID: "original"))
+        XCTAssertNil(AgentViewingTracker.Reminder(interrupted))
+        let click = try XCTUnwrap(AgentViewingTracker.Reminder(interrupted, includingInterrupted: true))
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        let cache = support.appendingPathComponent("agent-sessions.json")
+        try JSONEncoder().encode([interrupted]).write(to: cache)
+        let monitor = codexMonitor(logs: logs, support: support)
+        XCTAssertEqual(monitor.markViewedRead([click], enabled: [.codexCLI]).first?.unread, false)
+        var newer = interrupted
+        newer.turnID = "next"
+        newer.state = .completed
+        try JSONEncoder().encode([newer]).write(to: cache)
+        let restarted = codexMonitor(logs: logs, support: support)
+        XCTAssertEqual(restarted.markViewedRead([click], enabled: [.codexCLI]).first?.unread, true)
     }
 
     func testQueuedAcknowledgementCannotClearANewerCompletionInTheSameConversation() throws {

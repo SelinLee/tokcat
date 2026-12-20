@@ -29,7 +29,14 @@ public struct AgentViewingTracker {
         public let workStateObservedAt: Date?
 
         public init?(_ session: AgentSession) {
-            guard session.state == .completed || session.state == .failed, session.unread else { return nil }
+            self.init(session, includingInterrupted: false)
+        }
+
+        /// Interrupted turns can be explicitly dismissed from a card, but are
+        /// never candidates for automatic foreground acknowledgement.
+        public init?(_ session: AgentSession, includingInterrupted: Bool) {
+            guard session.unread, session.state.isTerminal,
+                  includingInterrupted || session.state != .interrupted else { return nil }
             id = session.id
             turnID = session.turnID
             state = session.state

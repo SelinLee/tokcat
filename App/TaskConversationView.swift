@@ -6,7 +6,7 @@ import TokcatKit
 final class ConversationWindowController: NSWindowController, NSWindowDelegate {
     private static var shared: ConversationWindowController?
 
-    static func show(task: AgentTaskRecord) {
+    static func show(task: AgentTaskRecord, onRead: (() -> Void)? = nil) {
         if shared == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 650),
                                   styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -18,7 +18,7 @@ final class ConversationWindowController: NSWindowController, NSWindowDelegate {
         }
         guard let controller = shared, let window = controller.window else { return }
         window.title = "对话 · " + task.displayTitle
-        window.contentView = NSHostingView(rootView: TaskConversationView(task: task).id(task.id))
+        window.contentView = NSHostingView(rootView: TaskConversationView(task: task, onRead: onRead).id(task.id))
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
@@ -37,11 +37,13 @@ struct TaskConversationView: View {
     @State private var readError: String?
     @State private var followLatest = true
     @State private var refresh = 0
+    @State private var onRead: (() -> Void)?
 
-    init(task: AgentTaskRecord, preview: AgentConversationSnapshot? = nil) {
+    init(task: AgentTaskRecord, preview: AgentConversationSnapshot? = nil, onRead: (() -> Void)? = nil) {
         self.task = task
         self.isPreview = preview != nil
         _snapshot = State(initialValue: preview)
+        _onRead = State(initialValue: onRead)
     }
 
     var body: some View {
@@ -118,6 +120,10 @@ struct TaskConversationView: View {
                         snapshot = value
                         readError = nil
                         signature = nextSignature
+                        if !value.messages.isEmpty, let acknowledge = onRead {
+                            onRead = nil
+                            acknowledge()
+                        }
                     } catch {
                         guard !Task.isCancelled else { return }
                         readError = error.localizedDescription

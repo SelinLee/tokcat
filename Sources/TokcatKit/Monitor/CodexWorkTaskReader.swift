@@ -137,10 +137,11 @@ public extension AgentSession {
     /// Work conversations use the ChatGPT route, not a native Codex thread ID.
     var codexConversationURL: URL? {
         guard source == .codexCLI else { return nil }
-        if isCodexWork, let id = sessionID.split(separator: ":").last, UUID(uuidString: String(id)) != nil {
+        if isCodexWork, let id = sessionID.split(separator: ":", omittingEmptySubsequences: false).last,
+           id.utf8.count == 36, UUID(uuidString: String(id)) != nil {
             return URL(string: "https://chatgpt.com/c/" + id)
         }
-        guard UUID(uuidString: sessionID) != nil else { return nil }
+        guard isNativeCodexThread else { return nil }
         return URL(string: "codex://threads/" + sessionID)
     }
 }
