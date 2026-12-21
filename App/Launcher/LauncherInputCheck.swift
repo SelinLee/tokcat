@@ -9,10 +9,31 @@ enum LauncherInputCheck {
     static func run() {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
+        verifyCommandConfirmations()
         for skin in [LauncherSkin.classic, .cyber, .radial] {
             verifyComposition(skin: skin)
         }
         print("Verified live IME matching, cursor movement and mid-query editing in all launcher skins")
+    }
+
+    private static func verifyCommandConfirmations() {
+        let suite = "tokcat.verify.launcher-confirmations.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LauncherCommandStore(defaults: defaults)
+        let controller = ApplicationLauncherController(commandStore: store)
+        let commands = LauncherCustomCommand.defaults + [LauncherCustomCommand(keyword: "test", script: "pwd", confirmBeforeRunning: true)]
+        precondition(controller.returnConfirmsCommands)
+        for confirms in [true, false] {
+            controller.returnConfirmsCommands = confirms
+            precondition(store.returnConfirmsCommands == confirms)
+            for command in commands {
+                let alert = controller.confirmationAlert(for: command)
+                alert.layout()
+                precondition(alert.buttons.map(\.keyEquivalent) == (confirms ? ["\r", "\u{1b}"] : ["", "\r"]))
+            }
+        }
+        print("Verified command confirmation defaults and cancellation preference")
     }
 
     private static func verifyComposition(skin: LauncherSkin) {
@@ -286,6 +307,7 @@ enum LauncherInputCheck {
         RunLoop.main.run(until: Date().addingTimeInterval(0.03))
         guard let field = controller.searchField, let panel = field.window,
               let editor = field.currentEditor() as? NSTextView else { preconditionFailure("Missing wheel editor") }
+        precondition(panel.styleMask.contains(.nonactivatingPanel) && panel.ignoresMouseEvents)
         func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags, _ characters: String = "") {
             let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
@@ -304,6 +326,7 @@ enum LauncherInputCheck {
         precondition(controller.radialInputSelected && controller.query.isEmpty && !controller.isBrowsingHistory)
         editor.insertText("tran+two words", replacementRange: NSRange(location: NSNotFound, length: 0))
         controller.radialMotion.finishImmediately()
+        precondition(!panel.ignoresMouseEvents, "Wheel results must remain clickable")
         let caret = editor.selectedRange()
         let upper = controller.radialLayout.neighbor(of: LauncherRadialLayout.inputIndex, direction: .up)
         precondition(upper != LauncherRadialLayout.inputIndex && upper != nil)
@@ -322,6 +345,18 @@ enum LauncherInputCheck {
         commandUp()
         precondition(!controller.radialInputSelected && controller.query == recalled && controller.isBrowsingHistory)
         precondition(opened() == openedBefore)
+        send(.keyDown, 53, [], "\u{1b}")
+        precondition(!panel.isVisible)
+        controller.show()
+        let other = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 100),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        let click = NSEvent.mouseEvent(with: .leftMouseDown, location: CGPoint(x: 20, y: 20),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: other.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        NSApp.sendEvent(click)
+        precondition(!panel.isVisible, "Clicking another tokcat window must dismiss the wheel")
         print("Verified Command-Up skips history, preserves the draft and cancels release-to-execute")
     }
 }

@@ -29,6 +29,22 @@ final class LauncherActionsTests: XCTestCase {
         XCTAssertNotNil(LauncherConfigurationValidation.error(commands: [], websites: [.init(keyword: "bad", urlTemplate: "javascript:alert(1)")]))
     }
 
+    func testReturnConfirmsByDefaultAndPersistsIndependentlyOfCommandEdits() {
+        let suite = "tokcat.tests.launcher-confirmation.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LauncherCommandStore(defaults: defaults)
+        store.save(LauncherCustomCommand.defaults)
+        XCTAssertTrue(store.returnConfirmsCommands)
+        store.returnConfirmsCommands = false
+        store.save([])
+        let reloaded = LauncherCommandStore(defaults: defaults)
+        XCTAssertFalse(reloaded.returnConfirmsCommands)
+        reloaded.returnConfirmsCommands = true
+        XCTAssertTrue(store.returnConfirmsCommands)
+        XCTAssertTrue(store.load().isEmpty)
+    }
+
     func testConfigurationPersistsEditsAndDeletingAllEntries() {
         let suite = "tokcat.tests.launcher-actions.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

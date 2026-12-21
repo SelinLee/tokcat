@@ -75,6 +75,7 @@ The **Classic** skin opens as a compact input field. Results appear as you type 
 | `empty` | Editable preset for emptying Trash | Confirm, then empty Trash |
 | `gg` | Editable preset for quitting other apps | Confirm by default, then request quitting |
 
+- **Command dialogs** use Return to confirm and Esc to cancel by default, including when emptying the Trash. Turn off **回车默认确认** in **Settings → Commands** to make Return cancel instead.
 - **Skydive** works in all three skins. Toggle it in **Settings → General → Skydive**. First set up [Skydive in ChatGPT for Mac](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) and allow tokcat in **System Settings → Privacy & Security → Accessibility**. If both apps use Control + Space, change the Skydive shortcut in ChatGPT.
 - **Sending instructions** uses macOS Accessibility. tokcat checks the target and text before submitting, leaves existing drafts intact, and excludes Skydive requests from launcher history and web search. An enabled custom command or website named `sky` takes precedence. Changes to the ChatGPT interface may affect this integration.
 - **History appears in the input itself:** the latest 50 entries stay on your Mac. Press **↑** in an empty field, then **↑ / ↓** to browse. Each entry replaces the input text so you can edit it or press Return to reuse it.
