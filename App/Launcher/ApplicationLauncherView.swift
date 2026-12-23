@@ -254,7 +254,7 @@ struct ApplicationLauncherView: View {
 
     private var translationContent: some View {
         VStack(spacing: 0) {
-            if let definition = controller.dictionaryDefinition, controller.showsDictionaryDefinition {
+            if let content = controller.dictionaryContent, controller.showsDictionaryDefinition {
                 HStack(spacing: 8) {
                     Image(systemName: "character.book.closed").foregroundStyle(accent)
                     Text("系统词典").fontWeight(.medium)
@@ -262,16 +262,12 @@ struct ApplicationLauncherView: View {
                     Button("网页翻译") { controller.showWebTranslations() }.buttonStyle(.plain)
                         .foregroundStyle(accent)
                 }
-                .font(.system(size: 11)).padding(.horizontal, LauncherLayout.horizontalPadding)
+                .font(.system(size: 12)).padding(.horizontal, LauncherLayout.horizontalPadding)
                 .frame(height: LauncherLayout.sectionHeaderHeight)
-                ScrollView {
-                    Text(definition)
-                        .font(.system(size: LauncherLayout.definitionFontSize)).lineSpacing(LauncherLayout.definitionLineSpacing)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, LauncherLayout.horizontalPadding).padding(.bottom, LauncherLayout.definitionBottomPadding)
-                }.id(controller.translationInput?.text)
+                DictionaryReadingText(definition: content.attributedText(style: styled ? cyberStyle : nil))
+                    .padding(.horizontal, LauncherLayout.horizontalPadding)
+                    .padding(.bottom, LauncherLayout.definitionBottomPadding)
+                    .id(controller.translationInput?.text)
             } else if controller.isLookingUpDictionary {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)

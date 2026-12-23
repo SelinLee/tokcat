@@ -47,7 +47,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     @Published private(set) var suggestedSearch: LauncherWebRequest?
     @Published private var preferredSearchID: UUID?
     @Published private(set) var translationSettings: LauncherTranslationSettings
-    @Published private(set) var dictionaryDefinition: String?
+    @Published private(set) var dictionaryContent: LauncherDictionaryContent?
+    var dictionaryDefinition: String? { dictionaryContent?.entry.original }
     @Published private(set) var isLookingUpDictionary = false
     @Published private(set) var prefersWebTranslation = false
     @Published private(set) var radialIsFollowing = true
@@ -224,8 +225,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         return translationSettings.rankedProviders(usage: usage).compactMap { $0.request(for: input.text) }
     }
     var translationContentHeight: CGFloat {
-        if showsDictionaryDefinition, let definition = dictionaryDefinition {
-            return LauncherLayout.definitionHeight(definition)
+        if showsDictionaryDefinition, let dictionaryContent {
+            return dictionaryContent.linearHeight
         }
         if translationRequests.isEmpty { return LauncherLayout.actionHeight }
         return LauncherLayout.sectionHeaderHeight + LauncherLayout.listInset * 2
@@ -538,13 +539,13 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         let generation = dictionaryGeneration
         let lookup = dictionaryLookup
         let work = DispatchWorkItem { [weak self] in
-            let definition = lookup(input.text)
+            let entry = lookup(input.text).map(LauncherDictionaryEntry.init)
             DispatchQueue.main.async {
                 guard let self, self.dictionaryGeneration == generation, self.dictionaryInput == input else { return }
                 let previousItems = self.radialItems
                 let selectedID = !self.radialIsFollowing && previousItems.indices.contains(self.selectedIndex)
                     ? previousItems[self.selectedIndex].id : nil
-                self.dictionaryDefinition = definition
+                self.dictionaryContent = entry.map(LauncherDictionaryContent.init)
                 self.isLookingUpDictionary = false
                 let newItems = self.radialItems
                 if self.skin == .radial, previousItems.map(\.id) == newItems.map(\.id) {
@@ -566,7 +567,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         dictionaryWork = nil
         dictionaryGeneration += 1
         lastDictionaryInput = nil
-        dictionaryDefinition = nil
+        dictionaryContent = nil
         radialTranslationQuery = nil
         prefersWebTranslation = false
         isLookingUpDictionary = false
@@ -1310,11 +1311,11 @@ extension ApplicationLauncherController {
 
     private func updateRadialDefinitionPanel() {
         guard skin == .radial, let panel, panel.isVisible, showsDictionaryDefinition,
-              let definition = dictionaryDefinition else { hideRadialDefinitionPanel(); return }
+              let dictionaryContent else { hideRadialDefinitionPanel(); return }
         let reading = dictionaryPanel ?? LauncherDictionaryPanel()
         dictionaryPanel = reading
         let light = cyberBackdropIsLight ?? (panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .darkAqua)
-        reading.update(word: dictionaryInput?.text ?? "词典释义", definition: definition,
+        reading.update(word: dictionaryInput?.text ?? "词典释义", content: dictionaryContent,
                        style: LauncherCyberStyle(lightBackdrop: light, palette: palette))
         let size = reading.preferredSize
         let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? panel.frame

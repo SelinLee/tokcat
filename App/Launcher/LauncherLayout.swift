@@ -12,23 +12,15 @@ enum LauncherLayout {
     static let sectionHeaderHeight: CGFloat = 26
     static let listInset: CGFloat = 4
     static let footerHeight: CGFloat = 22
-    static let definitionFontSize: CGFloat = 13
-    static let definitionLineSpacing: CGFloat = 3
+    static let definitionFontSize: CGFloat = 14
     static let definitionBottomPadding: CGFloat = 8
-    static let maxDefinitionHeight: CGFloat = 230
+    static let maxDefinitionHeight: CGFloat = 320
+    static let dictionaryPanelWidth: CGFloat = 420
+    static let dictionaryPanelInset: CGFloat = 32
+    static let dictionaryTextWidth = dictionaryPanelWidth - 2 * dictionaryPanelInset
     static let cornerRadius: CGFloat = 10
     static let cyberBackdropMargins = CGSize(width: 16, height: 26)
 
     static var chromeHeight: CGFloat { inputHeight + footerHeight + 2 }
     static var singleResultHeight: CGFloat { chromeHeight + actionHeight }
-
-    static func definitionHeight(_ definition: String) -> CGFloat {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = definitionLineSpacing
-        let bounds = (definition as NSString).boundingRect(
-            with: NSSize(width: width - horizontalPadding * 2, height: CGFloat.greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: NSFont.systemFont(ofSize: definitionFontSize), .paragraphStyle: paragraph])
-        return sectionHeaderHeight + min(maxDefinitionHeight, ceil(bounds.height) + definitionBottomPadding)
-    }
 }
