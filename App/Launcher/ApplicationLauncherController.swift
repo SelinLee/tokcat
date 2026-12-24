@@ -1150,22 +1150,39 @@ extension ApplicationLauncherController {
             guard (event.window ?? NSApp.keyWindow) === panel else { return event }
             let isComposing = (searchField?.currentEditor() as? NSTextView)?.hasMarkedText() == true
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            // Handle ⌘↑ before the field editor interprets it as a text command.
-            if event.keyCode == 126, modifiers == .command, !isComposing {
-                radialIgnoreCommand = true
-                navigateRadial(.up)
-                return nil
+            // Route ⌘-arrows before the field editor, keeping ⌘←/→ for editing the input.
+            if modifiers == .command, !isComposing {
+                let direction: LauncherRadialLayout.Direction?
+                switch event.keyCode {
+                case 126: direction = .up
+                case 125: direction = .down
+                case 123 where !radialInputSelected: direction = .left
+                case 124 where !radialInputSelected: direction = .right
+                default: direction = nil
+                }
+                if let direction {
+                    radialIgnoreCommand = true
+                    navigateRadial(direction)
+                    return nil
+                }
             }
             if event.keyCode == 53, !isComposing {
                 cancelRadialAim(ignoreUntilRelease: true)
                 dismiss()
                 return nil
             }
-            if radialIsAiming {
-                if event.keyCode == 36 || event.keyCode == 76 {
+            if !isComposing, event.keyCode == 36 || event.keyCode == 76 {
+                if radialIsAiming {
                     finishRadialAim(commit: true)
                     return nil
                 }
+                // Arrow navigation cancels aiming, but Command may still be held.
+                if modifiers == .command, !radialInputSelected {
+                    performRadialItem(at: selectedIndex)
+                    return nil
+                }
+            }
+            if radialIsAiming {
                 // Cmd-C/V/A/Tab and text editing retain their native behavior.
                 cancelRadialAim(ignoreUntilRelease: true)
             }

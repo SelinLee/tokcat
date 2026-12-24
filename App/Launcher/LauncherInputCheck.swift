@@ -297,11 +297,11 @@ enum LauncherInputCheck {
             precondition(controller.selectedIndex == 0 && openedURLs.isEmpty)
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             precondition(openedURLs.count == 1 && openedURLs[0].host == "example.org")
-            verifyCommandUp(controller, opened: { openedURLs.count })
+            verifyCommandNavigation(controller, openedURLs: { openedURLs })
         }
     }
 
-    private static func verifyCommandUp(_ controller: ApplicationLauncherController, opened: () -> Int) {
+    private static func verifyCommandNavigation(_ controller: ApplicationLauncherController, openedURLs: () -> [URL]) {
         controller.show()
         defer { controller.dismiss() }
         RunLoop.main.run(until: Date().addingTimeInterval(0.03))
@@ -314,11 +314,13 @@ enum LauncherInputCheck {
                 characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
             NSApp.sendEvent(event)
         }
-        let openedBefore = opened()
-        let arrow = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        let openedBefore = openedURLs()
+        func commandArrow(_ key: Int, code: UInt16) {
+            send(.keyDown, code, [.command, .numericPad, .function], String(UnicodeScalar(key)!))
+        }
         func commandUp() {
             send(.flagsChanged, 55, .command)
-            send(.keyDown, 126, [.command, .numericPad, .function], arrow)
+            commandArrow(NSUpArrowFunctionKey, code: 126)
             send(.flagsChanged, 55, [])
         }
 
@@ -333,20 +335,58 @@ enum LauncherInputCheck {
         send(.flagsChanged, 55, .command)
         controller.moveRadialAim(dx: 0, dy: LauncherRadialLayout.resultRadius)
         precondition(controller.radialAimIndex == 0)
-        send(.keyDown, 126, [.command, .numericPad, .function], arrow)
+        commandArrow(NSUpArrowFunctionKey, code: 126)
         send(.flagsChanged, 55, [])
-        precondition(controller.selectedIndex == upper && !controller.radialIsAiming && opened() == openedBefore)
+        precondition(controller.selectedIndex == upper && !controller.radialIsAiming && openedURLs() == openedBefore)
         precondition(controller.query == "tran+two words" && !controller.isBrowsingHistory && editor.selectedRange() == caret)
 
         send(.keyDown, 125, [.numericPad, .function], String(UnicodeScalar(NSDownArrowFunctionKey)!))
-        send(.keyDown, 126, [.numericPad, .function], arrow)
+        send(.keyDown, 126, [.numericPad, .function], String(UnicodeScalar(NSUpArrowFunctionKey)!))
         precondition(controller.radialInputSelected && controller.isBrowsingHistory)
         let recalled = controller.query
         commandUp()
         precondition(!controller.radialInputSelected && controller.query == recalled && controller.isBrowsingHistory)
-        precondition(opened() == openedBefore)
+        precondition(openedURLs() == openedBefore)
         send(.keyDown, 53, [], "\u{1b}")
         precondition(!panel.isVisible)
+
+        func verifyHeldReturn(query: String, keypad: Bool, select: () -> Void) {
+            controller.show()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            guard let input = field.currentEditor() as? NSTextView else { preconditionFailure("Missing wheel editor") }
+            input.insertText(query, replacementRange: NSRange(location: NSNotFound, length: 0))
+            controller.radialMotion.finishImmediately()
+            let before = openedURLs()
+            send(.flagsChanged, 55, .command)
+            controller.moveRadialAim(dx: 0, dy: LauncherRadialLayout.resultRadius)
+            select()
+            guard case .web(let request) = controller.radialItems[controller.selectedIndex].action else {
+                preconditionFailure("Expected a non-default web result")
+            }
+            precondition(!controller.radialIsAiming && openedURLs() == before)
+            if keypad { send(.keyDown, 76, [.command, .numericPad], "\u{3}") }
+            else { send(.keyDown, 36, .command, "\r") }
+            precondition(!panel.isVisible && openedURLs() == before + [request.url],
+                         "Command-Return must open the highlighted result before Command is released")
+            send(.flagsChanged, 55, [])
+            precondition(openedURLs() == before + [request.url], "Releasing Command must not execute twice")
+        }
+        verifyHeldReturn(query: "tran+two words", keypad: false) {
+            commandArrow(NSUpArrowFunctionKey, code: 126)
+            precondition(controller.selectedIndex == upper)
+        }
+        verifyHeldReturn(query: "微", keypad: true) {
+            commandArrow(NSDownArrowFunctionKey, code: 125)
+            precondition(controller.selectedIndex == 0)
+            commandArrow(NSRightArrowFunctionKey, code: 124)
+            precondition(controller.selectedIndex == 2)
+            commandArrow(NSLeftArrowFunctionKey, code: 123)
+            precondition(controller.selectedIndex == 0)
+            commandArrow(NSLeftArrowFunctionKey, code: 123)
+            precondition(controller.selectedIndex == 3)
+        }
+        print("Verified held Command with arrow keys and Return or keypad Enter")
+
         controller.show()
         let other = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 100),
                              styleMask: [.titled], backing: .buffered, defer: false)

@@ -42,8 +42,8 @@ Search by app name, pinyin, or initials. The wheel opens with the input field se
 |---|---|
 | Edit your input | **← / →** move the caret. |
 | Browse earlier inputs | **↑** steps back through history and **↓** returns through newer entries to your draft. The text flips like a small scroll wheel. Press **↑** again at the oldest entry to select the result above, or **↓** again at your draft to select the result below. |
-| Skip history | From the input, **⌘ + ↑** on macOS or **Ctrl + ↑** on Windows selects the result above. |
-| Choose and run a result | When a result is selected, use any arrow key to highlight another result or return to the input field. Press **Enter** to run the highlighted result. |
+| Skip history | From the input, press **⌘ + ↑ / ↓** on macOS to select the result above or below. On Windows, **Ctrl + ↑** selects the result above. |
+| Choose and run a result | Use the arrow keys to change the selection or return to the input field. Press **Enter** to run the highlighted result. On macOS, you can keep holding **⌘** while navigating and pressing **Enter**. |
 
 On **Windows**, the wheel matches pinyin before you choose a Chinese character and displays results across up to three rings. Paste a file path and press Enter to reveal the file in Explorer, or choose the second result to open it in its default app. Install and run Everything to search local files by name. [Windows launcher guide](windows/README.md#quick-launcher)
 
