@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.Linq;
 using System.Windows.Forms;
 
 public sealed partial class TokcatLauncherWindow
@@ -173,9 +171,9 @@ public sealed partial class TokcatLauncherRadial
     // Form.TopMost activates the window when creating its handle on this thread.
     // Instead, the overlay is raised with SWP_NOACTIVATE when presented.
     readonly TokcatRadialSurface overlay = new TokcatRadialSurface { TopMost = false };
-    Bitmap wheelImage;
+    TokcatLauncherBurst burst;
     Point? frozenWheel;
-    readonly List<Grain> grains = new List<Grain>();
+    public int ParticleCount { get { return burst == null ? 0 : burst.Count; } }
 
     static double Ease(double x)
     {
@@ -253,9 +251,11 @@ public sealed partial class TokcatLauncherRadial
             Scale = WheelScale();
         }
         int side = (int)Math.Ceiling(Motion.Extent * 2 * Scale);
-        wheelImage = new Bitmap(side, side, PixelFormat.Format32bppPArgb);
-        RenderInto(wheelImage);
-        BuildGrains();
+        using (var snapshot = new Bitmap(side, side, PixelFormat.Format32bppPArgb))
+        {
+            RenderInto(snapshot);
+            burst = new TokcatLauncherBurst(snapshot, window);
+        }
         ListProgress = IsList ? 1 : 0;
         transition.Restart();
         if (!IsList)
@@ -264,6 +264,7 @@ public sealed partial class TokcatLauncherRadial
             SetList(true);
         }
         DrawTransition(Cursor.Position);
+        transition.Restart();
     }
 
     void SetList(bool list)
@@ -291,8 +292,7 @@ public sealed partial class TokcatLauncherRadial
     void FinishLayout(bool list)
     {
         transition.Reset(); overlay.HideOverlay();
-        if (wheelImage != null) { wheelImage.Dispose(); wheelImage = null; }
-        grains.Clear();
+        if (burst != null) { burst.Dispose(); burst = null; }
         ListProgress = list ? 1 : 0;
         if (Active) SetList(list);
         else IsList = false;
@@ -320,48 +320,6 @@ public sealed partial class TokcatLauncherRadial
         else DrawTransition(pointer);
     }
 
-    struct Grain
-    {
-        public int Row;
-        public PointF Origin;
-        public float U, V, Delay, Drift, Radius;
-        public Color Color;
-    }
-
-    void BuildGrains()
-    {
-        grains.Clear();
-        var random = new Random(321);
-        AddArc(random, -1, TokcatRadialLayout.InputRadius, Math.PI * 1.5, Math.PI, 1);
-        foreach (var entry in Motion.Entries)
-        {
-            if (entry.Departing || entry.Pose.Opacity <= .02) continue;
-            int index = Array.FindIndex(accessibleItems, item => item.Key == entry.Id);
-            var pose = entry.Pose;
-            if (index >= 0) AddArc(random, index, pose.Radius, pose.Angle,
-                pose.Span * (1 - pose.Compression * .12), pose.Opacity);
-        }
-    }
-
-    void AddArc(Random random, int row, double radius, double angle, double span, double opacity)
-    {
-        var style = window.Appearance;
-        var colors = new[] { style.Accent, style.Foreground, style.SecondaryAccent };
-        int count = (int)Math.Ceiling(radius * span / 4);
-        for (int i = 0; i < count; i++)
-        {
-            double u = (i + random.NextDouble()) / count, v = random.NextDouble();
-            double a = angle + span * (u - .5), r = (radius + (v - .5) * 29) * Scale;
-            grains.Add(new Grain {
-                Row = row, U = (float)(row < 0 ? u : 1 - u), V = (float)v,
-                Origin = new PointF((float)(Math.Cos(a) * r), (float)(Math.Sin(a) * r)),
-                Delay = (float)random.NextDouble() * .23f, Drift = (float)(random.NextDouble() - .5) * 92 * Scale,
-                Color = Color.FromArgb((int)(Math.Min(1, opacity) * 240), colors[random.Next(colors.Length)]),
-                Radius = (float)(.75 + random.NextDouble() * 1.6) * Scale
-            });
-        }
-    }
-
     static void Spark(Graphics g, float x, float y, float radius, Color color)
     {
         using (var soft = new SolidBrush(Color.FromArgb(color.A / 6, color)))
@@ -378,48 +336,14 @@ public sealed partial class TokcatLauncherRadial
     void DrawTransition(Point pointer)
     {
         var area = Screen.FromPoint(pointer).WorkingArea;
-        int side = wheelImage.Width;
+        int side = burst.Side;
         Point location = frozenWheel ?? new Point(
             Math.Max(area.Left, Math.Min(pointer.X - side / 2, area.Right - side)),
             Math.Max(area.Top, Math.Min(pointer.Y - side / 2, area.Bottom - side)));
-        var wheel = new Rectangle(location, wheelImage.Size);
-        var bounds = Rectangle.Inflate(Rectangle.Union(wheel, window.Bounds), 24, 24);
-        double t = ListProgress, wheelAlpha = 1 - Ease(t / .46), listAlpha = Ease((t - .54) / .46);
-        double light = 1 - wheelAlpha - listAlpha;
-        window.Opacity = listAlpha;
-        using (var image = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb))
-        using (var g = Graphics.FromImage(image))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TranslateTransform(-bounds.X, -bounds.Y);
-            if (wheelAlpha > 0)
-                using (var attributes = new ImageAttributes())
-                {
-                    attributes.SetColorMatrix(new ColorMatrix { Matrix33 = (float)wheelAlpha });
-                    g.DrawImage(wheelImage, wheel, 0, 0, side, side, GraphicsUnit.Pixel, attributes);
-                }
-            float cx = wheel.X + side * .5f, cy = wheel.Y + side * .5f;
-            int first = window.Results.TopIndex, row = window.Results.ItemHeight;
-            foreach (var grain in grains)
-            {
-                bool input = grain.Row < 0;
-                int offset = (grain.Row - first) * row;
-                if (!input && (offset < 0 || offset + row > window.Results.Height)) continue;
-                float f = (float)Ease((t - grain.Delay) / .77);
-                float tx = window.Left + (input ? .09f + grain.U * .76f : .035f + grain.U * .93f) * window.Width;
-                float ty = window.Top + (input ? (.18f + grain.V * .64f) * window.InputHeight :
-                    window.Results.Top + offset + (.12f + grain.V * .76f) * row);
-                float arc = 4 * f * (1 - f) * grain.Drift;
-                float x = (cx + grain.Origin.X) * (1 - f) + f * tx + arc;
-                float y = (cy + grain.Origin.Y) * (1 - f) + f * ty - Math.Abs(arc);
-                Spark(g, x, y, grain.Radius, Color.FromArgb((int)(grain.Color.A * light), grain.Color));
-            }
-            Spark(g, pointer.X, pointer.Y, (float)(9 + 6 * light) * Scale,
-                Color.FromArgb((int)(255 * light), window.Appearance.Accent));
-            Spark(g, pointer.X, pointer.Y, (float)(5 + 4 * light) * Scale, Color.FromArgb((int)(255 * light), Color.White));
-            overlay.SetClickThrough(true);
-            overlay.Update(image, bounds.Location, window.Handle);
-        }
+        burst.Render(window, location, pointer, ListProgress);
+        window.Opacity = burst.ListOpacity;
+        overlay.SetClickThrough(true);
+        overlay.Update(burst.Frame, burst.Location, window.Handle);
     }
 
     void DrawPressure(Graphics g)

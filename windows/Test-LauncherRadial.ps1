@@ -178,6 +178,9 @@ try {
         Assert-Radial ($command.Invoke($window,[object[]]@($tab,[Windows.Forms.Keys]::Tab))) 'Tab is consumed by the radial editor.'
     }
     Press-Tab
+    if (-not [TokcatRadialMotion]::ReducedMotion) {
+        Assert-Radial ($window.Radial.ParticleCount -eq 4928) 'A populated wheel emits input dust and result dust.'
+    }
     Pump-Radial 680
     Assert-Radial ($window.Radial.IsList -and $window.Results.Visible -and $window.Radial.DefinitionBounds.Height -gt 0 -and $window.Radial.Following) 'The list embeds actions and the local definition.'
     Assert-Radial ($window.Query.Handle -eq $editHandle -and $window.Query.Focused -and $window.Query.SelectedText -eq 'ell' -and $window.Results.SelectedItem -eq $choice) 'Tab preserves native edit focus, selection and candidate identity.'
@@ -214,6 +217,13 @@ try {
     Assert-Radial ($window.Results.SelectedIndex -eq -1) 'Up restores input editing.'
     $window.Query.Clear()
     Pump-Radial 670
+    Press-Tab
+    if (-not [TokcatRadialMotion]::ReducedMotion) {
+        Assert-Radial ($window.Radial.ParticleCount -eq 1856) 'An empty wheel emits only upper arc dust.'
+    }
+    Press-Tab
+    Pump-Radial 80
+    Assert-Radial ($window.Radial.ParticleCount -eq 0 -and -not $window.Radial.IsList) 'Reversing an empty burst releases the frame and cloud.'
     $window.Radial.AutoExpand=$false
     $window.Query.Text='manual only even for a long query'
     Assert-Radial (-not $window.Radial.IsList -and $window.Radial.Pressure -eq 0) 'Manual mode disables automatic expansion and pressure.'
