@@ -28,6 +28,26 @@ OCR results, and verify the README image links. Keep real conversations and usag
 screenshots out of these documentation assets.
 
 
+## Wheel and list preview
+
+```sh
+python3 scripts/record_wheel_list_demo.py
+```
+
+Both READMEs open with a 5.6 second loop rendered from the macOS launcher.
+The script requires macOS, Xcode, ffmpeg and WebP's `img2webp`. Use
+`--output /tmp/tokcat-wheel-preview` to inspect the assets before replacing them.
+
+The script runs the native `--motion-frames` preview in a temporary build,
+first in Chinese and then with English documentation labels. The last character
+of each query triggers automatic expansion. The first and last frames must
+match the native wheel and list. The compositor adds a stationary backdrop
+and a simulated pointer. It replays the same frames in reverse as the query
+shortens. No desktop or user input is recorded.
+
+The 864 × 460 animated WebP links to a 60 fps MP4. Check both languages at
+desktop and phone widths, especially the text field and bottom row.
+
 ## Cyber Wheel and menu-bar status demo
 
 ```sh
@@ -40,8 +60,8 @@ capturing the desktop, or moving the system pointer. Set `--work-dir` to change
 the temporary directory from `/tmp/tokcat-launcher-demo`. Use `--output` to
 preview assets outside the repository.
 
-Both READMEs loop an 800 × 500 GIF of Cyber Wheel. Clicking it downloads a 30 fps
-MP4 that starts with the same launcher demonstration and fades into the macOS
+The setup section links to an 800 × 500 GIF of Cyber Wheel. The 17-second
+tour starts with the same launcher demonstration and fades into the macOS
 menu bar. The native menu-bar renderer shows `tok/s`, weekly quota remaining, and
 synthetic tasks running, waiting for input or approval, completing, and failing.
 

@@ -2,18 +2,20 @@
 
 # tokcat
 
-**A launcher built around your cursor**
+**A launcher that follows your cursor**
 
-Cyber Wheel follows your mouse. Type a few letters and apps glide into place.<br />
-Hold **⌘** on Mac or **Ctrl** on Windows, point at an app, and release the key to launch it.
+Type to find an app. Hold **⌘** (Mac) or **Ctrl** (Windows), point at the app, then release to launch.<br />
+Long queries open a list under your cursor. Press **Tab** to switch layouts.
 
-**[Get for macOS][mac]** · **[Windows preview][win]** · [中文](README.zh-CN.md)
+**[Download for macOS][mac]** · **[Windows preview][win]** · [中文](README.zh-CN.md)
 
-<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=5">
-  <img src="docs/assets/demos/launcher-chrome.gif" alt="Cyber Wheel follows the mouse across a grid, keeping the pointer at its center. Type chrome, use ↑ and ↓ to browse history, then hold ⌘ to aim at Chrome." width="800" />
+<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/wheel-list-en.mp4">
+  <img src="docs/assets/demos/wheel-list-en.webp" alt="Typing tran lighthouses fills the input arc. The wheel breaks into stars, then forms a text field with Translate and Search below it. Deleting text brings back the wheel." width="864" />
 </a>
 
-[Setup](#cyber-wheel) · [AI task monitoring](#ai-task-monitoring) · [macOS demo (17s)][demo]
+New layout available in [source builds](#build-from-source) only · [60 fps MP4][switch]
+
+[Setup](#cyber-wheel) · [AI task monitoring](#ai-task-monitoring) · [17s macOS tour][demo]
 
 </div>
 
@@ -29,13 +31,19 @@ For the layout in the demo, change the default **Classic** skin to **Cyber Wheel
 | macOS | Settings → General → Application Launcher | **Control + Space** |
 | Windows | Quick launcher → General, then save | **Alt + Space** |
 
-Type `chr` to find Chrome. The closest match sits on the inner ring, right by your cursor. Keep typing or hit Backspace while the icons are moving and they glide straight to their new positions. You can also select an app with the arrow keys and press **Enter** to launch it.
+Type `chr` to find Chrome. The closest match sits on the inner ring. You can select it with the pointer or use the arrow keys and press **Enter**. [Watch the wheel follow the pointer and find Chrome](docs/assets/demos/launcher-chrome.gif)
 
-Try `github` to open GitHub or `tran hello` to translate a word. Type `sqrt(9)+2^3` and the wheel shows `11`. Press **Enter** to copy the result.
+Type `github` to open GitHub or `tran hello` to look up a word. Enter `sqrt(9)+2^3` to see `11` and press **Enter** to copy it.
 
-The input arc swells and lights up as the text fills it. When the layout changes, the visible arcs break into stars. With no results, only the upper input arc lights up. The brightest star follows the pointer while the others fly directly to the input field and their matching rows. Press **Tab** during the transition to reverse it. The stars use the wheel palette. With Reduce Motion enabled, the layout switches instantly. The field shows up to four lines, with scrollable results and dictionary definitions below.
+### Longer queries
 
-Shorten the text to return to the wheel, or press **Tab** to switch layouts. For manual switching only, turn off **输入超出圆弧时自动切换为横排** in **Settings → General → Application Launcher** on macOS or **Quick Launcher → General** on Windows.
+In the demo, the last letter of `tran lighthouses` fills the arc. The wheel dissolves into stars that gather into a text field below the pointer. You can see up to four lines of text, with results and dictionary definitions underneath.
+
+- **Keep the list still** by holding **⌘** on Mac or **Ctrl** on Windows while you click a result or scroll a definition. Release the key to follow the pointer again.
+- **Return to the wheel** by shortening the query or pressing **Tab**. Pressing **Tab** mid-transition reverses it. Your text, selection, and results stay in place.
+- **Switch manually** by turning off **输入超出圆弧时自动切换为横排** in the launcher settings above.
+
+The stars match your color palette. Enable Reduce Motion on Mac or turn off animation effects on Windows to switch instantly.
 
 <details>
 <summary>Keyboard controls, pinyin search, and Windows file search</summary>
@@ -45,7 +53,7 @@ Search by app name, pinyin, or initials. The wheel opens with the input field se
 | What you want to do | Keys |
 |---|---|
 | Edit your input | **← / →** move the caret. |
-| Switch between wheel and list | **Tab** keeps the query, text selection, and results. The list follows just below the pointer. Hold **⌘** on macOS or **Ctrl** on Windows to keep it still while you click a result or scroll a definition. Release the key to resume tracking. Press **↓** to enter the list, **↑ / ↓** to choose a result, and **Enter** to run it. Clearing the input or reopening the launcher resets the layout. |
+| Navigate the list | Press **↓** to enter the list, **↑ / ↓** to choose a result, and **Enter** to run it. Clear the query or reopen the launcher to reset the layout. |
 | Browse earlier inputs | **↑** steps back through history and **↓** returns through newer entries to your draft. The text flips like a small scroll wheel. Press **↑** again at the oldest entry to select the result above, or **↓** again at your draft to select the result below. |
 | Skip history | From the input, press **⌘ + ↑ / ↓** on macOS or **Ctrl + ↑ / ↓** on Windows to select the result above or below. |
 | Choose and run a result | Use the arrow keys to change the selection or return to the input field. Press **Enter** to run the highlighted result. Keep holding **⌘** on macOS or **Ctrl** on Windows while navigating and pressing **Enter**. For Windows file results, **Ctrl + Enter** reveals the file in Explorer. |
@@ -327,7 +335,7 @@ Package a release with `bash scripts/package_app.sh`. Build artifacts stay in `d
 
 Use **Star** at the top of this page to save tokcat on GitHub.
 
-Monitoring images use native views with synthetic data and English documentation labels; launcher screenshots retain the current Chinese UI. No private conversations are shown, and the images do not imply full app localization. Light/dark images follow your GitHub theme. [Monitor rendering instructions](scripts/docs_screenshots/README.md)
+The demos use native views and sample data. The English demo uses translated labels for this guide. The launcher currently uses Chinese. Screenshots follow your GitHub theme. [How the demos are made](scripts/docs_screenshots/README.md)
 
 [MIT](LICENSE). Companion interaction is inspired by [DeepSeek Balance Whale Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget); original toki / biti artwork uses the project's character references.
 
@@ -335,4 +343,5 @@ Monitoring images use native views with synthetic data and English documentation
 [win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13.1/tokcat-windows-2026.12.13.1.zip
 [win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13.1
 
+[switch]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/wheel-list-en.mp4
 [demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=5

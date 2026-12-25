@@ -2,18 +2,20 @@
 
 # tokcat
 
-**以鼠标为中心的快捷启动器**
+**跟随鼠标的快捷启动器**
 
-赛博轮盘在指针周围展开，跟着鼠标移动。输入几个字母，应用图标沿圆弧滑入。<br />
-按住 **⌘**（Mac）或 **Ctrl**（Windows），指向想打开的应用，松开按键即可启动。
+输入关键词，按住 **⌘**（Mac）或 **Ctrl**（Windows），指向应用后松开即可启动。<br />
+长输入自动展开为横排，也可按 **Tab** 切换。
 
 **[下载 macOS 版][mac]** · **[Windows 预览版][win]** · [English](README.md)
 
-<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=5">
-  <img src="docs/assets/demos/launcher-chrome.gif" alt="赛博轮盘跟随鼠标在网格上移动，指针始终位于圆心。输入 chrome 后，按 ↑ 回看 ch，按 ↓ 恢复 chrome，再按住 ⌘ 指向 Google Chrome。" width="800" />
+<a href="https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/wheel-list-zh.mp4">
+  <img src="docs/assets/demos/wheel-list-zh.webp" alt="输入「tran 今晚一起看星星」填满圆弧，轮盘化为星点，重组为横排输入框，下方列出翻译和网页搜索。删短文字后恢复轮盘。" width="864" />
 </a>
 
-[轮盘设置](#赛博轮盘) · [AI 任务监控](#ai-任务监控) · [macOS 演示（17 秒）][demo]
+横排切换目前仅限[源码版](#从源码运行) · [60 帧 MP4][switch]
+
+[轮盘设置](#赛博轮盘) · [AI 任务监控](#ai-任务监控) · [17 秒演示][demo]
 
 </div>
 
@@ -29,13 +31,19 @@
 | macOS | 设置 → 通用 → 应用启动器 | **Control + 空格** |
 | Windows | 快速启动 → 通用，选好后保存 | **Alt + 空格** |
 
-试着输入 `chr` 查找 Chrome。最匹配的应用排在内圈，离指针最近。连续输入或退格时，图标沿圆弧平滑换位，不用等动画播完就能选。也可以用方向键选中应用，按**回车**启动。
+输入 `chr` 查找 Chrome。最匹配的应用排在内圈，离指针最近。可以用鼠标指向它，也可以用方向键选中后按**回车**启动。[查看轮盘跟随鼠标、搜索 Chrome 的动图](docs/assets/demos/launcher-chrome.gif)
 
-在同一个轮盘里，输入 `github` 可以打开 GitHub，输入 `tran hello` 可以翻译单词。输入 `sqrt(9)+2^3` 会实时显示结果 `11`，按回车即可复制。
+输入 `github` 可以打开 GitHub，输入 `tran hello` 可以查词。输入 `sqrt(9)+2^3` 会实时显示结果 `11`，按回车即可复制。
 
-**长输入**快填满圆弧时，输入弧会微微鼓起，边缘亮起星光。切换时，当前可见的弧段会碎成星点。没有候选时，星点只沿上半弧亮起。主星跟随鼠标，其余星点从原位直接飞向横排输入框和对应的候选行。切换途中再按 **Tab**，星点会沿原路返回。星光跟随轮盘配色，开启系统「减少动态效果」后会直接切换。横排最多显示四行输入，候选和词典释义列在下方，可滚动阅读。
+### 长输入与横排
 
-删短输入可自动恢复轮盘，也可以按 **Tab** 随时切换。想只用手动切换，可在 macOS 的「设置 → 通用 → 应用启动器」或 Windows 的「快速启动 → 通用」关闭「输入超出圆弧时自动切换为横排」。
+演示中，输入 `tran 今晚一起看星星` 的最后一个字时，圆弧化成星点，在指针下方重组为横排。输入框最多显示四行文字，候选和词典释义列在下方。
+
+- **固定横排**　按住 **⌘**（Mac）或 **Ctrl**（Windows），就能点击候选或滚动阅读释义。松开后，横排继续跟随鼠标。
+- **切回轮盘**　删短输入即可自动恢复。也可以按 **Tab** 切换，保留文字、选区和候选。动画途中再按一次，星点会沿原路返回。
+- **只用手动切换**　在上表的启动器设置中关闭「输入超出圆弧时自动切换为横排」。
+
+星点颜色随皮肤变化。在 macOS 开启「减少动态效果」或在 Windows 关闭「动画效果」，就能直接切换布局。
 
 <details>
 <summary>键盘操作、拼音搜索与 Windows 文件搜索</summary>
@@ -45,7 +53,7 @@
 | 想做什么 | 按键 |
 |---|---|
 | 编辑输入 | 按 **← / →** 移动光标。 |
-| 切换轮盘和横排 | 按 **Tab** 保留输入、选区和候选。横排跟随鼠标，显示在指针下方。按住 **⌘**（macOS）或 **Ctrl**（Windows）暂时固定，可点击候选或滚动阅读释义，松开后继续跟随。按 **↓** 进入列表，**↑ / ↓** 逐项选择，按**回车**执行。清空输入或重新唤出后恢复默认布局。 |
+| 选择横排候选 | 按 **↓** 进入列表，**↑ / ↓** 选择，按**回车**执行。清空输入或重新唤出后恢复默认布局。 |
 | 浏览输入历史 | 按 **↑** 翻看更早的输入，按 **↓** 逐条回到草稿。切换时只有文字像滚轮一样轻轻翻动。到最早一条再按 **↑**，选中上方结果。回到草稿再按 **↓**，选中下方结果。 |
 | 跳过历史 | 在输入框按 **⌘ + ↑ / ↓**（macOS）或 **Ctrl + ↑ / ↓**（Windows），直接选中上方或下方结果。 |
 | 选择并执行 | 选中结果后，用方向键切换结果或回到输入框。按**回车**执行选中的结果。可按住 **⌘**（macOS）或 **Ctrl**（Windows）连续导航并按回车。Windows 的文件结果保留 **Ctrl + 回车** 定位文件。 |
@@ -327,7 +335,7 @@ swift run TokcatApp
 
 点击仓库顶部的 **Star** 即可在 GitHub 收藏 tokcat。
 
-监控配图使用原生视图、示例数据及展示用英文文案，运行框截图保留当前中文界面；不含私人对话，也不代表应用已完整英语本地化。浅色／深色配图跟随 GitHub 主题。[监控配图生成说明](scripts/docs_screenshots/README.md)
+演示使用应用原生界面和示例数据。英文版动图的界面文字为文档展示单独翻译，应用内的启动器目前使用中文。监控截图随 GitHub 主题切换。[演示制作说明](scripts/docs_screenshots/README.md)
 
 [MIT](LICENSE)。桌宠交互参考 [DeepSeek Balance Whale Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)，toki／biti 图集沿用项目的人物参考。
 
@@ -335,4 +343,5 @@ swift run TokcatApp
 [win]: https://github.com/SelinLee/tokcat/releases/download/windows-2026.12.13.1/tokcat-windows-2026.12.13.1.zip
 [win-notes]: https://github.com/SelinLee/tokcat/releases/tag/windows-2026.12.13.1
 
+[switch]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/wheel-list-zh.mp4
 [demo]: https://github.com/SelinLee/tokcat/raw/refs/heads/main/docs/assets/demos/launcher-chrome.mp4?v=5
