@@ -161,19 +161,43 @@ public struct LauncherRadialAim: Sendable {
     public private(set) var vector = CGPoint.zero
     public private(set) var isActive = false
     public private(set) var isCancelled = false
+    private var press = CGPoint.zero
+    private var hasMoved = false
 
     public init() {}
-    public mutating func begin() { vector = .zero; isActive = true; isCancelled = false }
-    public mutating func move(dx: CGFloat, dy: CGFloat, limit: CGFloat) {
+
+    /// Screen coordinates grow upwards, while wheel coordinates grow downwards.
+    public static func vector(to pointer: CGPoint, in frame: CGRect, scale: CGFloat) -> CGPoint {
+        CGPoint(x: (pointer.x - frame.midX) / scale, y: (frame.midY - pointer.y) / scale)
+    }
+
+    public mutating func begin() { begin(at: .zero) }
+
+    public mutating func begin(at point: CGPoint) {
+        press = point
+        vector = point
+        hasMoved = false
+        isActive = true
+        isCancelled = false
+    }
+
+    public mutating func point(at point: CGPoint) {
         guard isActive, !isCancelled else { return }
-        vector.x += dx
-        vector.y += dy
-        let length = hypot(vector.x, vector.y)
-        if length > limit { vector.x *= limit / length; vector.y *= limit / length }
+        vector = point
+        // A wheel clamped against a screen edge may start with the pointer
+        // already over a result. A Command tap must still be harmless.
+        if hypot(point.x - press.x, point.y - press.y) >= 3 { hasMoved = true }
+    }
+
+    public mutating func move(dx: CGFloat, dy: CGFloat, limit: CGFloat) {
+        var next = CGPoint(x: vector.x + dx, y: vector.y + dy)
+        let length = hypot(next.x, next.y)
+        if length > limit { next.x *= limit / length; next.y *= limit / length }
+        point(at: next)
     }
     public mutating func cancel() { isCancelled = true }
     public func target(in layout: LauncherRadialLayout) -> Int? {
-        guard isActive, !isCancelled else { return nil }
+        guard isActive, !isCancelled, hasMoved else { return nil }
         return layout.hitTest(vector, aiming: true)
     }
     public mutating func end(in layout: LauncherRadialLayout) -> Int? {

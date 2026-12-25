@@ -53,7 +53,7 @@ entry. Use `--reuse-launcher` to reuse rendered launcher frames.
 
 The opening 3.2 seconds show the wheel following a simulated mouse across a
 fixed grid. The view zooms in for typing. Holding Command locks the wheel in
-place and switches the pointer to the aiming ray. Review these transitions,
+place as the ray tracks the tip of the moving pointer. Review these transitions,
 history recall, and the switch to monitoring. Check `typing-states.json` for
 pointer and center coordinates, matches, and the final selection. See
 `menubar-frames/states.json` for task status timings.

@@ -39,6 +39,24 @@ struct LauncherCyberStyle: Equatable {
         return lightBackdrop ? Color(red: 0.56, green: 0.10, blue: 0.39)
             : Color(red: 1, green: 0.58, blue: 0.80)
     }
+
+    struct BurstColors {
+        let left, right, glint, core: NSColor
+    }
+
+    /// Keep the two film colors recognizable even when the foreground is
+    /// lightened or darkened for contrast. Glints use the wheel's own ink.
+    var burstColors: BurstColors {
+        guard let film else {
+            return BurstColors(left: caret, right: NSColor(secondaryAccent), glint: placeholder,
+                               core: lightBackdrop ? LauncherCyberStyle(lightBackdrop: false).inputText : inputText)
+        }
+        let mix: CGFloat = lightBackdrop ? 0.32 : 0.14
+        return BurstColors(left: film.left.blended(withFraction: mix, of: inputText) ?? film.left,
+                           right: film.right.blended(withFraction: mix, of: inputText) ?? film.right,
+                           glint: caret, core: film.light)
+    }
+
     var halo: NSColor { lightBackdrop ? .white : .black }
 
     var textShadow: NSShadow {

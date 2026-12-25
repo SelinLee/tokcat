@@ -403,7 +403,10 @@ struct SettingsView: View {
                     ? binding(\.radialPalette) : binding(\.launcherPalette),
                     radial: settings.applicationLauncherSkin == .radial)
                 if settings.applicationLauncherSkin == .radial {
-                    Text("输入框中，← → 移动光标，↑ ↓ 翻历史，⌘↑ 直接选中上方结果。到最旧记录或当前草稿后再按一次，即可选中该方向的结果。选中结果后，用四个方向键移动，回车执行。按住 ⌘ 锁定鼠标，以色散光线指向结果，松开执行；Esc 收起。")
+                    Toggle("输入超出圆弧时自动切换为横排", isOn: binding(\.radialAutoExpand))
+                    Text("按 Tab 切换轮盘和横排。横排跟随鼠标，显示在指针下方。按住 ⌘ 可暂时固定，方便点击候选或滚动阅读释义。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("轮盘中，← → 移动光标，↑ ↓ 翻历史，⌘↑ 直接选中上方结果。到最旧记录或当前草稿后再按一次，即可选中该方向的结果。选中结果后，用方向键移动，回车执行。按住 ⌘ 指向结果，松开执行。Esc 收起。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if #available(macOS 14, *), settings.applicationLauncherSkin.usesCyberAppearance {

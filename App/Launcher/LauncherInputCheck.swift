@@ -58,7 +58,9 @@ enum LauncherInputCheck {
             commandStore: LauncherCommandStore(defaults: defaults),
             webShortcutStore: LauncherWebShortcutStore(defaults: defaults),
             translationStore: LauncherTranslationStore(defaults: defaults),
-            usageStore: usageStore, dictionaryLookup: { _ in nil },
+            usageStore: usageStore, dictionaryLookup: { word in
+                word == "photosynthesis" ? String(repeating: "光合作用\n", count: 40) : nil
+            },
             sendToSkydive: { skyInstructions.append($0) },
             revealInFinder: { revealedURLs.append($0) },
             openURL: { openedURLs.append($0); return true })
@@ -101,14 +103,23 @@ enum LauncherInputCheck {
         mark("w", length: 1, expected: "w", matching: wechat)
         mark("wei", length: 3, expected: "wei", matching: wechat)
         mark("wei'xin", length: 7, expected: "wei'xin", matching: wechat)
+        if skin == .radial {
+            let pinyin = "wo'xiang'cha'yi'ge'dan'ci"
+            mark(pinyin, length: pinyin.utf16.count, expected: pinyin, matching: nil)
+            precondition(controller.isRadialList && field.alphaValue == 1)
+            precondition(!controller.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:))))
+            controller.toggleRadialList()
+            precondition(controller.isRadialList && editor.hasMarkedText())
+        }
         mark(NSAttributedString(string: "微信"), length: 2, expected: "微信", matching: wechat)
+        if skin == .radial { precondition(controller.showsWheel && field.alphaValue == 0) }
         for selector in [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:)),
                          #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)),
                          #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:))] {
             precondition(!controller.control(field, textView: editor, doCommandBy: selector),
                          "The input method must retain candidate-selection keys")
         }
-        if skin == .radial { precondition(!controller.beginRadialAim(capturePointer: false)) }
+        if skin == .radial { precondition(!controller.beginRadialAim()) }
         mark("微博", length: 2, expected: "微博", matching: weibo)
         editor.insertText("微博", replacementRange: notFound)
         settle()
@@ -240,6 +251,23 @@ enum LauncherInputCheck {
         precondition(controller.hasSkydiveKeywordConflict && controller.skydiveRequest == nil)
         precondition(controller.saveCustomCommands([]) == nil)
         precondition(controller.skydiveRequest != nil)
+        if skin == .radial {
+            editor.selectAll(nil)
+            editor.insertText("长输入应按实际宽度展开", replacementRange: notFound)
+            settle()
+            precondition(controller.isRadialList && !LauncherArcText.inputOverflows("abcdefghijk"))
+            preferences.value.radialAutoExpand = false
+            settle()
+            precondition(controller.showsWheel && field.alphaValue == 0)
+            controller.toggleRadialList()
+            settle()
+            precondition(controller.isRadialList && field.alphaValue == 1)
+            editor.selectAll(nil)
+            editor.deleteBackward(nil)
+            settle()
+            precondition(controller.showsWheel && controller.query.isEmpty)
+            preferences.value.radialAutoExpand = true
+        }
         controller.stop()
         print("Verified \(skin) Skydive routing, history isolation and opt-out")
         enterPath(file.path, actions: [.finder, .defaultApp])
@@ -314,6 +342,25 @@ enum LauncherInputCheck {
                 characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
             NSApp.sendEvent(event)
         }
+        // Exercise both the real event monitor and the AppKit window without
+        // moving the user's system pointer.
+        let screen = panel.screen!.visibleFrame
+        let firstPoint = CGPoint(x: screen.midX, y: screen.maxY - 105)
+        let secondPoint = CGPoint(x: screen.midX + 64, y: screen.maxY - 165)
+        func movePointer(_ point: CGPoint) {
+            controller.previewPointer = point
+            let event = NSEvent.mouseEvent(with: .mouseMoved, location: panel.convertPoint(fromScreen: point),
+                modifierFlags: controller.radialIsAiming ? .command : [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 0, pressure: 0)!
+            NSApp.sendEvent(event)
+        }
+        defer { controller.previewPointer = nil }
+        let center = CGPoint(x: screen.midX, y: screen.midY)
+        movePointer(center)
+        func aimPoint(_ offset: CGPoint) -> CGPoint {
+            CGPoint(x: panel.frame.midX + offset.x * controller.radialScale,
+                    y: panel.frame.midY - offset.y * controller.radialScale)
+        }
         let openedBefore = openedURLs()
         func commandArrow(_ key: Int, code: UInt16) {
             send(.keyDown, code, [.command, .numericPad, .function], String(UnicodeScalar(key)!))
@@ -333,7 +380,7 @@ enum LauncherInputCheck {
         let upper = controller.radialLayout.neighbor(of: LauncherRadialLayout.inputIndex, direction: .up)
         precondition(upper != LauncherRadialLayout.inputIndex && upper != nil)
         send(.flagsChanged, 55, .command)
-        controller.moveRadialAim(dx: 0, dy: LauncherRadialLayout.resultRadius)
+        movePointer(aimPoint(CGPoint(x: 0, y: LauncherRadialLayout.resultRadius)))
         precondition(controller.radialAimIndex == 0)
         commandArrow(NSUpArrowFunctionKey, code: 126)
         send(.flagsChanged, 55, [])
@@ -351,6 +398,7 @@ enum LauncherInputCheck {
         precondition(!panel.isVisible)
 
         func verifyHeldReturn(query: String, keypad: Bool, select: () -> Void) {
+            controller.previewPointer = center
             controller.show()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             guard let input = field.currentEditor() as? NSTextView else { preconditionFailure("Missing wheel editor") }
@@ -358,7 +406,7 @@ enum LauncherInputCheck {
             controller.radialMotion.finishImmediately()
             let before = openedURLs()
             send(.flagsChanged, 55, .command)
-            controller.moveRadialAim(dx: 0, dy: LauncherRadialLayout.resultRadius)
+            movePointer(aimPoint(CGPoint(x: 0, y: LauncherRadialLayout.resultRadius)))
             select()
             guard case .web(let request) = controller.radialItems[controller.selectedIndex].action else {
                 preconditionFailure("Expected a non-default web result")
@@ -387,7 +435,304 @@ enum LauncherInputCheck {
         }
         print("Verified held Command with arrow keys and Return or keypad Enter")
 
+        controller.previewPointer = center
         controller.show()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        guard let aimEditor = field.currentEditor() as? NSTextView else { preconditionFailure("Missing aim editor") }
+        aimEditor.insertText("example.org", replacementRange: NSRange(location: NSNotFound, length: 0))
+        controller.radialMotion.finishImmediately()
+        let beforeAim = openedURLs()
+        let edge = CGPoint(x: center.x, y: screen.minY + 12 + controller.panelSize.height / 2 - 76)
+        movePointer(edge)
+        send(.flagsChanged, 55, .command)
+        precondition(controller.radialIsAiming && controller.radialAimIndex == nil)
+        send(.flagsChanged, 55, [])
+        precondition(openedURLs() == beforeAim && panel.isVisible && controller.rayEndpoint == nil)
+
+        movePointer(center)
+        send(.flagsChanged, 55, .command)
+        let fixed = panel.frame
+        func point(_ offset: CGPoint, checkPixels: Bool = false) {
+            let mouse = aimPoint(offset)
+            movePointer(mouse)
+            precondition(controller.radialIsAiming && panel.frame == fixed && field.currentEditor() === aimEditor)
+            precondition(controller.radialAimIndex == controller.radialLayout.hitTest(offset, aiming: true))
+            guard let end = controller.rayEndpoint else { preconditionFailure("No ray") }
+            precondition(hypot(end.x - mouse.x, end.y - mouse.y) < 0.5, "Tip \(end) missed pointer \(mouse)")
+            guard checkPixels else { return }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+            guard let ray = NSApp.windows.first(where: { $0.isVisible && $0.contentView is NSHostingView<LauncherPrismaticRay> }),
+                  ray.ignoresMouseEvents, let host = ray.contentView,
+                  let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { preconditionFailure("Missing ray layer") }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let local = host.convert(ray.convertPoint(fromScreen: mouse), from: nil)
+            let x = Int(local.x * CGFloat(bitmap.pixelsWide) / host.bounds.width)
+            let y = Int(local.y * CGFloat(bitmap.pixelsHigh) / host.bounds.height)
+            let alpha = bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0
+            precondition((bitmap.colorAt(x: 2, y: 2)?.alphaComponent ?? 1) < 0.01)
+            precondition(alpha > 0.8, "Unlit ray tip at \(local), alpha \(alpha)")
+        }
+        point(CGPoint(x: 0, y: 40), checkPixels: true)
+        point(CGPoint(x: 16, y: -132))
+        point(CGPoint(x: fixed.width / 2 + 95, y: 44), checkPixels: true)
+        point(CGPoint(x: 0, y: -132), checkPixels: true)
+        // A release may arrive before the final movement event.
+        controller.previewPointer = aimPoint(CGPoint(x: 0, y: 76))
+        send(.flagsChanged, 55, [])
+        precondition(openedURLs().count == beforeAim.count + 1 && openedURLs().last?.host == "example.org")
+        precondition(!panel.isVisible && controller.rayEndpoint == nil && !controller.radialIsAiming)
+        print("Verified screen-edge Command tap, actual ray pixels at the pointer, overshoot, reversal and release")
+
+        controller.show()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        guard let input = field.currentEditor() as? NSTextView else { preconditionFailure("Missing list editor") }
+        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let motion = controller.layoutMotion
+        func waitFor(_ condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(2)
+            while !condition() && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.006))
+            }
+            precondition(condition(), "The live layout transition did not reach the requested phase")
+        }
+        func settle() {
+            waitFor { !motion.isActive || motion.destinationIsList == controller.isRadialList }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            panel.contentView?.layoutSubtreeIfNeeded()
+            precondition(controller.searchField === field && field.currentEditor() === input)
+            precondition(abs(panel.frame.width - controller.panelSize.width) <= 1)
+            precondition(abs(panel.frame.height - controller.panelSize.height) <= 1)
+        }
+        func replace(_ string: String) {
+            input.selectAll(nil)
+            input.insertText(string, replacementRange: NSRange(location: NSNotFound, length: 0))
+            settle()
+            precondition(input.string == string && controller.query == string)
+        }
+        func tab() {
+            send(.keyDown, 48, [], "\t")
+            settle()
+        }
+        func verifyBelow(_ point: CGPoint) {
+            precondition(controller.radialIsFollowing && controller.isRadialList)
+            let top = panel.frame.maxY - controller.backdropMargins.height
+            precondition(abs(panel.frame.midX - point.x) <= 1 && abs(point.y - top - LauncherLayout.listPointerGap) <= 1,
+                         "List must stay centered below \(point), got \(panel.frame)")
+        }
+        func verifyStar(_ pointer: CGPoint) {
+            guard animate else { return }
+            waitFor {
+                guard let star = motion.starPosition else { return false }
+                return hypot(star.x - pointer.x, star.y - pointer.y) < 1
+            }
+        }
+        controller.previewPointer = firstPoint
+        func verifyCaretVisible() {
+            let bounds = panel.convertToScreen(field.convert(field.bounds, to: nil))
+            let caret = input.firstRect(forCharacterRange: input.selectedRange(), actualRange: nil)
+            precondition(bounds.insetBy(dx: -1, dy: -1).contains(CGPoint(x: caret.midX, y: caret.midY)),
+                         "The insertion point \(caret) must stay visible in \(bounds)")
+        }
+        let beforeList = openedURLs()
+        precondition(controller.showsWheel && controller.radialCanvas.entries.isEmpty)
+        tab()
+        waitFor { !motion.isActive }
+        precondition(controller.isRadialList && controller.radialList?.items.isEmpty == true)
+        tab()
+        waitFor { !motion.isActive }
+        precondition(controller.showsWheel && controller.radialCanvas.entries.isEmpty && input.string.isEmpty)
+        print("Verified empty wheel and field round trip with Tab")
+        replace("tran 冬天")
+        precondition(controller.showsWheel && controller.radialPressure == 0)
+        replace("tran 冬天的阳光")
+        let tension = controller.radialPressure
+        precondition(tension > 0 && controller.showsWheel)
+        replace("tran 冬天的阳光很")
+        precondition(controller.radialPressure > tension && controller.showsWheel)
+        let wheelFrame = panel.frame
+        input.insertText("暖", replacementRange: NSRange(location: NSNotFound, length: 0))
+        if animate {
+            precondition(motion.isActive && motion.destinationIsList && controller.showsWheel)
+            precondition(panel.frame == wheelFrame && panel.contentView?.alphaValue == 1)
+            waitFor { motion.phase > 0.15 }
+            precondition(controller.showsWheel && panel.frame == wheelFrame)
+            verifyStar(firstPoint)
+            precondition(panel.contentView?.layer?.mask?.contents != nil)
+            let pose = motion.phase
+            send(.keyDown, 48, [], "\t")
+            precondition(motion.phase == pose && !motion.destinationIsList && panel.frame == wheelFrame)
+            waitFor { motion.phase < pose }
+            send(.keyDown, 48, [], "\t")
+            waitFor { controller.isRadialList }
+            precondition(panel.contentView?.alphaValue == 0 && motion.phase < 0.64)
+            precondition(controller.searchField === field && field.currentEditor() === input)
+            print("Playback active at first handoff: \(motion.compositedHandoffs)")
+            print("Verified live wheel masking and invisible layout handoff without moving the field early")
+        }
+        settle()
+        precondition(input.string == "tran 冬天的阳光很暖")
+        precondition(controller.isRadialList && controller.radialPressure == 0)
+        verifyBelow(firstPoint)
+        movePointer(secondPoint)
+        verifyBelow(secondPoint)
+        verifyStar(secondPoint)
+        replace("tran 冬天的阳光很")
+        precondition(controller.showsWheel && controller.radialPressure > tension)
+        replace("微")
+        precondition(controller.radialPressure == 0)
+        let originalIDs = controller.radialItems.map(\.id)
+        precondition(controller.beginRadialAim())
+        movePointer(aimPoint(CGPoint(x: 0, y: LauncherRadialLayout.resultRadius)))
+        precondition(controller.radialAimIndex == 0)
+        movePointer(secondPoint)
+        tab()
+        precondition(controller.radialList?.items.map(\.id) == originalIDs && !controller.radialIsAiming)
+        precondition(!panel.ignoresMouseEvents)
+        verifyBelow(secondPoint)
+        precondition(controller.layoutMotion.isActive == animate)
+        if animate {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.10))
+            let phase = controller.layoutMotion.phase
+            precondition(phase > 0 && phase < 1)
+            send(.keyDown, 48, [], "\t")
+            precondition(motion.phase == phase && !motion.destinationIsList && controller.isRadialList)
+            waitFor { motion.phase < phase }
+            let reverse = controller.layoutMotion.phase
+            precondition(reverse < phase)
+            send(.keyDown, 48, [], "\t")
+            precondition(motion.phase == reverse && motion.destinationIsList && controller.isRadialList)
+            waitFor { motion.phase >= 0.79 }
+            precondition(panel.contentView?.layer?.mask?.contents != nil)
+            let listFrame = panel.frame
+            waitFor { !motion.isActive }
+            precondition(panel.contentView?.alphaValue == 1 && panel.contentView?.layer?.mask == nil)
+            precondition(panel.frame == listFrame && field.currentEditor() === input)
+            let ticks = controller.layoutMotion.frameTimes
+            let intervals = zip(ticks, ticks.dropFirst()).map { ($1 - $0) * 1000 }.sorted()
+            if !intervals.isEmpty {
+                print(String(format: "Layout timer: %d refreshes, median %.1f ms, max %.1f ms",
+                             ticks.count, intervals[intervals.count / 2], intervals.last!))
+            }
+            print("Playback active at Tab handoff: \(motion.compositedHandoffs)")
+            print("Verified reversible wheel/list motion and uninterrupted native editing")
+        }
+        movePointer(firstPoint)
+        verifyBelow(firstPoint)
+        send(.flagsChanged, 55, .command)
+        precondition(!controller.radialIsAiming && !controller.radialIsFollowing)
+        let pinned = panel.frame
+        movePointer(secondPoint)
+        precondition(panel.frame == pinned)
+        send(.flagsChanged, 55, [])
+        verifyBelow(secondPoint)
+        let lowPoint = CGPoint(x: screen.midX, y: screen.minY + 190)
+        movePointer(lowPoint)
+        verifyBelow(lowPoint)
+        precondition(controller.radialList?.visibleRows == 1)
+        movePointer(CGPoint(x: screen.minX + 1, y: screen.minY + 1))
+        precondition(screen.insetBy(dx: -1, dy: -1).contains(panel.frame))
+        movePointer(firstPoint)
+        verifyBelow(firstPoint)
+        precondition(controller.radialList?.visibleRows == originalIDs.count)
+        print("Verified pointer tracking during the burst and after Tab, Command pinning and screen-edge clamping")
+        for index in originalIDs.indices {
+            send(.keyDown, 125, [.numericPad, .function], String(UnicodeScalar(NSDownArrowFunctionKey)!))
+            precondition(controller.selectedIndex == index)
+        }
+        movePointer(lowPoint)
+        settle()
+        verifyBelow(lowPoint)
+        let lastOffset = CGFloat(originalIDs.count - 1) * LauncherLayout.rowHeight
+        precondition(abs(controller.radialListScroll - lastOffset) <= 1,
+                     "The selected item must stay visible when the list shrinks, offset \(controller.radialListScroll)")
+        movePointer(firstPoint)
+        settle()
+        precondition(controller.selectedIndex == originalIDs.count - 1 && controller.radialListScroll <= 1)
+        print("Verified the selected row stays visible as the user moves toward and away from the Dock")
+        tab()
+        precondition(controller.showsWheel && controller.selectedIndex == originalIDs.count - 1)
+        let longText = "tran " + String(repeating: "好天气 ☀️ sunny ", count: 30)
+        replace(longText)
+        let expandedHeight = controller.inputHeight
+        precondition(controller.isRadialList && expandedHeight > LauncherLayout.inputHeight)
+        precondition(input.selectedRange().location == longText.utf16.count)
+        verifyCaretVisible()
+        let selection = (longText as NSString).range(of: "☀️ sunny")
+        input.setSelectedRange(selection)
+        tab()
+        precondition(controller.showsWheel && input.selectedRange() == selection)
+        tab()
+        precondition(controller.isRadialList && input.selectedRange() == selection)
+        replace("tran photosynthesis")
+        verifyCaretVisible()
+        precondition(controller.inputHeight < expandedHeight && !controller.isLookingUpDictionary)
+        input.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        let deadline = Date().addingTimeInterval(2)
+        while controller.isLookingUpDictionary, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        settle()
+        precondition(controller.showsDictionaryDefinition && controller.radialList?.definitionHeight == controller.translationContentHeight)
+        movePointer(CGPoint(x: screen.midX, y: screen.minY + 335))
+        precondition(controller.radialList!.definitionHeight < controller.translationContentHeight)
+        movePointer(firstPoint)
+        verifyBelow(firstPoint)
+        precondition(controller.radialList!.definitionHeight == controller.translationContentHeight)
+        precondition(controller.radialList?.items.map(\.id) == ["definition", "web-translations", "web-search"])
+        precondition(controller.radialPreviewState["readingVisible"] as? Bool == false)
+        tab()
+        precondition(controller.showsWheel && controller.radialPreviewState["readingVisible"] as? Bool == true)
+        send(.flagsChanged, 55, .command)
+        movePointer(aimPoint(controller.radialLayout.slots[1].center))
+        precondition(controller.radialAimIndex == 1 && controller.rayEndpoint != nil)
+        let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                             wheel1: -64, wheel2: 0, wheel3: 0)!
+        scroll.flags = .maskCommand
+        NSApp.sendEvent(NSEvent(cgEvent: scroll)!)
+        precondition(controller.radialIsReading && controller.rayEndpoint == nil && controller.radialAimIndex == nil)
+        precondition((controller.radialPreviewState["readingScroll"] as? CGFloat ?? 0) > 0)
+        send(.flagsChanged, 55, [])
+        precondition(controller.showsDictionaryDefinition && !controller.radialIsAiming && openedURLs() == beforeList)
+        print("Verified Command-scroll dismisses the ray and reads definitions without selecting on release")
+        movePointer(firstPoint)
+        tab()
+        precondition(controller.showsDictionaryDefinition && controller.radialPreviewState["readingVisible"] as? Bool == false)
+        replace("tran " + String(repeating: "next sentence ", count: 40))
+        precondition(controller.inputHeight == expandedHeight && controller.dictionaryDefinition == nil)
+        verifyCaretVisible()
+        controller.navigateRadial(.down)
+        controller.navigateRadial(.down)
+        precondition(controller.selectedIndex == 1 && openedURLs() == beforeList)
+        input.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        precondition(openedURLs().count == beforeList.count + 1 && openedURLs().last?.host == "www.bing.com")
+        precondition(!controller.layoutMotion.isActive && panel.contentView?.alphaValue == 1)
+        print("Verified wheel/list switching, live composition, selection, long input, inline dictionary and web translation")
+
+        controller.show()
+        precondition(controller.showsWheel && controller.radialIsFollowing)
+        if animate, let editor = controller.searchField?.currentEditor() as? NSTextView {
+            func edit(_ text: String) {
+                editor.selectAll(nil)
+                editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+            edit("tran 一次输入足够长的内容以展开输入框")
+            waitFor { motion.phase > 0.14 }
+            edit("tran 输入时继续打字，候选仍然可以变化")
+            waitFor { !motion.isActive }
+            let beforeClear = panel.frame
+            precondition(controller.isRadialList && controller.query == editor.string)
+            edit("")
+            waitFor { motion.phase < 0.84 }
+            precondition(!motion.destinationIsList && controller.isRadialList && controller.query.isEmpty)
+            precondition(panel.frame == beforeClear && controller.panelSize == beforeClear.size)
+            waitFor { !controller.isRadialList }
+            // Reverse once on each side of the hidden move.
+            send(.keyDown, 48, [], "\t")
+            waitFor { controller.isRadialList }
+            send(.keyDown, 48, [], "\t")
+            waitFor { !motion.isActive }
+            precondition(controller.showsWheel && panel.contentView?.alphaValue == 1)
+            precondition(panel.contentView?.layer?.mask == nil && controller.searchField?.currentEditor() === editor)
+            print("Verified continued typing, clearing the list and reversing during the hidden handoff")
+        }
         let other = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 100),
                              styleMask: [.titled], backing: .buffered, defer: false)
         other.isReleasedWhenClosed = false

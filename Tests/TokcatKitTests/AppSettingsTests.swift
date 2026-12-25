@@ -43,6 +43,7 @@ final class AppSettingsTests: XCTestCase {
         settings.applicationLauncherSkin = .cyber
         settings.launcherPalette = .tokyo
         settings.radialPalette = .seoul
+        settings.radialAutoExpand = false
         settings.showDesktopPet = false
         settings.pollIntervalSeconds = 7
         settings.menuBarRefreshIntervalSeconds = 2.5
@@ -56,6 +57,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(loaded.menuBarShowCatIcon)
         XCTAssertEqual(loaded.menuBarIconStyle, .lineCPU)
         XCTAssertEqual(loaded.applicationLauncherSkin, .cyber)
+        XCTAssertFalse(loaded.radialAutoExpand)
         XCTAssertFalse(loaded.showDesktopPet)
         XCTAssertEqual(loaded.menuBarCatIconPointSize, AppSettings.catIconBasePointSize * (0.5 + 0.75), accuracy: 0.001)
     }
@@ -210,6 +212,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(loaded.applicationLauncherSkin, .classic)
         XCTAssertEqual(loaded.launcherPalette, .original)
         XCTAssertEqual(loaded.radialPalette, .original)
+        XCTAssertTrue(loaded.radialAutoExpand)
         XCTAssertTrue(loaded.menuBarShowCatIcon)
         XCTAssertEqual(loaded.menuBarCatIconScale, AppSettings.defaultCatIconScale)
         XCTAssertEqual(loaded.menuBarIconStyle, .rainTokcat)

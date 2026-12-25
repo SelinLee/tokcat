@@ -1,32 +1,62 @@
 import AppKit
+import SwiftUI
 
-/// Owns and balances the process-wide cursor association, including termination.
+/// A ray may extend past the wheel. Keep it in a transparent, click-through
+/// window so the wheel and its field editor stay fixed while the cursor moves.
 @MainActor
 final class LauncherRadialPointer {
-    private(set) var isLocked = false
-    private var terminationObserver: NSObjectProtocol?
+    private var overlay: NSPanel?
+    private var host: NSHostingView<LauncherPrismaticRay>?
 
-    init() {
-        terminationObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.unlock() } }
+    func show(over wheel: NSPanel, at pointer: CGPoint, style: LauncherCyberStyle) {
+        let center = CGPoint(x: wheel.frame.midX, y: wheel.frame.midY)
+        guard hypot(pointer.x - center.x, pointer.y - center.y) > 2 else { hide(); return }
+
+        // Grow only on excursions beyond the window, with room for the glow.
+        var frame = wheel.frame.insetBy(dx: -24, dy: -24)
+        if let overlay, overlay.isVisible { frame = overlay.frame }
+        if !frame.insetBy(dx: 12, dy: 12).contains(pointer) {
+            frame = frame.union(CGRect(origin: pointer, size: .zero).insetBy(dx: -80, dy: -80))
+        }
+        let window = overlay ?? makeWindow(frame: frame.integral)
+        if window.level != wheel.level { window.level = wheel.level }
+        if window.frame != frame.integral { window.setFrame(frame.integral, display: false) }
+        let origin = CGPoint(x: center.x - window.frame.minX, y: window.frame.maxY - center.y)
+        let tip = CGPoint(x: pointer.x - window.frame.minX, y: window.frame.maxY - pointer.y)
+        let ray = LauncherPrismaticRay(origin: origin, end: tip, style: style)
+        if let host {
+            host.rootView = ray
+        } else {
+            let host = NSHostingView(rootView: ray)
+            host.sizingOptions = []
+            window.contentView = host
+            self.host = host
+        }
+        if !window.isVisible { window.order(.above, relativeTo: wheel.windowNumber) }
     }
 
-    func lock() -> Bool {
-        guard !isLocked else { return true }
-        guard CGAssociateMouseAndMouseCursorPosition(0) == .success else { return false }
-        isLocked = true
-        return true
+    private func makeWindow(frame: CGRect) -> NSPanel {
+        let window = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.hidesOnDeactivate = false
+        window.ignoresMouseEvents = true
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        overlay = window
+        return window
     }
 
-    func unlock() {
-        guard isLocked else { return }
-        CGAssociateMouseAndMouseCursorPosition(1)
-        isLocked = false
+    func hide() {
+        if overlay?.isVisible == true { overlay?.orderOut(nil) }
     }
 
-    deinit {
-        if isLocked { CGAssociateMouseAndMouseCursorPosition(1) }
-        if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }
+    #if DEBUG
+    var endpoint: CGPoint? {
+        guard let window = overlay, window.isVisible, let host else { return nil }
+        return window.convertPoint(toScreen: host.convert(host.rootView.end, to: nil))
     }
+    #endif
 }

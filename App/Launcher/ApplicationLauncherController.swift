@@ -51,10 +51,15 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     var dictionaryDefinition: String? { dictionaryContent?.entry.original }
     @Published private(set) var isLookingUpDictionary = false
     @Published private(set) var prefersWebTranslation = false
-    @Published private(set) var radialIsFollowing = true
+    @Published private(set) var radialList: LauncherRadialListLayout?
+    @Published private(set) var radialPressure: CGFloat = 0
+    var isRadialList: Bool { radialList != nil }
+    var showsWheel: Bool { skin == .radial && !isRadialList }
+    @Published private var followsPointer = true
+    @Published private var listPin: CGPoint?
+    var radialIsFollowing: Bool { skin == .radial && (isRadialList ? listPin == nil : followsPointer) }
     @Published private(set) var radialIsAiming = false
     @Published private(set) var radialIsReading = false
-    @Published private(set) var radialAimVector = CGPoint.zero
     @Published private(set) var radialAimIndex: Int?
     @Published private(set) var radialScale: CGFloat = 1
     @Published private(set) var radialInputSelection = NSRange(location: 0, length: 0)
@@ -106,8 +111,11 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     private var dictionaryGeneration = 0
     private var lastDictionaryInput: LauncherTranslationInput?
     private var radialTranslationQuery: String?
+    private var radialAutoExpand = true
+    private var radialListOverride: Bool?
     private var radialAnchor: CGPoint?
     private var radialAim = LauncherRadialAim()
+    private var aimingLayout = LauncherRadialLayout(count: 0)
     private let radialPointer = LauncherRadialPointer()
     private var radialLocalMonitor: Any?
     private var radialGlobalMonitor: Any?
@@ -117,6 +125,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     private var radialWasFollowing = true
     private var radialReadingMomentum = false
     let radialMotion = LauncherRadialMotion()
+    let layoutMotion = LauncherLayoutMotion()
+    var radialListScroll: CGFloat = 0
 
     var radialCanvas: LauncherRadialMotion.Frame { radialMotion.frame }
 
@@ -155,7 +165,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         self.revealInFinder = revealInFinder
         super.init()
         radialMotion.onSettled = { [weak self] in
-            guard let self, self.skin == .radial, self.panel?.isVisible == true else { return }
+            guard let self, self.showsWheel, self.panel?.isVisible == true else { return }
             self.setRadialFrame()
         }
     }
@@ -232,8 +242,13 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         return LauncherLayout.sectionHeaderHeight + LauncherLayout.listInset * 2
             + CGFloat(min(5, translationRequests.count)) * LauncherLayout.translationRowHeight
     }
+    var inputHeight: CGFloat { radialList?.inputHeight ?? LauncherLayout.inputHeight }
+
     var panelHeight: CGFloat {
-        guard hasQuery else { return LauncherLayout.inputHeight }
+        // Retain the outgoing rows until their edges have broken up, even
+        // when the edit that started the transition cleared the query.
+        if let radialList { return radialList.hasQuery ? radialList.panelHeight : inputHeight }
+        guard hasQuery else { return inputHeight }
         if taskSearch != nil { return LauncherLayout.chromeHeight + CGFloat(max(1, taskResults.count)) * LauncherLayout.actionHeight }
         if !fileActions.isEmpty { return LauncherLayout.chromeHeight + CGFloat(fileActions.count) * LauncherLayout.actionHeight }
         if isTranslationMode { return LauncherLayout.chromeHeight + translationContentHeight }
@@ -241,10 +256,11 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         return LauncherLayout.chromeHeight + LauncherLayout.listInset * 2 + CGFloat(results.count) * LauncherLayout.rowHeight
     }
 
-    var backdropMargins: CGSize { skin == .cyber ? LauncherLayout.cyberBackdropMargins : .zero }
+    var backdropMargins: CGSize { skin == .cyber || isRadialList ? LauncherLayout.cyberBackdropMargins : .zero }
 
     var panelSize: CGSize {
-        if skin == .radial {
+        if let radialList { return radialList.panelSize }
+        if showsWheel {
             let size = radialCanvas.size
             return CGSize(width: size.width * radialScale, height: size.height * radialScale)
         }
@@ -261,15 +277,24 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             .removeDuplicates()
             .sink { [weak self] preferences in self?.apply(preferences) }
         skinSubscription = settings
-            .map { ($0.applicationLauncherSkin, $0.applicationLauncherSkin == .radial ? $0.radialPalette : $0.launcherPalette) }
+            .map { ($0.applicationLauncherSkin, $0.applicationLauncherSkin == .radial ? $0.radialPalette : $0.launcherPalette,
+                    $0.radialAutoExpand) }
             .removeDuplicates(by: ==)
-            .sink { [weak self] skin, palette in self?.applySkin(skin, palette: palette) }
+            .sink { [weak self] skin, palette, autoExpand in
+                self?.applySkin(skin, palette: palette, autoExpand: autoExpand)
+            }
     }
 
-    private func applySkin(_ skin: LauncherSkin, palette: LauncherPalette) {
+    private func applySkin(_ skin: LauncherSkin, palette: LauncherPalette, autoExpand: Bool) {
+        let expansionChanged = radialAutoExpand != autoExpand
+        radialAutoExpand = autoExpand
         let paletteChanged = self.palette != palette
         if paletteChanged { self.palette = palette }
         guard self.skin != skin else {
+            if expansionChanged, skin == .radial {
+                radialListOverride = nil
+                resizePanel()
+            }
             if paletteChanged {
                 startBackdropSampling()
                 updateRadialDefinitionPanel()
@@ -279,13 +304,14 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         let wasRadial = self.skin == .radial
         stopRadialTracking()
         self.skin = skin
+        radialListOverride = nil
         selectedIndex = skin == .radial ? LauncherRadialLayout.inputIndex : 0
         historyRoll = nil
         panel?.hasShadow = skin == .classic
         panel?.isMovableByWindowBackground = skin != .radial
         if skin == .radial {
             radialAnchor = NSEvent.mouseLocation
-            radialIsFollowing = true
+            followsPointer = true
         } else if wasRadial {
             let visible = panel?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
             panelAnchor = positionStore.load() ?? LauncherWindowPosition(
@@ -356,7 +382,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         cancelSkydive()
         stopRadialTracking()
         radialAnchor = NSEvent.mouseLocation
-        radialIsFollowing = true
+        followsPointer = true
+        radialListOverride = nil
         presentationID += 1
         historyRoll = nil
         historyCursor = nil
@@ -543,16 +570,21 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             DispatchQueue.main.async {
                 guard let self, self.dictionaryGeneration == generation, self.dictionaryInput == input else { return }
                 let previousItems = self.radialItems
-                let selectedID = !self.radialIsFollowing && previousItems.indices.contains(self.selectedIndex)
+                let preserveSelection = self.isRadialList || (self.showsWheel && !self.radialIsFollowing)
+                let selectedID = preserveSelection && previousItems.indices.contains(self.selectedIndex)
                     ? previousItems[self.selectedIndex].id : nil
                 self.dictionaryContent = entry.map(LauncherDictionaryContent.init)
                 self.isLookingUpDictionary = false
                 let newItems = self.radialItems
-                if self.skin == .radial, previousItems.map(\.id) == newItems.map(\.id) {
+                if self.showsWheel, previousItems.map(\.id) == newItems.map(\.id) {
                     self.updateRadialDefinitionPanel()
                     return
                 }
-                if !self.radialInputSelected {
+                if selectedID == "translate" {
+                    // Keep Return on the chosen translation when apps also matched the word.
+                    self.selectedIndex = newItems.firstIndex { $0.id == "definition" || $0.id.hasPrefix("translation:") }
+                        ?? LauncherRadialLayout.inputIndex
+                } else if !self.radialInputSelected {
                     self.selectedIndex = selectedID.flatMap { id in newItems.firstIndex { $0.id == id } } ?? 0
                 }
                 self.resizePanel()
@@ -578,7 +610,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         guard dictionaryInput?.isDictionaryCandidate == true, !isLookingUpDictionary else { return }
         radialTranslationQuery = query
         updateTranslation()
-        selectedIndex = 0
+        selectedIndex = radialItems.firstIndex { $0.id == "translate" } ?? 0
         resizePanel()
     }
 
@@ -627,7 +659,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             historyDraft = query
             draftSelection = (searchField?.currentEditor() as? NSTextView)?.selectedRange()
         }
-        if skin == .radial { historyRoll = HistoryRoll(previous: query, older: older) }
+        if showsWheel { historyRoll = HistoryRoll(previous: query, older: older) }
         if next < 0 {
             historyCursor = nil
             isBrowsingHistory = false
@@ -647,23 +679,76 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         return true
     }
 
-    private func resizePanel() {
-        if skin == .radial {
+    private var shouldExpandInput: Bool {
+        radialAutoExpand && LauncherArcText.inputOverflows(query)
+    }
+
+    func toggleRadialList() {
+        guard skin == .radial, (searchField?.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+        let showList = !(layoutMotion.isActive ? layoutMotion.destinationIsList : isRadialList)
+        radialListOverride = showList == shouldExpandInput ? nil : showList
+        resizePanel()
+        if let panel, panel.isVisible, searchField?.currentEditor() == nil { focusSearchField(in: panel) }
+    }
+
+    private func resizePanel(commitLayout: Bool = false) {
+        let fill = skin == .radial && radialAutoExpand ? LauncherArcText.inputFill(query) : 0
+        let showList = skin == .radial && (radialListOverride ?? (fill > 1))
+        let layoutChanged = isRadialList != showList
+        if !commitLayout, skin == .radial, let panel, panel.isVisible, radialLocalMonitor != nil,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let apply: () -> Void = { [weak self] in self?.resizePanel(commitLayout: true) }
+            if layoutMotion.isActive {
+                if layoutChanged || showList != layoutMotion.destinationIsList || radialMotion.isPaused {
+                    layoutMotion.redirect(toList: showList, apply: apply)
+                    return
+                }
+            } else if layoutChanged {
+                cancelRadialAim(ignoreUntilRelease: true)
+                historyRoll = nil
+                radialMotion.pause()
+                layoutMotion.start(self, panel: panel, toList: showList, apply: apply)
+                return
+            }
+        }
+        let pressure = !showList && radialListOverride == nil ? LauncherRingPressure.amount(fill) : 0
+        if radialPressure != pressure { radialPressure = pressure }
+        if layoutChanged {
+            cancelRadialAim(ignoreUntilRelease: true)
+            historyRoll = nil
+            radialListScroll = 0
+            listPin = nil
+            if showList {
+                radialMotion.finishImmediately()
+                hideRadialDefinitionPanel()
+                followsPointer = true
+            }
+        }
+        if showList {
+            radialList = makeRadialList()
+        } else if layoutChanged {
+            radialList = nil
+        }
+        if showsWheel {
             let items = radialItems
             let layout = LauncherRadialLayout(weights: items.map(\.weight))
-            radialMotion.update(items: items, layout: layout, animated: panel?.isVisible == true, screen: panel?.screen)
+            radialMotion.update(items: items, layout: layout,
+                                animated: !layoutChanged && !layoutMotion.isActive && panel?.isVisible == true,
+                                screen: panel?.screen)
         }
         guard let panel, panel.isVisible else { return }
         updatePanelMouseHandling()
-        if skin == .radial {
+        if showsWheel {
             // A changed query invalidates a pending release-to-select gesture.
             cancelRadialAim(ignoreUntilRelease: true)
             setRadialFrame()
-            return
+        } else if isRadialList {
+            setRadialListFrame(at: listPin ?? pointerLocation)
+        } else {
+            let anchor = panelAnchor ?? contentAnchor(in: panel.frame)
+            setPanelFrame(panelFrame(anchoredAt: anchor))
+            panel.invalidateShadow()
         }
-        let anchor = panelAnchor ?? contentAnchor(in: panel.frame)
-        setPanelFrame(panelFrame(anchoredAt: anchor))
-        panel.invalidateShadow()
     }
 
     // Store the position of the content, independent of the skin's transparent margins.
@@ -680,7 +765,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     private func setPanelFrame(_ frame: NSRect) {
         isAdjustingFrame = true
         defer { isAdjustingFrame = false }
-        panel?.setFrame(frame, display: true)
+        let hidden = layoutMotion.isActive && panel?.contentView?.alphaValue == 0
+        panel?.setFrame(frame, display: !hidden)
     }
 
     func icon(for application: LauncherApplication) -> NSImage {
@@ -937,6 +1023,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         historyCursor = nil
         isBrowsingHistory = false
         query = text
+        if text.isEmpty { radialListOverride = nil }
         launchError = nil
         updateResults()
     }
@@ -947,6 +1034,10 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         if skin == .radial {
             let modifiers = NSApp.currentEvent?.modifierFlags.intersection([.command, .option, .shift]) ?? []
             if modifiers.isEmpty {
+                if command == #selector(NSResponder.insertTab(_:)) {
+                    toggleRadialList()
+                    return true
+                }
                 let direction: LauncherRadialLayout.Direction?
                 switch command {
                 case #selector(NSResponder.moveLeft(_:)): direction = .left
@@ -956,6 +1047,10 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
                 default: direction = nil
                 }
                 if let direction {
+                    if isRadialList, direction == .left || direction == .right {
+                        selectedIndex = LauncherRadialLayout.inputIndex
+                        return false
+                    }
                     if radialInputSelected {
                         if direction == .left || direction == .right { return false }
                         if recallHistory(older: direction == .up) { return true }
@@ -1010,6 +1105,14 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     }
 
     #if DEBUG
+    var previewPointer: CGPoint?
+    var rayEndpoint: CGPoint? { radialPointer.endpoint }
+    var radialAimVector: CGPoint { radialIsAiming && !radialIsReading ? radialAim.vector : .zero }
+    var previewRayEnd: CGPoint? {
+        guard radialIsAiming, panel == nil, !radialIsReading else { return nil }
+        return CGPoint(x: radialCanvas.center.x + radialAim.vector.x, y: radialCanvas.center.y + radialAim.vector.y)
+    }
+
     var radialPreviewState: [String: Any] {
         let frame = panel?.frame ?? .zero
         let readingFrame = dictionaryPanel?.frame ?? .zero
@@ -1025,7 +1128,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         }
         if let content = panel?.contentView { visit(content) }
         return ["pid": ProcessInfo.processInfo.processIdentifier, "effects": effects,
-                "reflowing": radialMotion.isAnimating,
+                "reflowing": radialMotion.isAnimating, "switchingLayout": layoutMotion.isActive,
+                "listProgress": layoutMotion.phase,
                 "liquidFlow": radialCanvas.flow, "liquidBridges": radialCanvas.bridges.count,
                 "presentation": radialCanvas.entries.map { entry in ["id": entry.id,
                     "x": entry.pose.center.x, "y": entry.pose.center.y,
@@ -1043,10 +1147,10 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
                 "translationMode": isTranslationMode,
                 "itemIDs": radialItems.map(\.id), "itemTitles": radialItems.map(\.title),
                 "visible": panel?.isVisible == true, "following": radialIsFollowing,
-                "aiming": radialIsAiming, "pointerLocked": radialPointer.isLocked,
+                "aiming": radialIsAiming, "pointerLocked": false,
                 "selected": selectedIndex, "aimIndex": radialAimIndex ?? -1,
                 "vectorX": radialAimVector.x, "vectorY": radialAimVector.y,
-                "query": query, "items": radialItems.count, "scale": radialScale,
+                "query": query, "items": radialItems.count, "scale": radialScale, "list": isRadialList,
                 "frame": ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height],
                 "editorExists": editor != nil, "editorText": editor?.string ?? "",
                 "inputSelection": radialInputSelection.location]
@@ -1057,7 +1161,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         scanGeneration += 1
         lastScan = Date()
         isIndexing = false
-        applySkin(skin, palette: palette)
+        applySkin(skin, palette: palette, autoExpand: radialAutoExpand)
         index = ApplicationSearchIndex(applications: applications)
         self.query = query
         historyRoll = nil
@@ -1068,30 +1172,90 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
 }
 
 extension ApplicationLauncherController {
+    var pointerLocation: CGPoint {
+        #if DEBUG
+        if let previewPointer { return previewPointer }
+        #endif
+        return NSEvent.mouseLocation
+    }
+
     private func updatePanelMouseHandling() {
         // The empty wheel follows the pointer. Let clicks reach the window under its clear center.
-        panel?.ignoresMouseEvents = skin == .radial && radialIsFollowing && !hasQuery
+        panel?.ignoresMouseEvents = showsWheel && radialIsFollowing && !hasQuery
+    }
+
+    private func makeRadialList() -> LauncherRadialListLayout {
+        LauncherRadialListLayout(query: query, items: radialItems,
+                                 definition: showsDictionaryDefinition ? dictionaryContent : nil)
+    }
+
+    // The exact landing edges must be known before any grain leaves the rim.
+    // Use the live placement rules without moving or reparenting the editor.
+    func burstEndpoint(list: Bool, panelFrame: CGRect) -> LauncherLayoutBurst.Endpoint {
+        if list == isRadialList {
+            if let radialList { return .init(frame: panelFrame, list: radialList, scroll: radialListScroll) }
+            return .init(frame: panelFrame, canvas: radialCanvas, pressure: radialPressure)
+        }
+        let pointer = pointerLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? panel?.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? panelFrame
+        if list {
+            let layout = makeRadialList().fitted(below: pointer, in: visible)
+            let frame = LauncherRadialListLayout.frame(below: pointer, size: layout.panelSize, in: visible)
+            let scroll = CGFloat(max(0, selectedIndex + 1 - layout.visibleRows)) * LauncherLayout.rowHeight
+            return .init(frame: frame, list: layout, scroll: scroll)
+        }
+        let items = radialItems
+        let canvas = LauncherRadialMotion.settledFrame(items: items, layout: .init(weights: items.map(\.weight)))
+        let fill = radialAutoExpand && radialListOverride == nil ? LauncherArcText.inputFill(query) : 0
+        return .init(frame: wheelFrame(canvas: canvas, anchor: pointer, visible: visible),
+                     canvas: canvas, pressure: LauncherRingPressure.amount(fill))
+    }
+
+    private func setRadialListFrame(at pointer: CGPoint) {
+        guard let panel, let list = radialList else { return }
+        let screen = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? panel.screen ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else { return }
+        let fitted = list.fitted(below: pointer, in: visible)
+        let resized = fitted.visibleRows != list.visibleRows || fitted.definitionHeight != list.definitionHeight
+        if resized { radialList = fitted }
+        let frame = LauncherRadialListLayout.frame(below: pointer, size: panelSize, in: visible)
+        guard panel.frame != frame else { return }
+        if panel.frame.size == frame.size {
+            panel.setFrameOrigin(frame.origin)
+        } else {
+            setPanelFrame(frame)
+        }
+        layoutMotion.followPanel(to: panel.frame, isList: true)
+    }
+
+    private func wheelFrame(canvas: LauncherRadialMotion.Frame, anchor: CGPoint, visible: CGRect) -> CGRect {
+        let scale = min(1, (visible.width - 24) / canvas.size.width, (visible.height - 24) / canvas.size.height)
+        let size = CGSize(width: canvas.size.width * scale, height: canvas.size.height * scale)
+        let origin = CGPoint(x: min(max(anchor.x - size.width / 2, visible.minX + 12), visible.maxX - size.width - 12),
+                             y: min(max(anchor.y - canvas.extent * scale, visible.minY + 12), visible.maxY - size.height - 12))
+        return CGRect(origin: origin, size: size)
     }
 
     private func setRadialFrame() {
         guard let panel else { return }
-        let anchor = radialIsFollowing ? NSEvent.mouseLocation : (radialAnchor ?? NSEvent.mouseLocation)
+        let anchor = radialIsFollowing ? pointerLocation : (radialAnchor ?? pointerLocation)
         let screen = NSScreen.screens.first { NSMouseInRect(anchor, $0.frame, false) } ?? panel.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         let canvas = radialCanvas
-        let scale = min(1, (visible.width - 24) / canvas.size.width, (visible.height - 24) / canvas.size.height)
+        let frame = wheelFrame(canvas: canvas, anchor: anchor, visible: visible)
+        let scale = frame.width / canvas.size.width
         if radialScale != scale { radialScale = scale }
-        let size = CGSize(width: canvas.size.width * scale, height: canvas.size.height * scale)
-        let origin = CGPoint(x: min(max(anchor.x - size.width / 2, visible.minX + 12), visible.maxX - size.width - 12),
-                             y: min(max(anchor.y - canvas.extent * scale, visible.minY + 12), visible.maxY - size.height - 12))
-        let frame = CGRect(origin: origin, size: size)
-        if panel.frame != frame { setPanelFrame(frame) }
-        radialAnchor = CGPoint(x: origin.x + canvas.center.x * scale, y: origin.y + canvas.extent * scale)
+        if panel.frame != frame {
+            setPanelFrame(frame)
+            layoutMotion.followPanel(to: panel.frame, isList: false)
+        }
+        radialAnchor = CGPoint(x: frame.midX, y: frame.midY)
         updateRadialDefinitionPanel()
     }
 
     private func radialBackdropSampleRect(in panel: NSWindow) -> CGRect? {
-        guard skin == .radial else { return nil }
+        guard showsWheel else { return nil }
         let center = radialCanvas.center
         return CGRect(x: panel.frame.minX + (center.x - 80) * radialScale,
                       y: panel.frame.maxY - (center.y + LauncherRadialLayout.inputCenter.y + 10) * radialScale,
@@ -1118,6 +1282,8 @@ extension ApplicationLauncherController {
     }
 
     private func stopRadialTracking() {
+        layoutMotion.finish(commit: false)
+        if listPin != nil { listPin = nil }
         cancelRadialAim(ignoreUntilRelease: false)
         radialMotion.finishImmediately()
         hideRadialDefinitionPanel()
@@ -1136,6 +1302,21 @@ extension ApplicationLauncherController {
         switch event.type {
         case .flagsChanged:
             let command = event.modifierFlags.contains(.command)
+            if layoutMotion.isActive && command && layoutMotion.destinationIsList != isRadialList {
+                layoutMotion.finish()
+            }
+            if isRadialList {
+                // Leave Command shortcuts and text editing with the native field.
+                // Holding the key simply lets the pointer enter the moving list.
+                if command && listPin == nil {
+                    listPin = pointerLocation
+                } else if !command, listPin != nil {
+                    listPin = nil
+                    setRadialListFrame(at: pointerLocation)
+                }
+                radialIgnoreCommand = command
+                return event
+            }
             let other = !event.modifierFlags.intersection([.option, .control, .shift]).isEmpty
             if !command {
                 if radialIsAiming { finishRadialAim(commit: true) }
@@ -1150,14 +1331,18 @@ extension ApplicationLauncherController {
             guard (event.window ?? NSApp.keyWindow) === panel else { return event }
             let isComposing = (searchField?.currentEditor() as? NSTextView)?.hasMarkedText() == true
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 48, modifiers.isEmpty, !isComposing {
+                if !event.isARepeat { toggleRadialList() }
+                return nil
+            }
             // Route ⌘-arrows before the field editor, keeping ⌘←/→ for editing the input.
             if modifiers == .command, !isComposing {
                 let direction: LauncherRadialLayout.Direction?
                 switch event.keyCode {
                 case 126: direction = .up
                 case 125: direction = .down
-                case 123 where !radialInputSelected: direction = .left
-                case 124 where !radialInputSelected: direction = .right
+                case 123 where showsWheel && !radialInputSelected: direction = .left
+                case 124 where showsWheel && !radialInputSelected: direction = .right
                 default: direction = nil
                 }
                 if let direction {
@@ -1187,13 +1372,19 @@ extension ApplicationLauncherController {
                 cancelRadialAim(ignoreUntilRelease: true)
             }
         case .leftMouseDown:
+            layoutMotion.finish()
             // Clicking a control in another tokcat window need not change the key window.
             guard event.window === panel else {
                 if let window = event.window, window !== dictionaryPanel { dismiss() }
                 return event
             }
             if radialIsAiming { finishRadialAim(commit: true); return nil }
+            if isRadialList, let field = searchField,
+               field.bounds.contains(field.convert(event.locationInWindow, from: nil)) {
+                selectedIndex = LauncherRadialLayout.inputIndex
+            }
         case .scrollWheel:
+            layoutMotion.finish()
             if handleRadialReadingScroll(event) { return nil }
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             handleRadialMotion(event)
@@ -1225,7 +1416,7 @@ extension ApplicationLauncherController {
         radialAim.cancel()
         radialIsReading = true
         radialReadingMomentum = true
-        radialAimVector = .zero
+        radialPointer.hide()
         radialAimIndex = nil
         dictionaryPanel?.scroll(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 18))
         if event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
@@ -1236,13 +1427,18 @@ extension ApplicationLauncherController {
 
     private func handleRadialMotion(_ event: NSEvent) {
         guard skin == .radial, let panel, panel.isVisible else { return }
+        if isRadialList {
+            if radialIsFollowing, event.type == .mouseMoved {
+                setRadialListFrame(at: pointerLocation)
+            }
+            return
+        }
         if radialIsAiming {
-            moveRadialAim(dx: event.deltaX * 1.6 / radialScale, dy: event.deltaY * 1.6 / radialScale)
+            updateRadialAim()
         } else if radialIsFollowing {
             setRadialFrame()
-        } else if let anchor = radialAnchor {
-            let mouse = NSEvent.mouseLocation
-            let point = CGPoint(x: (mouse.x - anchor.x) / radialScale, y: (anchor.y - mouse.y) / radialScale)
+        } else {
+            let point = LauncherRadialAim.vector(to: pointerLocation, in: panel.frame, scale: radialScale)
             if point.y < 0, abs(hypot(point.x, point.y) - LauncherRadialLayout.inputRadius) <= LauncherRadialLayout.inputThickness / 2 {
                 selectRadialHover(LauncherRadialLayout.inputIndex)
             } else if let id = radialMotion.hitTest(point), let index = radialItems.firstIndex(where: { $0.id == id }) {
@@ -1252,61 +1448,84 @@ extension ApplicationLauncherController {
     }
 
     @discardableResult
-    func beginRadialAim(capturePointer: Bool = true) -> Bool {
-        guard skin == .radial,
+    func beginRadialAim() -> Bool {
+        layoutMotion.finish()
+        guard showsWheel,
               (searchField?.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return false }
-        guard !capturePointer || radialPointer.lock() else {
-            launchError = "无法锁定鼠标，可使用方向键选择。"
-            return false
-        }
-        // A deliberate aiming gesture settles the reflow before locking a ray
-        // target, so release always executes the sector under the light.
-        if radialMotion.isAnimating {
-            radialMotion.finishImmediately()
-            setRadialFrame()
-        }
+        // Freeze the actual, possibly screen-clamped wheel. The system cursor
+        // keeps its native speed and remains free to travel outside the panel.
+        if radialMotion.isAnimating { radialMotion.finishImmediately() }
+        if panel?.isVisible == true { setRadialFrame() }
         radialWasFollowing = radialIsFollowing
-        radialIsFollowing = false
-        radialAim.begin()
+        followsPointer = false
+        aimingLayout = radialLayout
+        let point = panel.map { LauncherRadialAim.vector(to: pointerLocation, in: $0.frame, scale: radialScale) }
+        radialAim.begin(at: point ?? .zero)
         radialIsAiming = true
-        radialAimVector = .zero
         radialAimIndex = nil
+        updateRadialAim()
         return true
     }
 
-    func moveRadialAim(dx: CGFloat, dy: CGFloat) {
+    private func updateRadialAim() {
+        guard radialIsAiming, !radialIsReading, let panel else { return }
+        let pointer = pointerLocation
+        let vector = LauncherRadialAim.vector(to: pointer, in: panel.frame, scale: radialScale)
+        pointRadialAim(at: vector)
+        let light = cyberBackdropIsLight ?? (panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .darkAqua)
+        radialPointer.show(over: panel, at: pointer, style: .init(lightBackdrop: light, palette: palette))
+    }
+
+    func pointRadialAim(at vector: CGPoint) {
         guard radialIsAiming, !radialIsReading else { return }
-        radialAim.move(dx: dx, dy: dy, limit: radialLayout.outerRadius + 16)
-        radialAimVector = radialAim.vector
-        radialAimIndex = radialAim.target(in: radialLayout)
+        radialAim.point(at: vector)
+        let index = radialAim.target(in: aimingLayout)
+        if radialAimIndex != index { radialAimIndex = index }
     }
 
     func finishRadialAim(commit: Bool) {
         guard radialIsAiming else { return }
-        if !commit { radialAim.cancel() }
-        let selected = radialAim.end(in: radialLayout)
-        radialPointer.unlock()
+        if !commit {
+            radialAim.cancel()
+        } else if !radialIsReading, let panel {
+            // A release can arrive before the last coalesced mouseMoved.
+            radialAim.point(at: LauncherRadialAim.vector(to: pointerLocation, in: panel.frame, scale: radialScale))
+        }
+        let selected = radialAim.end(in: aimingLayout)
+        radialPointer.hide()
         radialIsAiming = false
         radialIsReading = false
-        radialAimVector = .zero
         radialAimIndex = nil
-        radialIsFollowing = radialWasFollowing
+        followsPointer = radialWasFollowing
         if let selected {
             selectedIndex = selected
             performRadialItem(at: selected)
         }
+        if commit, showsWheel, radialIsFollowing, panel?.isVisible == true { setRadialFrame() }
     }
 
     private func cancelRadialAim(ignoreUntilRelease: Bool) {
         let wasAiming = radialIsAiming
         finishRadialAim(commit: false)
-        radialPointer.unlock()
         if ignoreUntilRelease, wasAiming { radialIgnoreCommand = true }
     }
 
     func navigateRadial(_ direction: LauncherRadialLayout.Direction) {
+        if layoutMotion.isActive && layoutMotion.destinationIsList != isRadialList { layoutMotion.finish() }
         cancelRadialAim(ignoreUntilRelease: true)
-        radialIsFollowing = false
+        if let radialList {
+            switch direction {
+            case .down: selectedIndex = min(selectedIndex + 1, radialList.items.count - 1)
+            case .up:
+                // Command-Up bypasses history even if the recalled query expanded.
+                if radialInputSelected {
+                    if !radialList.items.isEmpty { selectedIndex = 0 }
+                } else { selectedIndex -= 1 }
+            case .left, .right: break
+            }
+            return
+        }
+        followsPointer = false
         updatePanelMouseHandling()
         let positions = Dictionary(uniqueKeysWithValues: radialCanvas.entries.compactMap { entry -> (Int, CGPoint)? in
             guard !entry.isDeparting, let index = radialItems.firstIndex(where: { $0.id == entry.id }) else { return nil }
@@ -1327,7 +1546,7 @@ extension ApplicationLauncherController {
     }
 
     private func updateRadialDefinitionPanel() {
-        guard skin == .radial, let panel, panel.isVisible, showsDictionaryDefinition,
+        guard showsWheel, let panel, panel.isVisible, showsDictionaryDefinition,
               let dictionaryContent else { hideRadialDefinitionPanel(); return }
         let reading = dictionaryPanel ?? LauncherDictionaryPanel()
         dictionaryPanel = reading
@@ -1356,6 +1575,7 @@ extension ApplicationLauncherController {
         guard let dictionaryPanel else { return }
         dictionaryPanel.orderOut(nil)
         dictionaryPanel.parent?.removeChildWindow(dictionaryPanel)
+        dictionaryPanel.alphaValue = 1
     }
 }
 

@@ -54,7 +54,7 @@ final class LauncherRadialMotion: ObservableObject {
     private let duration: TimeInterval = 0.96
     private let fadeDuration: CGFloat = 0.46
 
-    func update(items: [LauncherRadialItem], layout: LauncherRadialLayout, animated: Bool, screen: NSScreen? = nil) {
+    static func settledFrame(items: [LauncherRadialItem], layout: LauncherRadialLayout) -> Frame {
         let entries = layout.slots.map { slot in
             Entry(item: items[slot.index], ring: slot.ring, pose: Pose(radius: slot.radius, angle: slot.angle, span: slot.span))
         }
@@ -65,7 +65,12 @@ final class LauncherRadialMotion: ObservableObject {
                 radius: LauncherRadialLayout.resultRadius + CGFloat(ring) * LauncherRadialLayout.ringSpacing,
                 angle: (angles.lowerBound + angles.upperBound) / 2, span: angles.upperBound - angles.lowerBound))
         }
-        let next = Frame(entries: entries, bands: bands, extent: layout.diameter / 2)
+        return Frame(entries: entries, bands: bands, extent: layout.diameter / 2)
+    }
+
+    func update(items: [LauncherRadialItem], layout: LauncherRadialLayout, animated: Bool, screen: NSScreen? = nil) {
+        let next = Self.settledFrame(items: items, layout: layout)
+        let entries = next.entries, bands = next.bands
         let sameGeometry = entries.map(\.id) == destination.entries.map(\.id)
             && entries.map(\.pose) == destination.entries.map(\.pose)
         destination = next
@@ -73,7 +78,7 @@ final class LauncherRadialMotion: ObservableObject {
             finishImmediately()
             return
         }
-        if sameGeometry {
+        if sameGeometry && !isPaused {
             // Loading text or a query's detail can change without moving a bubble.
             let current = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.item) })
             frame.entries = frame.entries.map { entry in
@@ -114,27 +119,38 @@ final class LauncherRadialMotion: ObservableObject {
         started = ProcessInfo.processInfo.systemUptime
         // A new keystroke changes the destination, not the refresh cadence.
         guard frameClock == nil else { return }
+        frameClock = Self.displayClock(screen: screen) { [weak self] in self?.advance() }
+    }
+
+    static func displayClock(screen: NSScreen?, highRefresh: Bool = false,
+                             tick: @escaping @MainActor () -> Void) -> AnyCancellable {
         if #available(macOS 14, *), let screen = screen ?? NSScreen.main {
-            let target = FrameTarget()
-            target.motion = self
+            let target = FrameTarget(tick)
             let link = screen.displayLink(target: target, selector: #selector(FrameTarget.tick))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            let rate: Float = highRefresh ? Float(max(60, screen.maximumFramesPerSecond)) : 60
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: rate, preferred: rate)
             link.add(to: .main, forMode: .common)
-            frameClock = AnyCancellable { link.invalidate() }
+            return AnyCancellable { link.invalidate() }
         } else {
-            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.advance() }
+            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in
+                MainActor.assumeIsolated { tick() }
             }
             RunLoop.main.add(timer, forMode: .common)
-            frameClock = AnyCancellable { timer.invalidate() }
+            return AnyCancellable { timer.invalidate() }
         }
     }
 
     // CADisplayLink retains its target until invalidation.
     @MainActor private final class FrameTarget: NSObject {
-        weak var motion: LauncherRadialMotion?
-        @objc func tick() { motion?.advance() }
+        let action: @MainActor () -> Void
+        init(_ action: @escaping @MainActor () -> Void) { self.action = action }
+        @objc func tick() { action() }
     }
+
+    // Freeze the presentation pose, including partly dissolved old entries.
+    // If Tab reverses before the swap, update() resumes from this exact pose.
+    var isPaused: Bool { isAnimating && frameClock == nil }
+    func pause() { frameClock = nil }
 
     func finishImmediately() {
         frameClock = nil

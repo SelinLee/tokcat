@@ -1,8 +1,31 @@
 import AppKit
 import SwiftUI
+import TokcatKit
 
 /// Compose grapheme clusters on a true circular baseline, including CJK and emoji.
 struct LauncherArcText: View, Equatable {
+    static let inputSpan: CGFloat = .pi * 0.76
+    static let inputFont = NSFont.monospacedSystemFont(ofSize: 18, weight: .medium)
+
+    // Use exactly the advances drawn by Canvas. Stop at the first clipped
+    // grapheme so pasting a long passage doesn't require laying it all out.
+    static func inputFill(_ text: String) -> CGFloat {
+        let available = inputSpan * LauncherRadialLayout.inputRadius
+        var width: CGFloat = 0
+        for character in text {
+            if character.isNewline { return 2 }
+            width += advance(of: String(character), font: inputFont)
+            if width > available { break }
+        }
+        return width / available
+    }
+
+    static func inputOverflows(_ text: String) -> Bool { inputFill(text) > 1 }
+
+    static func advance(of string: String, font: NSFont) -> CGFloat {
+        max(2, (string as NSString).size(withAttributes: [.font: font]).width + 0.35)
+    }
+
     let text: String
     let center: CGPoint
     let radius: CGFloat
@@ -116,7 +139,7 @@ struct LauncherArcText: View, Equatable {
             let string = String(character)
             let count = string.utf16.count
             defer { offset += count }
-            return Glyph(text: string, advance: max(2, (string as NSString).size(withAttributes: [.font: font]).width + 0.35),
+            return Glyph(text: string, advance: Self.advance(of: string, font: font),
                          range: NSRange(location: offset, length: count))
         }
     }

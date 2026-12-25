@@ -162,6 +162,36 @@ final class LauncherRadialTests: XCTestCase {
         XCTAssertEqual(hypot(aim.vector.x, aim.vector.y), 400, accuracy: 0.01)
     }
 
+    func testAbsoluteAimTracksHotspotAcrossRingsAndOutsideTheWheel() {
+        let frame = CGRect(x: -800, y: 84, width: 280, height: 280)
+        let layout = LauncherRadialLayout(count: 7)
+        var aim = LauncherRadialAim()
+        aim.begin()
+        for scale: CGFloat in [1, 0.625] {
+            for offset in [CGPoint(x: 0, y: 39), CGPoint(x: 20.5, y: -136.25),
+                           CGPoint(x: 515, y: -350), CGPoint(x: 0, y: 76), .zero] {
+                let pointer = CGPoint(x: frame.midX + offset.x * scale, y: frame.midY - offset.y * scale)
+                aim.point(at: LauncherRadialAim.vector(to: pointer, in: frame, scale: scale))
+                XCTAssertEqual(aim.vector, offset)
+                XCTAssertEqual(aim.target(in: layout), layout.hitTest(offset, aiming: true))
+            }
+        }
+        XCTAssertNil(aim.end(in: layout))
+    }
+
+    func testCommandTapWhenClampedOverAResultDoesNotExecute() {
+        let layout = LauncherRadialLayout(count: 4)
+        var aim = LauncherRadialAim()
+        aim.begin(at: layout.slots[0].center)
+        aim.point(at: CGPoint(x: 1, y: 77))
+        XCTAssertNil(aim.target(in: layout))
+        XCTAssertNil(aim.end(in: layout))
+        aim.begin(at: layout.slots[0].center)
+        aim.point(at: layout.slots[1].center)
+        XCTAssertEqual(aim.end(in: layout), 1)
+        XCTAssertNil(aim.end(in: layout))
+    }
+
     func testInvalidWeightsStillProduceFiniteReadableArcs() {
         let layout = LauncherRadialLayout(weights: [.nan, .infinity, -5, 0, 1e12, 0.001])
         for slot in layout.slots {

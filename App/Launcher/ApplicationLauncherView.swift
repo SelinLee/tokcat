@@ -8,7 +8,7 @@ struct ApplicationLauncherView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    private var isCyber: Bool { controller.skin == .cyber }
+    private var isCyber: Bool { controller.skin.usesCyberAppearance }
     private var styled: Bool { isCyber || controller.palette != .original }
     private var cyberStyle: LauncherCyberStyle {
         LauncherCyberStyle(lightBackdrop: (reduceTransparency ? nil : controller.cyberBackdropIsLight) ?? (colorScheme == .light),
@@ -17,61 +17,100 @@ struct ApplicationLauncherView: View {
     private var accent: Color { styled ? cyberStyle.accent : MonitorTheme.accent }
     private var secondaryText: Color { styled ? cyberStyle.secondaryText : MonitorTheme.secondaryText }
 
-    @ViewBuilder var body: some View {
-        if controller.skin == .radial {
-            LauncherRadialView(controller: controller, style: cyberStyle)
-        } else {
-            linearContent
+    var body: some View {
+        let arc = controller.showsWheel
+        ZStack {
+            if arc {
+                LauncherRadialView(controller: controller, style: cyberStyle)
+            } else {
+                linearContent
+            }
+        }
+        // Keep one native field and field editor mounted across both layouts.
+        // Replacing either would commit marked text or discard the selection.
+        .overlay(alignment: arc ? .center : .top) {
+            inputBar
+                .frame(width: arc ? 166 * controller.radialScale : LauncherLayout.width)
+                .offset(y: arc ? LauncherRadialLayout.inputCenter.y * controller.radialScale : controller.backdropMargins.height)
+                .allowsHitTesting(!arc)
+        }
+    }
+
+    private var inputBar: some View {
+        let arc = controller.showsWheel
+        return HStack(spacing: LauncherLayout.inputSpacing) {
+            if !arc {
+                Image(systemName: isCyber ? "waveform" : "magnifyingglass")
+                    .font(.system(size: 20, weight: isCyber ? .semibold : .regular))
+                    .foregroundStyle(accent)
+                    .shadow(color: isCyber ? accent.opacity(0.7) : .clear, radius: 5)
+                    .frame(width: LauncherLayout.inputIconWidth, height: 30)
+                    .overlay { if !controller.isRadialList { LauncherDragRegion() } }
+                    .help(controller.isRadialList ? "按住 ⌘ 暂时固定横排" : "拖动以移动运行框")
+            }
+            LauncherSearchField(controller: controller, query: controller.query, cyberStyle: styled ? cyberStyle : nil, compact: arc)
+                .frame(height: controller.radialList?.textHeight ?? 30)
+            if controller.isRadialList {
+                Button(action: controller.toggleRadialList) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "circle.dotted")
+                        Text("轮盘")
+                        Text("Tab").font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .padding(.horizontal, 4).padding(.vertical, 2)
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(accent.opacity(0.45)))
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(accent).fixedSize()
+                    .padding(.vertical, 6).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .frame(width: LauncherLayout.wheelButtonWidth)
+                    .accessibilityLabel("切回轮盘").help("切回轮盘 (Tab)")
+            } else if controller.skin == .cyber {
+                Text("ESC")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .tracking(1.5)
+                    .foregroundStyle(cyberStyle.secondaryAccent)
+                    .opacity(controller.hasQuery ? 0 : 1)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, arc ? 0 : LauncherLayout.horizontalPadding)
+        .frame(height: controller.inputHeight)
+        .background {
+            if controller.isRadialList {
+                listBox(accent, selected: controller.radialInputSelected)
+                    .padding(.horizontal, LauncherLayout.listBoxInset).padding(.vertical, LauncherLayout.listHeaderInset)
+            }
+            if !arc && !controller.isRadialList { LauncherDragRegion() }
+        }
+        .overlay(alignment: .topLeading) {
+            if controller.skin == .cyber {
+                Text("TOKCAT // LINK")
+                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                    .tracking(1.6)
+                    .foregroundStyle(cyberStyle.secondaryAccent)
+                    .padding(.leading, LauncherLayout.horizontalPadding + 34)
+                    .padding(.top, 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if !arc && isCyber && !controller.hasQuery { cyberSignalLine.offset(y: -4) }
         }
     }
 
     private var linearContent: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: isCyber ? "waveform" : "magnifyingglass")
-                    .font(.system(size: 20, weight: isCyber ? .semibold : .regular))
-                    .foregroundStyle(accent)
-                    .shadow(color: isCyber ? accent.opacity(0.7) : .clear, radius: 5)
-                    .frame(width: 24, height: 30)
-                    .overlay(LauncherDragRegion())
-                    .help("拖动以移动运行框")
-                LauncherSearchField(controller: controller, query: controller.query, cyberStyle: styled ? cyberStyle : nil)
-                    .frame(height: 30)
-                if isCyber {
-                    Text("ESC")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .tracking(1.5)
-                        .foregroundStyle(cyberStyle.secondaryAccent)
-                        .opacity(controller.hasQuery ? 0 : 1)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, LauncherLayout.horizontalPadding)
-            .frame(height: LauncherLayout.inputHeight)
-            .background(LauncherDragRegion())
-            .overlay(alignment: .topLeading) {
-                if isCyber {
-                    Text("TOKCAT // LINK")
-                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                        .tracking(1.6)
-                        .foregroundStyle(cyberStyle.secondaryAccent)
-                        .padding(.leading, LauncherLayout.horizontalPadding + 34)
-                        .padding(.top, 2)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .overlay(alignment: .bottomLeading) {
-                if isCyber && !controller.hasQuery {
-                    cyberSignalLine.offset(y: -4)
-                }
-            }
-
-            if controller.hasQuery {
-                if isCyber { cyberSignalLine.frame(height: 1) }
+            Color.clear.frame(height: controller.inputHeight)
+            if controller.radialList?.hasQuery ?? controller.hasQuery {
+                if controller.isRadialList { Color.clear.frame(height: 1) }
+                else if isCyber { cyberSignalLine.frame(height: 1) }
                 else { Rectangle().fill(MonitorTheme.frameStroke).frame(height: 1) }
 
-                if let search = controller.taskSearch {
+                if let layout = controller.radialList {
+                    radialList(layout)
+                } else if let search = controller.taskSearch {
                     if controller.taskResults.isEmpty {
                         Text(search.pendingOnly ? "暂无匹配的待处理任务" : "没有匹配的本机任务")
                             .font(.callout).foregroundStyle(secondaryText)
@@ -152,8 +191,21 @@ struct ApplicationLauncherView: View {
                             .tracking(isCyber ? 1.6 : 0)
                             .foregroundStyle(isCyber ? accent : secondaryText)
                         Spacer()
-                        if controller.isBrowsingHistory { Text("↑ ↓ 历史") }
-                        else if controller.taskResults.count > 1 || controller.fileActions.count > 1 || !controller.translationRequests.isEmpty || !controller.results.isEmpty { Text("↑ ↓ 选择") }
+                        if controller.isRadialList {
+                            Text(controller.radialIsFollowing ? "按住 ⌘ 固定" : "松开 ⌘ 继续跟随")
+                                .padding(.trailing, 6)
+                        }
+                        if let list = controller.radialList, list.items.count > list.visibleRows {
+                            Text("\(list.items.count) 项").monospacedDigit().padding(.trailing, 6)
+                        }
+                        if controller.isBrowsingHistory && (!controller.isRadialList || controller.radialInputSelected) {
+                            Text("↑ ↓ 历史")
+                        } else if let list = controller.radialList {
+                            if list.items.count > 1 { Text("↑ ↓ 选择") }
+                        } else if controller.taskResults.count > 1 || controller.fileActions.count > 1 ||
+                                    !controller.translationRequests.isEmpty || !controller.results.isEmpty {
+                            Text("↑ ↓ 选择")
+                        }
                         Text(footerAction)
                     }
                 }
@@ -230,6 +282,9 @@ struct ApplicationLauncherView: View {
     }
 
     private var footerAction: String {
+        if let layout = controller.radialList {
+            return layout.items.isEmpty ? "esc 收起" : "   ↩ 执行    esc 收起"
+        }
         if controller.taskSearch != nil {
             return controller.taskResults.isEmpty ? "esc 收起" : "   ↩ 打开任务    esc 收起"
         }
@@ -252,22 +307,109 @@ struct ApplicationLauncherView: View {
         return controller.results.isEmpty ? "esc 收起" : "   ↩ 打开    esc 收起"
     }
 
-    private var translationContent: some View {
+    private func radialList(_ layout: LauncherRadialListLayout) -> some View {
+        let items = layout.items
+        let selected = max(0, controller.selectedIndex)
+        return VStack(spacing: 0) {
+            if let content = layout.definition {
+                dictionarySection(content)
+                    .frame(height: layout.definitionHeight)
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if items.isEmpty {
+                            Text(controller.radialStatus)
+                                .font(.callout).foregroundStyle(secondaryText)
+                                .frame(maxWidth: .infinity).frame(height: LauncherLayout.rowHeight)
+                        }
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            radialRow(item, selected: index == selected).id(index)
+                        }
+                    }
+                    .background {
+                        GeometryReader { geometry in
+                            let scroll = -geometry.frame(in: .named("wheelRows")).minY
+                            Color.clear.onChange(of: scroll) { controller.radialListScroll = max(0, $0) }
+                        }
+                    }
+                }
+                .coordinateSpace(name: "wheelRows")
+                .onAppear { proxy.scrollTo(selected) }
+                .onChange(of: controller.selectedIndex) { index in proxy.scrollTo(max(0, index)) }
+                .onChange(of: layout.visibleRows) { _ in
+                    // AppKit applies the new clip height after this update.
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(max(0, controller.selectedIndex), anchor: .center)
+                    }
+                }
+                .onChange(of: controller.query) { _ in proxy.scrollTo(0) }
+            }
+            .padding(LauncherLayout.listInset)
+            .frame(height: layout.resultsHeight)
+        }
+    }
+
+    private func listBox(_ color: Color, selected: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: LauncherLayout.listRowCorner, style: .circular)
+        return shape.fill(color.opacity(selected ? 0.07 : 0.035))
+            .overlay(shape.strokeBorder(color.opacity(selected ? 0.30 : 0.12), lineWidth: LauncherLayout.listStroke))
+    }
+
+    private func radialRow(_ item: LauncherRadialItem, selected: Bool) -> some View {
+        Button { controller.performRadialItem(id: item.id) } label: {
+            HStack(spacing: 10) {
+                Group {
+                    if case .application(let app) = item.action {
+                        Image(nsImage: controller.icon(for: app)).resizable().scaledToFit()
+                    } else {
+                        Image(systemName: item.symbol).font(.system(size: 17)).foregroundStyle(accent)
+                    }
+                }
+                .frame(width: 24, height: 24)
+                Text(item.title).font(.system(size: 14, weight: .medium)).layoutPriority(1)
+                Text(item.listDetail).font(.system(size: 12)).foregroundStyle(secondaryText)
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                if selected { Image(systemName: "return").font(.system(size: 13)).foregroundStyle(accent) }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, LauncherLayout.listRowPadding).frame(height: LauncherLayout.rowHeight)
+            .contentShape(Rectangle())
+            .background {
+                listBox(selected ? accent : cyberStyle.secondaryAccent, selected: selected && !controller.radialInputSelected)
+                    .padding(.horizontal, LauncherLayout.listBoxInset).padding(.vertical, LauncherLayout.listItemInset)
+            }
+        }
+        .buttonStyle(.plain)
+        .help([item.title, item.listDetail].joined(separator: "  "))
+        .accessibilityValue(selected ? "已选中" : "")
+    }
+
+    private func dictionarySection(_ content: LauncherDictionaryContent) -> some View {
         VStack(spacing: 0) {
-            if let content = controller.dictionaryContent, controller.showsDictionaryDefinition {
-                HStack(spacing: 8) {
-                    Image(systemName: "character.book.closed").foregroundStyle(accent)
-                    Text("系统词典").fontWeight(.medium)
-                    Spacer()
+            HStack(spacing: 8) {
+                Image(systemName: "character.book.closed").foregroundStyle(accent)
+                Text("系统词典").fontWeight(.medium)
+                Spacer()
+                if !controller.isRadialList {
                     Button("网页翻译") { controller.showWebTranslations() }.buttonStyle(.plain)
                         .foregroundStyle(accent)
                 }
-                .font(.system(size: 12)).padding(.horizontal, LauncherLayout.horizontalPadding)
-                .frame(height: LauncherLayout.sectionHeaderHeight)
-                DictionaryReadingText(definition: content.attributedText(style: styled ? cyberStyle : nil))
-                    .padding(.horizontal, LauncherLayout.horizontalPadding)
-                    .padding(.bottom, LauncherLayout.definitionBottomPadding)
-                    .id(controller.translationInput?.text)
+            }
+            .font(.system(size: 12)).padding(.horizontal, LauncherLayout.horizontalPadding)
+            .frame(height: LauncherLayout.sectionHeaderHeight)
+            DictionaryReadingText(definition: content.attributedText(style: styled ? cyberStyle : nil))
+                .padding(.horizontal, LauncherLayout.horizontalPadding)
+                .padding(.bottom, LauncherLayout.definitionBottomPadding)
+                .id(controller.dictionaryInput?.text)
+        }
+    }
+
+    private var translationContent: some View {
+        VStack(spacing: 0) {
+            if let content = controller.dictionaryContent, controller.showsDictionaryDefinition {
+                dictionarySection(content)
             } else if controller.isLookingUpDictionary {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -471,8 +613,7 @@ struct LauncherSearchField: NSViewRepresentable {
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.alphaValue = compact ? 0 : 1
-        field.alignment = compact ? .center : .left
+        field.alignment = .left
         applySkin(to: field, coordinator: context.coordinator)
         field.setAccessibilityLabel("输入应用、算式、命令、网址或翻译")
         field.delegate = controller
@@ -482,10 +623,12 @@ struct LauncherSearchField: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView field: NSTextField, context: Context) -> CGSize? {
         // Keep the native text's natural line height centered in the fixed icon row.
-        CGSize(width: proposal.width ?? field.fittingSize.width, height: field.fittingSize.height)
+        CGSize(width: proposal.width ?? field.fittingSize.width,
+               height: controller.radialList?.textHeight ?? field.fittingSize.height)
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
+        field.alphaValue = compact ? 0 : 1
         let editor = field.currentEditor() as? NSTextView
         guard editor?.hasMarkedText() != true else { return }
         applySkin(to: field, coordinator: context.coordinator)
@@ -505,7 +648,7 @@ struct LauncherSearchField: NSViewRepresentable {
 
     private func applySkin(to field: NSTextField, coordinator: Coordinator) {
         let placeholderFont = compact ? NSFont.systemFont(ofSize: 14, weight: .medium) : Self.cyberPlaceholderFont
-        let inputFont = compact ? NSFont.monospacedSystemFont(ofSize: 18, weight: .medium) : Self.cyberInputFont
+        let inputFont = controller.skin == .radial ? LauncherArcText.inputFont : Self.cyberInputFont
         let font = controller.skin == .classic ? NSFont.systemFont(ofSize: LauncherLayout.inputFontSize, weight: .regular)
             : query.isEmpty ? placeholderFont : inputFont
         guard !coordinator.isStyled || coordinator.cyberStyle != cyberStyle || field.font != font else { return }

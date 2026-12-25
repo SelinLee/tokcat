@@ -15,6 +15,14 @@ struct LauncherRadialItem: Identifiable {
     let symbol: String
     let action: Action
     var weight: Double = 1
+
+    var listDetail: String {
+        switch action {
+        case .application(let app): return app.url.deletingLastPathComponent().path
+        case .web(let request) where request.translationProviderID != nil: return request.url.host ?? detail
+        default: return detail
+        }
+    }
 }
 
 extension ApplicationLauncherController {
@@ -128,9 +136,19 @@ extension ApplicationLauncherController {
         return "方向键选择 · ↵ 执行"
     }
 
+    func performRadialItem(id: String) {
+        guard let item = radialItems.first(where: { $0.id == id }) else { return }
+        perform(item)
+    }
+
     func performRadialItem(at index: Int) {
-        guard radialItems.indices.contains(index) else { return }
-        switch radialItems[index].action {
+        let items = radialItems
+        guard items.indices.contains(index) else { return }
+        perform(items[index])
+    }
+
+    private func perform(_ item: LauncherRadialItem) {
+        switch item.action {
         case .task(let task): openTask(task)
         case .application(let application): launch(application)
         case .file(let action, let url): performFileAction(action, at: url)

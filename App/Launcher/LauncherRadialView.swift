@@ -21,7 +21,6 @@ struct LauncherRadialView: View {
 
     private var canvas: LauncherRadialMotion.Frame { motion.frame }
 
-    private var layout: LauncherRadialLayout { controller.radialLayout }
     private var centerBackdropRadius: CGFloat {
         if controller.radialIsAiming || controller.launchError != nil || (controller.hasQuery && items.isEmpty) { return style.film == nil ? 34 : 40 }
         return 0
@@ -52,28 +51,32 @@ struct LauncherRadialView: View {
 
             prismaticLens
 
-            if controller.radialIsAiming {
-                LauncherPrismaticRay(origin: canvas.center, vector: beamVector, style: style)
+            #if DEBUG
+            // Offscreen previews have no panel to host the full-length ray.
+            if let end = controller.previewRayEnd {
+                LauncherPrismaticRay(origin: canvas.center, end: end, style: style)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
+            #endif
         }
         .frame(width: canvas.size.width, height: canvas.size.height)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: controller.radialIsAiming)
+        .animation(reduceMotion || controller.layoutMotion.isActive ? nil : .easeOut(duration: 0.14), value: controller.radialIsAiming)
         .scaleEffect(controller.radialScale, anchor: .topLeading)
         .frame(width: controller.panelSize.width, height: controller.panelSize.height, alignment: .topLeading)
     }
 
     private var inputArc: some View {
-        ZStack(alignment: .topLeading) {
+        let pressure = reduceMotion ? 0 : controller.radialPressure
+        return ZStack(alignment: .topLeading) {
             let arc = RadialSector(center: canvas.center, radius: LauncherRadialLayout.inputRadius,
                                    thickness: LauncherRadialLayout.inputThickness, start: .pi, end: .pi * 2)
             arc.fill(style.accent.opacity(controller.radialInputSelected ? (style.film == nil ? 0.17 : 0.08) : 0.05)).blur(radius: 7)
                 .contentShape(arc)
                 .onTapGesture { controller.selectRadialHover(LauncherRadialLayout.inputIndex) }
-            LauncherSearchField(controller: controller, query: controller.query, cyberStyle: style, compact: true)
-                .frame(width: 166, height: 28)
-                .position(x: canvas.center.x, y: canvas.center.y + LauncherRadialLayout.inputCenter.y)
+            LauncherRingPressure(amount: pressure, style: style)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             if let roll = controller.historyRoll, !reduceMotion, controller.radialInputSelected {
                 let duration = ApplicationLauncherController.HistoryRoll.duration
                 let frames = (0...12).map { roll.start.addingTimeInterval(duration * Double($0) / 12) }
@@ -91,13 +94,17 @@ struct LauncherRadialView: View {
                 inputText(controller.query, angle: 0, editing: controller.radialInputSelected)
             }
         }
+        .scaleEffect(LauncherRingPressure.scale(pressure))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.115), value: pressure)
     }
 
     private func inputText(_ text: String, angle: Double, editing: Bool) -> some View {
-        LauncherArcText(text: text.isEmpty ? LauncherSearchField.radialPlaceholder : text,
+        // Let the key that broke the rim fit before the arc dissolves.
+        let overrun = controller.radialPressure > 0 && controller.layoutMotion.isActive && controller.layoutMotion.destinationIsList
+        return LauncherArcText(text: text.isEmpty ? LauncherSearchField.radialPlaceholder : text,
                         center: canvas.center, radius: LauncherRadialLayout.inputRadius,
-                        angle: .pi * 1.5, maxSpan: .pi * 0.76,
-                        font: text.isEmpty ? .systemFont(ofSize: 14, weight: .medium) : .monospacedSystemFont(ofSize: 18, weight: .medium),
+                        angle: .pi * 1.5, maxSpan: overrun ? .pi * 0.90 : LauncherArcText.inputSpan,
+                        font: text.isEmpty ? .systemFont(ofSize: 14, weight: .medium) : LauncherArcText.inputFont,
                         color: text.isEmpty || !controller.radialInputSelected ? style.secondaryText : style.primaryText,
                         upper: true, caret: editing && !text.isEmpty ? controller.radialInputSelection.location : nil,
                         selection: editing ? controller.radialInputSelection : nil,
@@ -133,12 +140,12 @@ struct LauncherRadialView: View {
                 selectionRim(radius: pose.radius, start: sector.start, end: sector.end)
             }
             sector.fill(Color.clear).contentShape(sector)
-                .onTapGesture { performResult(entry.id) }
+                .onTapGesture { controller.performRadialItem(id: entry.id) }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(item.title)，\(item.detail)")
                 .accessibilityValue(selected ? "已选中" : "")
                 .accessibilityAddTraits(.isButton)
-                .accessibilityAction { performResult(entry.id) }
+                .accessibilityAction { controller.performRadialItem(id: entry.id) }
             Group {
                 if case .application(let application) = item.action {
                     Image(nsImage: controller.icon(for: application)).resizable().scaledToFit()
@@ -162,15 +169,10 @@ struct LauncherRadialView: View {
         .accessibilityHidden(entry.isDeparting)
     }
 
-    private func performResult(_ id: String) {
-        guard let index = controller.radialItems.firstIndex(where: { $0.id == id }) else { return }
-        controller.performRadialItem(at: index)
-    }
-
     @ViewBuilder private var centerContent: some View {
         if controller.radialIsAiming || controller.launchError != nil || (controller.hasQuery && items.isEmpty) {
             let lines = controller.radialIsReading ? ["滚动阅读"]
-                : controller.radialIsAiming ? [items.isEmpty ? "松开返回" : "松开执行"]
+                : controller.radialIsAiming ? [items.isEmpty ? "松开返回" : controller.radialAimIndex == nil ? "指向选项" : "松开执行"]
                 : controller.radialStatus.split(separator: "\n", maxSplits: 1).map(String.init)
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                 arcText(line, radius: 29 + CGFloat(index) * 14,
@@ -178,17 +180,6 @@ struct LauncherRadialView: View {
                         color: controller.launchError == nil ? style.secondaryText : style.secondaryAccent)
             }
         }
-    }
-
-    private var beamVector: CGPoint {
-        guard let index = controller.radialAimIndex, let slot = layout.slots.first(where: { $0.index == index }) else {
-            return controller.radialAimVector
-        }
-        let vector = controller.radialAimVector
-        let length = hypot(vector.x, vector.y)
-        guard length > 0 else { return .zero }
-        let reach = max(length, slot.radius)
-        return CGPoint(x: vector.x * reach / length, y: vector.y * reach / length)
     }
 
     private func arcText(_ text: String, radius: CGFloat, angle: CGFloat, span: CGFloat,
@@ -443,17 +434,17 @@ private final class RadialEffectView: NSVisualEffectView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-private struct LauncherPrismaticRay: View {
+struct LauncherPrismaticRay: View {
     let origin: CGPoint
-    let vector: CGPoint
+    let end: CGPoint
     let style: LauncherCyberStyle
 
     var body: some View {
         Canvas { context, _ in
+            let vector = CGPoint(x: end.x - origin.x, y: end.y - origin.y)
             let distance = hypot(vector.x, vector.y)
             guard distance > 2 else { return }
             let normal = CGPoint(x: -vector.y / distance, y: vector.x / distance)
-            let end = CGPoint(x: origin.x + vector.x, y: origin.y + vector.y)
             let spectrum: [Color] = style.film.map { film in
                 [Color(nsColor: film.right), style.secondaryAccent, style.primaryText, style.accent, Color(nsColor: film.left)]
             } ?? [.init(red: 0.44, green: 0.35, blue: 1), .init(red: 0.12, green: 0.62, blue: 1),
@@ -465,8 +456,8 @@ private struct LauncherPrismaticRay: View {
                 let offset = (2 * CGFloat(index) / CGFloat(spectrum.count - 1) - 1) * spread
                 var path = Path()
                 path.move(to: origin)
-                path.addQuadCurve(to: CGPoint(x: end.x + normal.x * offset, y: end.y + normal.y * offset),
-                                  control: CGPoint(x: origin.x + vector.x * 0.62, y: origin.y + vector.y * 0.62))
+                path.addQuadCurve(to: end, control: CGPoint(x: origin.x + vector.x * 0.62 + normal.x * 2 * offset,
+                                                           y: origin.y + vector.y * 0.62 + normal.y * 2 * offset))
                 context.drawLayer { glow in
                     glow.addFilter(.blur(radius: 1.6))
                     glow.stroke(path, with: .color(color.opacity(style.lightBackdrop ? 0.5 : 0.65)), lineWidth: 1.8)

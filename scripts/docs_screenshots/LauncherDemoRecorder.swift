@@ -90,7 +90,7 @@ enum LauncherDemoRecorder {
         context.saveGState()
         defer { context.restoreGState() }
         // A short, fading trail makes the direction visible at README scale.
-        for age in (1...10).reversed() {
+        for age in (1...10).reversed() where frame < followFrames {
             let past = pointer(at: frame - age)
             guard hypot(past.x - point.x, past.y - point.y) > 22 else { continue }
             let strength = 1 - CGFloat(age) / 11
@@ -169,18 +169,18 @@ enum LauncherDemoRecorder {
                 } else if index == recall || index == restore {
                     precondition(controller.recallHistory(older: index == recall))
                 } else if index == aim {
-                    precondition(controller.beginRadialAim(capturePointer: false))
+                    precondition(controller.beginRadialAim())
                 }
                 if index >= aim {
                     let t = min(1, Double(index - aim) / 41)
                     let angle = -0.25 + (.pi / 2 + 0.25) * t * t * (3 - 2 * t)
                     let length = LauncherRadialLayout.resultRadius * min(1, t * 5)
-                    let current = controller.radialAimVector
-                    controller.moveRadialAim(dx: cos(angle) * length - current.x, dy: sin(angle) * length - current.y)
+                    controller.pointRadialAim(at: CGPoint(x: cos(angle) * length, y: sin(angle) * length))
                 }
-                let cursor = pointer(at: frame)
-                if controller.radialIsFollowing { center = cursor }
                 let scale = 0.70 + 0.30 * ease(CGFloat(frame - 75) / 21)
+                if controller.radialIsFollowing { center = pointer(at: frame) }
+                let vector = controller.radialAimVector
+                let cursor = CGPoint(x: center.x + vector.x * scale, y: center.y - vector.y * scale)
                 let size = controller.panelSize
                 let rect = CGRect(x: center.x - size.width * scale / 2, y: center.y - size.height * scale / 2,
                                   width: size.width * scale, height: size.height * scale)
@@ -212,7 +212,7 @@ enum LauncherDemoRecorder {
                                      title: caption.0, detail: caption.1, footer: "⌃ Space  ·  Native macOS") { context in
                     context.interpolationQuality = .high
                     context.draw(image, in: rect)
-                    if controller.radialIsFollowing { drawPointer(at: cursor, frame: frame, in: context) }
+                    drawPointer(at: cursor, frame: frame, in: context)
                 }
             }
         }

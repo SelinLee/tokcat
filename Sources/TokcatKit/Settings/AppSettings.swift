@@ -151,6 +151,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var applicationLauncherSkin: LauncherSkin
     public var launcherPalette: LauncherPalette
     public var radialPalette: LauncherPalette
+    public var radialAutoExpand: Bool
     public var skydiveEnabled: Bool
 
 
@@ -229,6 +230,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         applicationLauncherSkin: LauncherSkin = .classic,
         launcherPalette: LauncherPalette = .original,
         radialPalette: LauncherPalette = .original,
+        radialAutoExpand: Bool = true,
         skydiveEnabled: Bool = true,
         desktopPetDockPosition: PetDockPosition = .bottomRight,
         desktopCompanionAppearance: CompanionAppearance = .biti,
@@ -263,6 +265,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.applicationLauncherSkin = applicationLauncherSkin
         self.launcherPalette = launcherPalette
         self.radialPalette = radialPalette
+        self.radialAutoExpand = radialAutoExpand
         self.skydiveEnabled = skydiveEnabled
         self.desktopPetDockPosition = desktopPetDockPosition.fixedPosition
         self.desktopCompanionAppearance = desktopCompanionAppearance
@@ -389,7 +392,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case compactAIMenuBar, notifyAgentEvents, protectConcurrentReminders
         case applicationLauncherEnabled, applicationLauncherShortcut, applicationLauncherSkin, skydiveEnabled
-        case launcherPalette, radialPalette
+        case launcherPalette, radialPalette, radialAutoExpand
         case showCPU, showMemory, showNetwork, showThermal, showGPU
         case menuBarMetricColumns
         case menuBarShowCPU, menuBarShowMemory, menuBarShowNetwork, menuBarShowTokenRate, menuBarShowThermal, menuBarShowGPU
@@ -423,6 +426,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         applicationLauncherSkin = (try? container.decode(LauncherSkin.self, forKey: .applicationLauncherSkin)) ?? .classic
         launcherPalette = (try? container.decode(LauncherPalette.self, forKey: .launcherPalette)) ?? .original
         radialPalette = (try? container.decode(LauncherPalette.self, forKey: .radialPalette)) ?? .original
+        radialAutoExpand = (try? container.decode(Bool.self, forKey: .radialAutoExpand)) ?? true
         desktopPetDockPosition = (try container.decodeIfPresent(PetDockPosition.self, forKey: .desktopPetDockPosition) ?? .bottomRight).fixedPosition
         desktopCompanionAppearance = try container.decodeIfPresent(CompanionAppearance.self, forKey: .desktopCompanionAppearance) ?? .biti
         desktopCompanionHeadDisplay = (try? container.decode(CompanionHeadDisplay.self, forKey: .desktopCompanionHeadDisplay)) ?? .activityTicker
@@ -526,6 +530,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         try container.encode(applicationLauncherSkin, forKey: .applicationLauncherSkin)
         try container.encode(launcherPalette, forKey: .launcherPalette)
         try container.encode(radialPalette, forKey: .radialPalette)
+        try container.encode(radialAutoExpand, forKey: .radialAutoExpand)
         try container.encode(desktopPetDockPosition, forKey: .desktopPetDockPosition)
         try container.encode(desktopCompanionAppearance, forKey: .desktopCompanionAppearance)
         try container.encode(desktopCompanionHeadDisplay, forKey: .desktopCompanionHeadDisplay)

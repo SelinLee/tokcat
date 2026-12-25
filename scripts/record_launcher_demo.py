@@ -35,7 +35,7 @@ def prepare_preview(work):
     replace(motion, 'guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else',
             'guard animated else')
     controller = 'ApplicationLauncherController.swift'
-    replace(controller, 'animated: panel?.isVisible == true', 'animated: true')
+    replace(controller, 'animated: !layoutChanged && !layoutMotion.isActive && panel?.isVisible == true', 'animated: true')
     replace(controller, 'private func recallHistory(', 'func recallHistory(')
     replace(controller, 'let start = Date()', 'let start: Date')
     replace(controller, 'HistoryRoll(previous: query, older: older)',
@@ -53,10 +53,12 @@ def prepare_preview(work):
     replace(view, source[start:end], '''            Color.white
                 .mask { RadialFogView(canvas: canvas, centerRadius: centerBackdropRadius) }
                 .shadow(color: Color(red: 0.02, green: 0.22, blue: 0.25).opacity(0.19), radius: 8, y: 4)''')
+    container = 'ApplicationLauncherView.swift'
+    source = (launcher / container).read_text()
+    start = source.index('        // Keep one native field')
+    end = source.index('\n    }', start)
+    replace(container, source[start:end], '')
     source = (launcher / view).read_text()
-    start = source.index('            LauncherSearchField(controller:')
-    end = source.index('            if let roll = ', start)
-    source = source[:start] + source[end:]
     start = source.index('                let frames = ')
     end = source.index('                    let t = ', start)
     source = source[:start] + '                Group {\n' + source[end:]
@@ -64,7 +66,7 @@ def prepare_preview(work):
                                                'LauncherDemoRecorder.date.timeIntervalSince(roll.start)'))
 
     translations = {'"输入内容…"': '"Type anything…"', '"翻译"': '"Translate"', '"网页搜索"': '"Search"',
-                    '"查询中…"': '"Looking up…"', '"松开执行"': '"Release"'}
+                    '"查询中…"': '"Looking up…"', '"松开执行"': '"Release"', '"指向选项"': '"Aim"'}
     for path in launcher.glob('*.swift'):
         source = path.read_text()
         for before, after in translations.items():
@@ -72,8 +74,10 @@ def prepare_preview(work):
         path.write_text(source)
     for name in ['MenuBarMotionPreview.swift', 'LauncherDemoRecorder.swift']:
         shutil.copy2(ROOT / 'scripts/docs_screenshots' / name, work / 'App' / name)
-    # Replace the temporary entry point entirely, so it can never start the app.
-    (work / 'App/TokcatApp.swift').write_text('''import Foundation
+    # Keep shared views in TokcatApp.swift, with only the demo as entry point.
+    app = work / 'App/TokcatApp.swift'
+    app.write_text(app.read_text().replace('@main\nstruct TokcatLauncher', 'struct TokcatLauncher'))
+    (work / 'App/DemoMain.swift').write_text('''import Foundation
 @main
 struct Demo {
     @MainActor static func main() throws {
