@@ -59,6 +59,7 @@ public sealed class TokcatLauncherAppearance : IDisposable
 
     public void Configure(TokcatLauncherSettings settings)
     {
+        window.Radial.AutoExpand = settings.RadialAutoExpand;
         Configure(settings.Skin, settings.AutoTextColor, settings.Skin == "radial" ? settings.RadialPalette : settings.LauncherPalette);
     }
 
@@ -268,7 +269,7 @@ public sealed class TokcatLauncherAppearance : IDisposable
 
     public void Paint(Graphics graphics, Rectangle target, Point origin)
     {
-        if (IsRadial && radialFrame != null)
+        if (IsRadial && !window.Radial.IsList && radialFrame != null)
         {
             PaintDesktop(graphics, target, new Rectangle(window.Left + origin.X, window.Top + origin.Y, target.Width, target.Height)); return;
         }
@@ -360,7 +361,7 @@ class TokcatLauncherSurfacePanel : Panel
     }
     protected override void OnPaintBackground(PaintEventArgs e)
     {
-        if (Launcher != null && Launcher.Appearance != null && Launcher.Appearance.IsRadial) e.Graphics.Clear(TokcatLauncherRadial.TransparentKey);
+        if (Launcher != null && Launcher.Appearance != null && Launcher.Appearance.IsRadial && !Launcher.Radial.IsList) e.Graphics.Clear(TokcatLauncherRadial.TransparentKey);
         else if (Launcher != null && Launcher.Appearance != null && Launcher.Appearance.Styled)
             Launcher.Appearance.Paint(e.Graphics, ClientRectangle, Location);
         else base.OnPaintBackground(e);
@@ -372,7 +373,7 @@ sealed class TokcatLauncherInputPanel : TokcatLauncherSurfacePanel
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        if (Launcher == null || Launcher.Appearance == null || !Launcher.Appearance.IsCyber || Launcher.Appearance.IsRadial) return;
+        if (Launcher == null || Launcher.Appearance == null || !Launcher.Appearance.IsCyber || (Launcher.Appearance.IsRadial && !Launcher.Radial.IsList)) return;
         int inset = (int)(14 * Launcher.LayoutScale);
         using (var line = new LinearGradientBrush(new Rectangle(inset, Height - 2, Math.Max(1, Width - 2 * inset), 2), Launcher.Appearance.Accent, Color.Transparent, 0f))
             e.Graphics.FillRectangle(line, inset, Height - 2, Width - 2 * inset, Math.Max(1, (int)Launcher.LayoutScale));
@@ -493,7 +494,7 @@ public sealed class TokcatLauncherTextBox : TextBox
 
     internal IntPtr PaintBackground(IntPtr dc)
     {
-        if (Launcher == null || Launcher.Appearance == null || !Launcher.Appearance.Styled || Launcher.Appearance.IsRadial) { ReleaseBrush(); return IntPtr.Zero; }
+        if (Launcher == null || Launcher.Appearance == null || !Launcher.Appearance.Styled || (Launcher.Appearance.IsRadial && !Launcher.Radial.IsList)) { ReleaseBrush(); return IntPtr.Zero; }
         IntPtr brush = BackgroundBrush();
         if (brush != IntPtr.Zero)
         {

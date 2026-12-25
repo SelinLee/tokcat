@@ -9,7 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-public sealed class TokcatLauncherWindow : Form
+public sealed partial class TokcatLauncherWindow : Form
 {
     public readonly TokcatLauncherTextBox Query = new TokcatLauncherTextBox();
     public readonly ListBox Results = new ListBox();
@@ -128,7 +128,8 @@ public sealed class TokcatLauncherWindow : Form
             try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)delegate { if (!IsDisposed) Results.Invalidate(); }); }
             catch (InvalidOperationException) { }
         };
-        Results.DoubleClick += delegate { Submit(); };
+        Results.DoubleClick += delegate { if (!Radial.IsList) Submit(); };
+        InitializeRadialList();
         dictionaryPanel.Dock = DockStyle.Fill; dictionaryPanel.Visible = false; dictionaryPanel.Padding = new Padding(14, 4, 14, 6);
         dictionaryPanel.Launcher = this; definition.Dock = DockStyle.Fill;
         definition.AccessibleName = "本地词典释义，回车复制";
@@ -180,18 +181,20 @@ public sealed class TokcatLauncherWindow : Form
             if (!radialApplied)
             {
                 regularLocation = Location;
-                // Keep the native editor focusable for IME and editing while
-                // clipping its straight text, caret and system selection fill.
-                Query.Region = new Region(Rectangle.Empty);
+                // Configure the edit style once. Switching layouts must not
+                // recreate the native editor, lose undo or end an IME session.
+                Query.Multiline = true;
+                Query.WordWrap = true;
             }
             TransparencyKey = TokcatLauncherRadial.TransparentKey;
-            BackColor = input.BackColor = Query.BackColor = Query.ForeColor = TransparencyKey;
-            input.Dock = DockStyle.None; searchIcon.Visible = placeholder.Visible = false;
-            Results.Visible = Hint.Visible = dictionaryPanel.Visible = false;
+            input.Dock = DockStyle.None;
+            SetListControls(Radial.IsList);
             LayoutRadialEditor();
         }
         else if (radialApplied)
         {
+            RestoreListControls();
+            Query.Multiline = false;
             TransparencyKey = Color.Empty; input.Dock = DockStyle.Top; input.Height = (int)Math.Round(54 * LayoutScale);
             var editorRegion = Query.Region; Query.Region = null; if (editorRegion != null) editorRegion.Dispose();
             Query.Font = new Font("Microsoft YaHei UI", 16.5f); Query.TextAlign = HorizontalAlignment.Left;
@@ -236,14 +239,14 @@ public sealed class TokcatLauncherWindow : Form
         if (previous != null && previous != Region) previous.Dispose();
     }
 
-    void UpdatePlaceholder() { placeholder.Visible = (Appearance == null || !Appearance.IsRadial) && Query.TextLength == 0 && !Query.Composing; }
+    void UpdatePlaceholder() { placeholder.Visible = (Appearance == null || !Appearance.IsRadial || Radial.IsList) && Query.TextLength == 0 && !Query.Composing; }
 
     public void LayoutRadialEditor()
     {
         if (Radial == null || !Appearance.IsRadial) return;
+        if (Radial.IsList) { PositionListEditor(); return; }
         float scale = Radial.Scale;
         input.SetBounds((Width - (int)(166 * scale)) / 2, (int)(Height / 2 - 88 * scale), (int)(166 * scale), (int)(28 * scale));
-        Query.TextAlign = HorizontalAlignment.Center;
         Query.SetBounds(0, Math.Max(0, (input.Height - Query.PreferredHeight) / 2), input.Width, Query.PreferredHeight);
     }
 
@@ -251,7 +254,7 @@ public sealed class TokcatLauncherWindow : Form
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {
-        if (Appearance != null && Appearance.IsRadial) e.Graphics.Clear(TokcatLauncherRadial.TransparentKey);
+        if (Appearance != null && Appearance.IsRadial && !Radial.IsList) e.Graphics.Clear(TokcatLauncherRadial.TransparentKey);
         else if (Appearance != null && Appearance.Styled) Appearance.Paint(e.Graphics, ClientRectangle, Point.Empty);
         else base.OnPaintBackground(e);
     }
@@ -274,7 +277,7 @@ public sealed class TokcatLauncherWindow : Form
 
     void BeginDrag(object sender, MouseEventArgs e)
     {
-        if (IsPreview || e.Button != MouseButtons.Left) return;
+        if (IsPreview || Appearance.IsRadial || e.Button != MouseButtons.Left) return;
         Point point = ((Control)sender).PointToScreen(e.Location);
         int coordinates = (point.X & 0xFFFF) | ((point.Y & 0xFFFF) << 16);
         ReleaseCapture();
@@ -283,6 +286,11 @@ public sealed class TokcatLauncherWindow : Form
 
     protected override bool ProcessCmdKey(ref Message message, Keys keyData)
     {
+        if (Appearance.IsRadial && keyData == Keys.Tab && !IsPreview && !Query.Composing)
+        {
+            Radial.ToggleList();
+            return true;
+        }
         if (message.HWnd == Query.Handle && !IsPreview && !Query.Composing && NavigateWithControl(keyData)) return true;
         // A shell action can pump messages before KeyDown returns. Consume Enter
         // before Windows queues a carriage return for the single-line editor.
@@ -315,6 +323,10 @@ public sealed class TokcatLauncherWindow : Form
     {
         if (IsPreview) return;
         if (Query.Composing) return;
+        if (Appearance.IsRadial && e.KeyData == Keys.Tab)
+        {
+            Radial.ToggleList(); e.Handled = true; e.SuppressKeyPress = true; return;
+        }
         if (NavigateWithControl(e.KeyData))
         {
             e.Handled = true; e.SuppressKeyPress = true; return;
@@ -322,10 +334,15 @@ public sealed class TokcatLauncherWindow : Form
         if (Appearance.IsRadial && e.Modifiers == Keys.None &&
             (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down || e.KeyCode == Keys.Left || e.KeyCode == Keys.Right))
         {
+            if (Radial.IsList && (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right))
+            {
+                Results.SelectedIndex = -1; Query.Focus(); return;
+            }
             if (Results.SelectedIndex == TokcatRadialLayout.InputIndex)
             {
                 if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right) return;
                 if (e.KeyCode == Keys.Up && HistoryOlder != null) HistoryOlder(this, EventArgs.Empty);
+                else if (e.KeyCode == Keys.Down && Radial.IsList && !BrowsingHistory) Radial.Navigate(Keys.Down);
                 else if (e.KeyCode == Keys.Down && HistoryNewer != null) HistoryNewer(this, EventArgs.Empty);
             }
             else Radial.Navigate(e.KeyCode);
@@ -417,14 +434,19 @@ public sealed class TokcatLauncherWindow : Form
         finally { Results.EndUpdate(); }
         SetHint(hint, false);
         FitContent(Results.Items.Count * Results.ItemHeight);
-        if (Appearance.IsRadial) Results.Visible = false;
+        if (Appearance.IsRadial && !Radial.IsList) Results.Visible = false;
     }
 
     public void SetHint(string text, bool force)
     {
         Hint.Text = text;
         RadialError = force;
-        if (Appearance.IsRadial) { Hint.Visible = false; Hint.Height = 0; Radial.Invalidate(); return; }
+        if (Appearance.IsRadial)
+        {
+            if (Radial.IsList) UpdateListHint();
+            else { Hint.Visible = false; Hint.Height = 0; }
+            Radial.Invalidate(); return;
+        }
         bool show = force || Query.DisplayText.Length > 0;
         Hint.Visible = show;
         Hint.Height = show ? (int)Math.Round(24 * LayoutScale) : 0;
@@ -1365,6 +1387,7 @@ public sealed class TokcatLauncherSettingsWindow : Form
     readonly DataGridView commands = new DataGridView(), websites = new DataGridView();
     readonly DataGridView translations = new DataGridView();
     readonly ComboBox skin = new ComboBox(), searchEngine = new ComboBox();
+    readonly CheckBox autoExpand = new CheckBox();
     readonly CheckBox automaticText = new CheckBox();
     readonly Label paletteCaption = new Label { AutoSize = true };
     readonly Button resetPalette = new Button { Text = "恢复原配色", Name = "resetPalette" };
@@ -1436,10 +1459,13 @@ public sealed class TokcatLauncherSettingsWindow : Form
             general.Controls.Add(swatch);
         }
         UpdatePalettePicker();
+        autoExpand.Text = "输入超出圆弧时自动切换为横排"; autoExpand.Name = "RadialAutoExpand";
+        autoExpand.Checked = settings.RadialAutoExpand; autoExpand.SetBounds(320, 256, 350, 30);
+        general.Controls.Add(autoExpand);
         automaticText.Checked = settings.AutoTextColor; automaticText.SetBounds(24, 219, 560, 30);
         skin.SelectedIndexChanged += delegate { UpdatePalettePicker(); if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
         automaticText.CheckedChanged += delegate { if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
-        var hint = new Label { Text = "粘贴路径可定位或打开文件；运行 Everything 后可按名称搜索\n任务 关键词、待处理 · tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑↓ 跳过历史\n结果中用四个方向键选择，可按住 Ctrl 导航并按 Enter 执行\n按住 Ctrl 指向，松开执行；Ctrl+滚轮阅读释义；Esc 收起", Location = new Point(24, 372), Size = new Size(650, 108) };
+        var hint = new Label { Text = "粘贴路径可定位或打开文件；运行 Everything 后可按名称搜索\n任务 关键词、待处理 · tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑↓ 跳过历史\n结果中用四个方向键选择，可按住 Ctrl 导航并按 Enter 执行\nTab 切换轮盘和横排，按住 Ctrl 固定横排或瞄准轮盘，Ctrl+滚轮阅读释义", Location = new Point(24, 372), Size = new Size(650, 108) };
         var clear = new Button { Text = "清空历史与使用权重", Location = new Point(24, 490), Size = new Size(200, 32) };
         clear.Click += delegate { settings.History.Clear(); settings.Usage.Clear(); ClearsHistory = true; clear.Text = "保存后清空历史与权重"; };
         general.Controls.AddRange(new Control[] { enabled, caption, shortcut, skinCaption, skin, automaticText, hint, clear });
@@ -1467,7 +1493,7 @@ public sealed class TokcatLauncherSettingsWindow : Form
             try
             {
                 settings.Enabled = enabled.Checked; settings.Modifiers = modifiers; settings.Key = key;
-                settings.Skin = PreviewSkin; settings.AutoTextColor = automaticText.Checked;
+                settings.Skin = PreviewSkin; settings.AutoTextColor = automaticText.Checked; settings.RadialAutoExpand = autoExpand.Checked;
                 var selectedSearch = searchEngine.SelectedItem as SearchChoice;
                 settings.PreferredSearchKeyword = selectedSearch == null ? null : selectedSearch.Keyword;
                 settings.DictionaryPath = dictionaryPath.Text.Trim(); settings.Translations = ReadTranslations();

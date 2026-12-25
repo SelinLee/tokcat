@@ -62,6 +62,14 @@ try {
             $handled=$command.Invoke($keyboardWindow,[object[]]@($message,([Windows.Forms.Keys]::Control -bor [Windows.Forms.Keys]::Enter)))
             Assert-Input ($handled -and $keyEvents.ContainingFolder -eq 1 -and $keyEvents.Submitted -eq 0) "$skin Ctrl+Enter must retain its containing-folder action."
             if ($skin -eq 'radial') {
+                $edit=$keyboardWindow.Query.Handle
+                $keyboardWindow.Query.Select(1,3)
+                foreach ($expanded in @($true,$false)) {
+                    [void][TokcatImeInputTest]::PostMessage($edit,0x0100,[IntPtr]9,[IntPtr]0x000f0001)
+                    [void][TokcatImeInputTest]::PostMessage($edit,0x0101,[IntPtr]9,[IntPtr](-1072758783))
+                    [Windows.Forms.Application]::DoEvents()
+                    Assert-Input ($keyboardWindow.Radial.IsList -eq $expanded -and $keyboardWindow.Query.Handle -eq $edit -and $keyboardWindow.Query.SelectedText -eq 'ell' -and $keyboardWindow.Query.Focused) 'A native Tab switches the layout once, without changing the selection or edit handle.'
+                }
                 foreach ($scanCode in @(0x001c0001,0x011c0001)) {
                     $keyboardWindow.Show(); [void]$keyboardWindow.Query.Focus()
                     $keyboardWindow.SetResults([TokcatLauncherResult[]]@(
@@ -76,7 +84,7 @@ try {
                     [void]$keyDown.Invoke($keyboardWindow,[object[]]@($keyboardWindow.Query,$edit))
                     Assert-Input (-not $edit.Handled) 'Ctrl+Left in the query still edits text.'
                     Assert-Input ($keyboardWindow.Radial.BeginAim()) 'Control can begin pointer aiming before keyboard navigation.'
-                    $keyboardWindow.Radial.MoveAim(0,76)
+                    $keyboardWindow.Radial.PointAim([Drawing.PointF]::new(0,76))
                     foreach ($arrow in @('Down','Up','Up','Right','Up')) {
                         $key=[Windows.Forms.KeyEventArgs]::new($ctrl -bor [Windows.Forms.Keys]$arrow)
                         [void]$keyDown.Invoke($keyboardWindow,[object[]]@($keyboardWindow.Query,$key))
@@ -96,6 +104,10 @@ try {
                 [void][TokcatImeInputTest]::SendMessage($keyboardWindow.Query.Handle,$imeMessage,[IntPtr]5,[IntPtr]1)
                 $handled=$command.Invoke($keyboardWindow,[object[]]@($message,[Windows.Forms.Keys]::Enter))
                 Assert-Input ($keyboardWindow.Query.Composing -and -not $handled -and $keyEvents.Submitted -eq 0) "$skin Enter must remain available to composition and candidate-only IMEs."
+                if ($skin -eq 'radial') {
+                    $keyboardWindow.Radial.ToggleList()
+                    Assert-Input (-not $keyboardWindow.Radial.IsList) 'Composition guards the current layout.'
+                }
                 [void][TokcatImeInputTest]::SendMessage($keyboardWindow.Query.Handle,0x010E,[IntPtr]::Zero,[IntPtr]::Zero)
             }
             $keyboardWindow.IsPreview=$true

@@ -33,9 +33,9 @@ Type `chr` to find Chrome. The closest match sits on the inner ring, right by yo
 
 Try `github` to open GitHub or `tran hello` to translate a word. Type `sqrt(9)+2^3` and the wheel shows `11`. Press **Enter** to copy the result.
 
-**On macOS**, the input arc swells and lights up as the text fills it. When the layout changes, the visible arcs break into stars. With no results, only the upper input arc lights up. The brightest star follows the pointer while the others fly directly to the input field and their matching rows. Press **Tab** during the transition to reverse it. The stars use the wheel palette. With Reduce Motion enabled, the layout switches instantly. The field shows up to four lines, with scrollable results and dictionary definitions below.
+The input arc swells and lights up as the text fills it. When the layout changes, the visible arcs break into stars. With no results, only the upper input arc lights up. The brightest star follows the pointer while the others fly directly to the input field and their matching rows. Press **Tab** during the transition to reverse it. The stars use the wheel palette. With Reduce Motion enabled, the layout switches instantly. The field shows up to four lines, with scrollable results and dictionary definitions below.
 
-Shorten the text to return to the wheel, or press **Tab** to switch layouts. For manual switching only, turn off **输入超出圆弧时自动切换为横排** in **Settings → General → Application Launcher**.
+Shorten the text to return to the wheel, or press **Tab** to switch layouts. For manual switching only, turn off **输入超出圆弧时自动切换为横排** in **Settings → General → Application Launcher** on macOS or **Quick Launcher → General** on Windows.
 
 <details>
 <summary>Keyboard controls, pinyin search, and Windows file search</summary>
@@ -45,7 +45,7 @@ Search by app name, pinyin, or initials. The wheel opens with the input field se
 | What you want to do | Keys |
 |---|---|
 | Edit your input | **← / →** move the caret. |
-| Switch between wheel and list (macOS) | **Tab** keeps the query, text selection, and results. The list follows just below the pointer. Hold **⌘** to keep it still while you click a result or scroll a definition. Release **⌘** to resume tracking. Press **↓** to enter the list, **↑ / ↓** to choose a result, and **Enter** to run it. Clearing the input or reopening the launcher resets the layout. |
+| Switch between wheel and list | **Tab** keeps the query, text selection, and results. The list follows just below the pointer. Hold **⌘** on macOS or **Ctrl** on Windows to keep it still while you click a result or scroll a definition. Release the key to resume tracking. Press **↓** to enter the list, **↑ / ↓** to choose a result, and **Enter** to run it. Clearing the input or reopening the launcher resets the layout. |
 | Browse earlier inputs | **↑** steps back through history and **↓** returns through newer entries to your draft. The text flips like a small scroll wheel. Press **↑** again at the oldest entry to select the result above, or **↓** again at your draft to select the result below. |
 | Skip history | From the input, press **⌘ + ↑ / ↓** on macOS or **Ctrl + ↑ / ↓** on Windows to select the result above or below. |
 | Choose and run a result | Use the arrow keys to change the selection or return to the input field. Press **Enter** to run the highlighted result. Keep holding **⌘** on macOS or **Ctrl** on Windows while navigating and pressing **Enter**. For Windows file results, **Ctrl + Enter** reveals the file in Explorer. |

@@ -76,9 +76,18 @@ $palette=[Drawing.Color[]]@([Drawing.Color]::WhiteSmoke,[Drawing.Color]::White,[
 $controller=$null
 try {
     $settings=[TokcatLauncherSettings]::new(); $settings.Skin='radial'; $settings.AutoTextColor=$true
+    $oldPath=Join-Path $testRoot 'older.json'
+    [IO.File]::WriteAllText($oldPath,'{"Skin":"radial","Version":1}')
+    $old=[TokcatLauncherSettings]::Load($oldPath)
+    Assert-Radial $old.RadialAutoExpand 'The new option defaults on when missing from saved settings.'
+    $old.RadialAutoExpand=$false
+    $old.Save($oldPath)
+    Assert-Radial (-not ([TokcatLauncherSettings]::Load($oldPath)).RadialAutoExpand) 'The auto-expand opt-out survives restart.'
     $settings.LauncherPalette='silver'; $settings.RadialPalette='tokyo'
     $settings.DictionaryPath=Join-Path $testRoot 'dictionary.json'
-    $settings.Remember('tran+first history',$null); $settings.Remember('tran+second history',$null)
+    $longHistory = 'tran+this is a long query recalled from history'
+    $settings.Remember($longHistory,$null)
+    $settings.Remember('tran+first',$null); $settings.Remember('tran+second',$null)
     [IO.File]::WriteAllText($settings.DictionaryPath,'{"hello":"你好；问候。\nHello, world!\n这是一段可以滚动阅读和复制的词典释义。"}',[Text.UTF8Encoding]::new($false))
     $settingsPath=Join-Path $testRoot 'launcher.json'; $settings.Save($settingsPath)
     Assert-Radial (([TokcatLauncherSettings]::Load($settingsPath)).Skin -eq 'radial') 'The third skin persists without replacing cyber.'
@@ -100,7 +109,7 @@ try {
     $window.Query.Text='tran+my draft'
     $window.Query.Select(2,0)
     Assert-Radial ($window.Radial.BeginAim()) 'Holding Ctrl starts a pointing gesture.'
-    $window.Radial.MoveAim(0,76)
+    $window.Radial.PointAim([Drawing.PointF]::new(0,76))
     Assert-Radial ($window.Radial.AimIndex -eq 0) 'The ray points below the input before the shortcut.'
     Press-ControlUp
     $release=[Windows.Forms.Message]::Create($window.Query.Handle,0x0101,[IntPtr]([int][Windows.Forms.Keys]::ControlKey),[IntPtr]::Zero)
@@ -110,17 +119,32 @@ try {
     [void]$keyDown.Invoke($window,[object[]]@($window,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Up)))
     $window.Radial.Motion.Finish()
     Press-ControlUp
-    Assert-Radial ($window.Results.SelectedIndex -eq 1 -and $window.BrowsingHistory -and $window.Query.Text -eq 'tran+second history') 'Ctrl+Up leaves a recalled entry without stepping to the older entry.'
+    Assert-Radial ($window.Results.SelectedIndex -eq 1 -and $window.BrowsingHistory -and $window.Query.Text -eq 'tran+second') 'Ctrl+Up leaves a recalled entry without stepping to the older entry.'
     [void]$keyDown.Invoke($window,[object[]]@($window,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Down)))
     [void]$keyDown.Invoke($window,[object[]]@($window,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Up)))
-    Assert-Radial ($window.Query.Text -eq 'tran+first history') 'Up continues browsing history after the first recalled query.'
+    Assert-Radial ($window.Query.Text -eq 'tran+first') 'Up continues browsing history after the first recalled query.'
+    function Press-Arrow([Windows.Forms.Keys]$arrow) {
+        [void]$keyDown.Invoke($window,[object[]]@($window,[Windows.Forms.KeyEventArgs]::new($arrow)))
+    }
+    Press-Arrow Up
+    Pump-Radial 650
+    Assert-Radial ($window.Radial.IsList -and $window.Query.Text -eq $longHistory -and $window.BrowsingHistory) 'A long recalled query expands without losing history.'
+    Press-Arrow Up
+    Assert-Radial ($window.Results.SelectedIndex -eq 0 -and $window.BrowsingHistory) 'Up past the oldest entry selects the first list row.'
+    Press-Arrow Up
+    Press-ControlUp
+    Assert-Radial ($window.Results.SelectedIndex -eq 0 -and $window.Query.Text -eq $longHistory) 'Ctrl+Up jumps to the first list row.'
+    Press-Arrow Up
+    Press-Arrow Down
+    Pump-Radial 650
+    Assert-Radial (-not $window.Radial.IsList -and $window.Query.Text -eq 'tran+first') 'Down resumes newer history from the list input.'
     $window.Radial.Motion.Finish()
-    [void]$keyDown.Invoke($window,[object[]]@($window,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Up)))
-    Assert-Radial ($window.Results.SelectedIndex -ge 0 -and $window.Query.Text -eq 'tran+first history') 'Up past the oldest input selects the result above.'
+    Press-ControlUp
+    Assert-Radial ($window.Results.SelectedIndex -ge 0 -and $window.Query.Text -eq 'tran+first') 'Ctrl+Up selects above a short history entry.'
     [void]$keyDown.Invoke($window,[object[]]@($window,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Down)))
     Assert-Radial ($window.Results.SelectedIndex -eq -1 -and $window.BrowsingHistory) 'Moving back into the input preserves the history position.'
     [void]$keyDown.Invoke($window,[object[]]@($window,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Down)))
-    Assert-Radial ($window.Query.Text -eq 'tran+second history') 'Down recalls newer history before spatial navigation resumes.'
+    Assert-Radial ($window.Query.Text -eq 'tran+second') 'Down recalls newer history before spatial navigation resumes.'
     [void]$keyDown.Invoke($window,[object[]]@($window,[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Down)))
     Assert-Radial ($window.Results.SelectedIndex -eq -1 -and $window.Query.Text -eq 'tran+my draft' -and $window.Query.SelectionStart -eq 2) 'The draft and native caret are restored before leaving the input.'
     $window.Radial.Motion.Finish()
@@ -139,26 +163,85 @@ try {
     Assert-Radial ($window.Radial.DefinitionBounds.Width -ge 420*$window.LayoutScale) 'The enlarged reading surface is visible.'
     $reading=$window.Radial.GetType().GetField('readingText',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($window.Radial)
     Assert-Radial ($reading.Width -ge 355*$window.LayoutScale -and $reading.ReadOnly) 'The wheel has a selectable wider text area.'
-    $window.Radial.BeginAim() | Out-Null; $window.Radial.MoveAim(0,76)
+    $window.Radial.BeginAim() | Out-Null; $window.Radial.PointAim([Drawing.PointF]::new(0,76))
     $wheel=[Windows.Forms.Message]::Create($window.Handle,0x020A,[IntPtr]::new(-120*65536),[IntPtr]::Zero)
     Assert-Radial ($window.Radial.PreFilterMessage([ref]$wheel) -and $window.Radial.Reading -and $window.Radial.AimIndex -eq -1) 'Ctrl+scroll reads definitions and clears the ray target.'
     $window.Radial.FinishAim($true)
     Assert-Radial ($window.Visible -and -not $window.Radial.PointerLocked) 'Releasing a reading gesture cannot submit the copy choice.'
+    $editHandle=$window.Query.Handle
+    $window.Query.Select(1,3)
+    $window.Results.SelectedIndex=1
+    $choice=$window.Results.SelectedItem
+    $command=$window.GetType().GetMethod('ProcessCmdKey',[Reflection.BindingFlags]'Instance,NonPublic')
+    function Press-Tab {
+        $tab=[Windows.Forms.Message]::Create($editHandle,0x0100,[IntPtr]9,[IntPtr]0)
+        Assert-Radial ($command.Invoke($window,[object[]]@($tab,[Windows.Forms.Keys]::Tab))) 'Tab is consumed by the radial editor.'
+    }
+    Press-Tab
+    Pump-Radial 680
+    Assert-Radial ($window.Radial.IsList -and $window.Results.Visible -and $window.Radial.DefinitionBounds.Height -gt 0 -and $window.Radial.Following) 'The list embeds actions and the local definition.'
+    Assert-Radial ($window.Query.Handle -eq $editHandle -and $window.Query.Focused -and $window.Query.SelectedText -eq 'ell' -and $window.Results.SelectedItem -eq $choice) 'Tab preserves native edit focus, selection and candidate identity.'
+    $listReader=$window.GetType().GetField('definition',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($window)
+    Assert-Radial ($listReader.Visible -and $listReader.Text -like '*你好*') 'The native list reader contains the definition.'
+    $press=[Windows.Forms.Message]::Create($editHandle,0x0100,[IntPtr]17,[IntPtr]::Zero)
+    [void]$window.Radial.PreFilterMessage([ref]$press)
+    Assert-Radial (-not $window.Radial.Following -and -not $window.Radial.Aiming -and $window.Radial.PreFilterMessage([ref]$wheel)) 'Ctrl pins the list and scrolls the definition.'
+    [void]$window.Radial.PreFilterMessage([ref]$release)
+    Assert-Radial ($window.Radial.Following -and $window.Visible -and $window.Results.SelectedItem -eq $choice) 'Releasing Ctrl resumes tracking without executing a row.'
+    Press-Tab
+    Pump-Radial 670
+    Assert-Radial (-not $window.Radial.IsList -and $window.Query.Handle -eq $editHandle -and $window.Query.SelectedText -eq 'ell' -and $window.Results.SelectedItem -eq $choice) 'Returning to the wheel preserves the native editor.'
     $controller.ShowWebTranslations()
     Assert-Radial (-not $window.DictionaryDefinition -and @($window.Results.Items | Where-Object Kind -eq 'translation').Count -eq 2) 'Web translation remains reachable from the dictionary.'
+    Assert-Radial ($window.Radial.AutoExpand -and [TokcatLauncherRadial]::InputFill('abcdefghijk') -lt 1 -and [TokcatLauncherRadial]::InputFill('长输入应按实际宽度展开') -gt 1) 'Old settings expand by measured width, including CJK.'
+    $window.Query.Text='abcdefghijklm'
+    Assert-Radial ($window.Radial.Pressure -gt 0 -and -not $window.Radial.IsList) 'The input arc lights up near capacity.'
+    Press-Tab
+    Pump-Radial 110
+    $phase=$window.Radial.ListProgress
+    Press-Tab
+    if (-not [TokcatRadialMotion]::ReducedMotion -and $phase -lt 1) {
+        Assert-Radial ($phase -gt 0 -and $window.Radial.SwitchingLayout -and $window.Radial.ListProgress -eq $phase) 'Tab reverses the in-flight transition at the same phase.'
+    }
+    Pump-Radial 670
+    Assert-Radial (-not $window.Radial.IsList -and -not $window.Radial.SwitchingLayout -and $window.Opacity -eq 1) 'Reversal leaves a fully visible wheel.'
+    $window.Query.Text='tran+'+('长文本 原生换行 ' * 20)
+    Pump-Radial 680
+    Assert-Radial ($window.Radial.IsList -and $window.Query.Height -ge 3*$window.Query.Font.Height -and $window.Query.Height -lt 5*$window.Query.Font.Height -and $null -eq $window.Query.Region) 'Long text expands up to four native lines.'
+    Press-Arrow Down
+    Assert-Radial ($window.Results.SelectedIndex -eq 0) 'Down enters the list.'
+    Press-Arrow Up
+    Assert-Radial ($window.Results.SelectedIndex -eq -1) 'Up restores input editing.'
+    $window.Query.Clear()
+    Pump-Radial 670
+    $window.Radial.AutoExpand=$false
+    $window.Query.Text='manual only even for a long query'
+    Assert-Radial (-not $window.Radial.IsList -and $window.Radial.Pressure -eq 0) 'Manual mode disables automatic expansion and pressure.'
+    Press-Tab
+    Pump-Radial 670
+    Assert-Radial ($window.Radial.IsList) 'Manual Tab remains available.'
+    $window.Query.Clear()
+    Pump-Radial 670
+    Assert-Radial (-not $window.Radial.IsList) 'Clearing the query resets manual mode.'
+    $window.Radial.AutoExpand=$true
     $window.Query.Text='sqrt(9)+2^3'; Pump-Radial 80
     Assert-Radial ($window.Results.Items[0].Kind -eq 'calculation' -and $window.Results.Items[0].Title -eq '11') 'Calculator results occupy the primary bubble.'
     $window.Radial.Navigate([Windows.Forms.Keys]::Right)
     Assert-Radial (-not $window.Radial.Following) 'Spatial keyboard selection freezes the wheel.'
     $window.Radial.BeginAim() | Out-Null
-    Assert-Radial ($window.Radial.Aiming -and $window.Radial.PointerLocked) 'Ctrl pointing locks the pointer.'
+    Assert-Radial ($window.Radial.Aiming -and -not $window.Radial.PointerLocked) 'Ctrl freezes the wheel and leaves the system pointer free.'
+    $pressVector=$window.Radial.AimVector
+    $window.Radial.PointAim([Drawing.PointF]::new(($pressVector.X+1),$pressVector.Y))
+    Assert-Radial ($window.Radial.AimIndex -eq -1) 'Tiny pointer jitter does not arm an edge-clamped result.'
     $window.Radial.FinishAim($true)
     Assert-Radial ($window.Visible -and -not $window.Radial.PointerLocked) 'A Ctrl tap in the dead zone neither submits nor keeps the pointer locked.'
-    $window.Radial.BeginAim() | Out-Null; $window.Radial.MoveAim(0,76)
+    $window.Radial.BeginAim() | Out-Null; $window.Radial.PointAim([Drawing.PointF]::new(0,76))
+    $window.Radial.PointAim([Drawing.PointF]::new(0,700))
+    Assert-Radial ($window.Radial.AimVector.Y -eq 700) 'The ray tracks the actual cursor beyond the outer radius.'
     $window.Radial.CancelAim()
     Assert-Radial ($window.Visible -and -not $window.Radial.PointerLocked) 'Cancelling a populated aim never executes it.'
     $window.Query.Text='setup'; $opened=@{Value=$false}; $controller.add_OpenSettings({$opened.Value=$true}.GetNewClosure())
-    $window.Radial.BeginAim() | Out-Null; $window.Radial.MoveAim(0,76); $window.Radial.FinishAim($true)
+    $window.Radial.BeginAim() | Out-Null; $window.Radial.PointAim([Drawing.PointF]::new(0,76)); $window.Radial.FinishAim($true)
     Assert-Radial ($opened.Value -and -not $window.Visible -and -not $window.Radial.PointerLocked) ('Release executes the sector under the ray and restores the pointer. opened='+$opened.Value+' visible='+$window.Visible+' locked='+$window.Radial.PointerLocked+' hint='+$window.Hint.Text+' kinds='+($window.Results.Items.Kind -join ','))
     $controller.Show(); $window.Query.Text='输入中文 café 👩‍💻 é'; Pump-Radial 80
     Assert-Radial ($window.Query -eq $nativeEditor -and $window.Query.IsHandleCreated) 'The native editor is retained for IME and Unicode.'

@@ -78,6 +78,7 @@ public sealed class TokcatLauncherSettings
     public string LauncherPalette { get; set; }
     public string RadialPalette { get; set; }
     public bool AutoTextColor { get; set; }
+    public bool RadialAutoExpand { get; set; }
     public string PreferredSearchKeyword { get; set; }
     public string DefaultTranslationId { get; set; }
     public string DictionaryPath { get; set; }
@@ -95,6 +96,7 @@ public sealed class TokcatLauncherSettings
         Modifiers = 1;
         Key = 32;
         Skin = "classic";
+        RadialAutoExpand = true;
         LauncherPalette = RadialPalette = "original";
         Translations = TokcatLauncherTranslationProvider.Defaults();
         DefaultTranslationId = Translations[0].Id;

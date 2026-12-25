@@ -211,7 +211,7 @@ public sealed class TokcatRadialMotion
     }
 }
 
-public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
+public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
 {
     readonly TokcatLauncherWindow window;
     readonly TokcatLauncherIcons icons;
@@ -226,7 +226,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     bool following;
     public bool Following
     {
-        get { return following; }
+        get { return IsList ? !listPin.HasValue : following; }
         private set
         {
             following = value; surface.SetFollowing(value);
@@ -238,7 +238,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     public int AimIndex { get; private set; }
     public PointF AimVector { get; private set; }
     public float Scale { get; private set; }
-    public bool PointerLocked { get; private set; }
+    public bool PointerLocked { get { return false; } }
     public event EventHandler FrameChanged;
     bool filtering, ignoreControl, wasFollowing, rendering, preciseTimer;
     volatile bool dirty = true;
@@ -282,8 +282,9 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     public int MaskBuildCount { get; private set; }
     public int ContentBuildCount { get; private set; }
     bool lostActivation;
-    Point previousPointer, lockedPointer;
-    NativeRect previousClip;
+    Point previousPointer;
+    PointF aimPress;
+    bool aimMoved;
     int selectionStart = -1, selectionLength = -1;
     readonly TokcatRadialReadingWindow dictionaryWindow = new TokcatRadialReadingWindow();
     readonly TokcatDictionaryReader readingText = new TokcatDictionaryReader();
@@ -293,21 +294,13 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     volatile int accessibleSelected = -1;
     public TokcatLauncherResult[] AccessibleItems { get { return accessibleItems; } }
     public bool Active { get { return window.Appearance != null && window.Appearance.IsRadial; } }
-    [DllImport("user32.dll")] static extern bool HideCaret(IntPtr handle);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr handle, int message, IntPtr first, IntPtr second);
     [DllImport("user32.dll")] static extern uint GetQueueStatus(uint flags);
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
-    [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)] struct RawDevice { public ushort Page, Usage; public uint Flags; public IntPtr Target; }
-    [StructLayout(LayoutKind.Sequential)] struct RawHeader { public uint Type, Size; public IntPtr Device, Parameter; }
-    [DllImport("user32.dll")] static extern bool GetClipCursor(out NativeRect rectangle);
-    [DllImport("user32.dll")] static extern bool ClipCursor(ref NativeRect rectangle);
     [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr handle, uint affinity);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr handle, uint flags);
-    [DllImport("user32.dll")] static extern bool RegisterRawInputDevices(RawDevice[] devices, uint count, uint size);
-    [DllImport("user32.dll")] static extern uint GetRawInputData(IntPtr input, uint command, [Out] byte[] data, ref uint size, uint headerSize);
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wparam, IntPtr lparam);
     public TokcatLauncherRadial(TokcatLauncherWindow window, TokcatLauncherIcons icons)
     {
@@ -320,9 +313,9 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         };
         Following = true; AimIndex = -1;
         surface.MouseDown += delegate(object sender, MouseEventArgs e) {
-            if (e.Button != MouseButtons.Left) return;
+            if (IsList || !window.Visible || e.Button != MouseButtons.Left) return;
             if (!surface.Bounds.IsEmpty) window.Location = surface.Bounds.Location;
-            if (Aiming) { FinishAim(true); return; }
+            if (Aiming) { ReleaseAim(); return; }
             Following = false; window.Query.Focus();
             var snapshot = e as TokcatLauncherPointerFollower.ClickEvent;
             string id = snapshot == null ? Motion.HitTest(LocalPoint(surface.PointToScreen(e.Location))) : snapshot.ItemId;
@@ -334,17 +327,15 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         window.VisibleChanged += delegate { if (!window.Visible) Stop(); };
         // The fog carries only an overall color, so moving a settled wheel is
         // a compositor translation, independent of sampling or rasterization.
-        window.LocationChanged += delegate { if (Active && window.Visible && !window.IsPreview) surface.MoveTo(window.Location); };
+        window.LocationChanged += delegate { if (Active && !IsList && window.Visible && !window.IsPreview) surface.MoveTo(window.Location); };
         window.Results.SelectedIndexChanged += delegate { accessibleSelected = window.Results.SelectedIndex; dirty = true; };
-        window.Query.TextChanged += delegate { dirty = true; };
-        window.Query.CompositionChanged += delegate { CancelAim(); dirty = true; };
+        window.Query.TextChanged += delegate { CancelAim(); dirty = true; };
+        window.Query.CompositionChanged += delegate { CancelAim(); if (Active && !window.Query.Composing) UpdateExpansion(); dirty = true; };
         icons.Changed += delegate { System.Threading.Interlocked.Increment(ref iconRevision); dirty = true; };
         dictionaryWindow.Initialize(readingText, window);
         dictionaryWindow.AccessibleName = "词典释义"; readingText.AccessibleName = "词典释义，可滚动阅读";
         dictionaryWindow.Deactivate += delegate { NotifyDeactivated(); };
-        Application.ApplicationExit += OnExit;
     }
-    void OnExit(object sender, EventArgs e) { UnlockPointer(); }
     public bool SetCaptureAffinity(uint affinity)
     {
         return SetWindowDisplayAffinity(surface.Handle, affinity) && dictionaryWindow.SetCaptureAffinity(affinity);
@@ -352,7 +343,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     public IntPtr[] CaptureHandles { get { return new[] { window.Handle, surface.Handle }.Concat(dictionaryWindow.CaptureHandles).ToArray(); } }
     public bool OwnsFocus { get { return dictionaryWindow.ContainsFocus; } }
     public void NotifyDeactivated() { lostActivation = true; }
-    public Rectangle DefinitionBounds { get { return dictionaryWindow.Visible ? Rectangle.Inflate(dictionaryWindow.Bounds, (int)(16 * window.LayoutScale), (int)(26 * window.LayoutScale)) : Rectangle.Empty; } }
+    public Rectangle DefinitionBounds { get { return IsList ? window.ListDefinitionBounds : dictionaryWindow.Visible ? Rectangle.Inflate(dictionaryWindow.Bounds, (int)(16 * window.LayoutScale), (int)(26 * window.LayoutScale)) : Rectangle.Empty; } }
     public int SelectedIndex { get { return accessibleSelected; } }
     public Point ScreenOrigin { get { var live = surface.Bounds; return live.IsEmpty ? window.Location : live.Location; } }
     public void PerformAccessibleItem(string id)
@@ -374,8 +365,11 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         var retained = new HashSet<string>(current.Select(i => i.Key).Concat(Motion.Entries.Select(e => e.Id)));
         foreach (var id in resultGeometry.Keys.Where(id => !retained.Contains(id)).ToArray()) resultGeometry.Remove(id);
         foreach (var slot in Layout.Slots) resultGeometry[current[slot.Index].Key] = new TokcatRadialMotion.Pose { Radius = slot.Radius, Span = slot.Span };
-        Motion.Update(current, Layout, animated && !Aiming && !window.IsPreview);
-        ResizeCanvas(); dirty = true;
+        Motion.Update(current, Layout, animated && !Aiming && !IsList && !window.IsPreview);
+        if (!IsList) ResizeCanvas();
+        UpdateExpansion();
+        if (IsList) window.FitRadialList(listPin ?? Cursor.Position, true);
+        dirty = true;
         if (window.Visible && !window.IsPreview) QueueFrame();
         if (window.IsPreview && FrameChanged != null) FrameChanged(this, EventArgs.Empty);
     }
@@ -385,7 +379,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         lostActivation = false;
         previousPointer = Cursor.Position; ignoreControl = (Control.ModifierKeys & Keys.Control) != 0;
         if (!filtering) { Application.AddMessageFilter(this); filtering = true; }
-        surface.SetFollowing(Following);
+        surface.SetFollowing(!IsList && Following);
         if (!preciseTimer) preciseTimer = timeBeginPeriod(1) == 0;
         System.Threading.Interlocked.Exchange(ref frameWindow, window.Handle);
         // Stay below the legacy ~15.6 ms timer tick. A native posted message
@@ -418,15 +412,19 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     }
     public void ResetAnchor()
     {
+        listOverride = null; FinishLayout(false);
         Following = true; Motion.Finish(); ResizeCanvas(); Follow(Cursor.Position); previousPointer = Cursor.Position;
+    }
+    float WheelScale()
+    {
+        if (window.IsPreview) return window.LayoutScale;
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        return Math.Max(0.1f, Math.Min(window.LayoutScale, (float)(Math.Min(area.Width, area.Height) / (Motion.Extent * 2))));
     }
     void ResizeCanvas()
     {
-        var area = Screen.FromPoint(window.IsPreview ? window.Location : Cursor.Position).WorkingArea;
-        float scale = Math.Min(window.LayoutScale, (float)(Math.Min(area.Width, area.Height) / (Motion.Extent * 2)));
-        if (window.IsPreview) scale = window.LayoutScale;
         Point center = new Point(window.Left + window.Width / 2, window.Top + window.Height / 2);
-        Scale = Math.Max(0.1f, scale);
+        Scale = WheelScale();
         int side = (int)Math.Ceiling(Motion.Extent * 2 * Scale);
         if (window.ClientSize != new Size(side, side))
         {
@@ -446,7 +444,17 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     }
     public void Navigate(Keys direction)
     {
-        CancelAim(); ignoreControl = true; Following = false;
+        if (SwitchingLayout) FinishLayout(destinationList);
+        CancelAim(); ignoreControl = true;
+        if (IsList)
+        {
+            int index = window.Results.SelectedIndex;
+            if (direction == Keys.Down || (index < 0 && direction == Keys.Up))
+                window.Results.SelectedIndex = Math.Min(index + 1, window.Results.Items.Count - 1);
+            else if (direction == Keys.Up) window.Results.SelectedIndex = index - 1;
+            return;
+        }
+        Following = false;
         var positions = new Dictionary<int, PointF>(); var items = Items;
         foreach (var entry in Motion.Entries.Where(e => !e.Departing)) { int index = Array.FindIndex(items, r => r.Key == entry.Id); if (index >= 0) positions[index] = entry.Pose.Center; }
         int next = Layout.Neighbor(window.Results.SelectedIndex, direction, positions);
@@ -455,65 +463,54 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     }
     public bool BeginAim()
     {
-        if (!Active || window.Query.Composing || window.IsPreview || PointerLocked) return false;
+        if (!Active || window.Query.Composing || window.IsPreview || Aiming || IsList) return false;
         Motion.Finish(); ResizeCanvas(); wasFollowing = Following; Following = false;
-        GetClipCursor(out previousClip); lockedPointer = Cursor.Position;
-        // Raw mouse deltas keep the ray moving while the actual pointer remains
-        // stationary, matching the Mac cursor association without warp jitter.
-        var device = new RawDevice { Page = 1, Usage = 2, Flags = 0x100, Target = window.Handle };
-        if (!RegisterRawInputDevices(new[] { device }, 1, (uint)Marshal.SizeOf(typeof(RawDevice)))) { Following = wasFollowing; return false; }
-        var clip = new NativeRect { Left = lockedPointer.X, Top = lockedPointer.Y, Right = lockedPointer.X + 1, Bottom = lockedPointer.Y + 1 };
-        if (!ClipCursor(ref clip))
-        {
-            RegisterRawInputDevices(new[] { new RawDevice { Page = 1, Usage = 2, Flags = 1 } }, 1, (uint)Marshal.SizeOf(typeof(RawDevice)));
-            Following = wasFollowing; return false;
-        }
-        PointerLocked = true; Aiming = true; Reading = false; AimIndex = -1; AimVector = PointF.Empty;
-        previousPointer = lockedPointer; dirty = true; return true;
+        Aiming = true; Reading = false; AimIndex = -1; aimMoved = false;
+        previousPointer = Cursor.Position;
+        aimPress = AimVector = LocalPoint(previousPointer);
+        dirty = true; return true;
     }
-    public void MoveAim(float dx, float dy)
+    public void PointAim(PointF vector)
     {
         if (!Aiming || Reading) return;
-        double x = AimVector.X + dx, y = AimVector.Y + dy, length = Math.Sqrt(x * x + y * y), limit = Layout.OuterRadius + 16;
-        if (length > limit) { x *= limit / length; y *= limit / length; }
-        AimVector = new PointF((float)x, (float)y); AimIndex = Layout.HitTest(AimVector, true);
-        dirty = true;
+        float dx = vector.X - aimPress.X, dy = vector.Y - aimPress.Y;
+        aimMoved |= dx * dx + dy * dy >= 9;
+        AimVector = vector;
+        int next = aimMoved ? Layout.HitTest(vector, true) : -1;
+        if (next != AimIndex) { AimIndex = next; dirty = true; }
+    }
+    void ReleaseAim()
+    {
+        // Key-up may precede the final coalesced mouse-move message.
+        if (!Aiming) return;
+        PointAim(LocalPoint(Cursor.Position));
+        FinishAim(true);
     }
     public void FinishAim(bool commit)
     {
-        if (!Aiming) { UnlockPointer(); return; }
+        if (!Aiming) return;
         int target = commit && !Reading ? AimIndex : -1;
         Aiming = false; Reading = false; AimIndex = -1; AimVector = PointF.Empty; Following = wasFollowing;
-        UnlockPointer(); dirty = true;
+        overlay.HideOverlay(); dirty = true;
         if (target >= 0 && target < Items.Length) { window.Results.SelectedIndex = target; window.SubmitRadial(); }
     }
     public void CancelAim() { FinishAim(false); }
-    void UnlockPointer()
-    {
-        if (!PointerLocked) return;
-        RegisterRawInputDevices(new[] { new RawDevice { Page = 1, Usage = 2, Flags = 1 } }, 1, (uint)Marshal.SizeOf(typeof(RawDevice)));
-        ClipCursor(ref previousClip); PointerLocked = false;
-    }
     public bool PreFilterMessage(ref Message message)
     {
         if (!Active || !window.Visible || window.IsPreview) return false;
-        if (message.Msg == 0x00FF && Aiming)
-        {
-            uint size = 0, header = (uint)Marshal.SizeOf(typeof(RawHeader));
-            if (GetRawInputData(message.LParam, 0x10000003, null, ref size, header) == 0 && size >= header + 24 && size <= 65536)
-            {
-                var bytes = new byte[size];
-                if (GetRawInputData(message.LParam, 0x10000003, bytes, ref size, header) != uint.MaxValue && BitConverter.ToUInt32(bytes, 0) == 0 && (BitConverter.ToUInt16(bytes, (int)header) & 1) == 0)
-                    MoveAim(BitConverter.ToInt32(bytes, (int)header + 12) * 1.6f / Scale, BitConverter.ToInt32(bytes, (int)header + 16) * 1.6f / Scale);
-            }
-            // Let DefWindowProc perform WM_INPUT cleanup.
-            return false;
-        }
         if (message.Msg == 0x0100 || message.Msg == 0x0104)
         {
             if (window.Query.Composing) { CancelAim(); ignoreControl = true; return false; }
             Keys key = (Keys)message.WParam.ToInt32();
-            if (key == Keys.ControlKey || key == Keys.LControlKey || key == Keys.RControlKey) { if (!ignoreControl && (Control.ModifierKeys & (Keys.Shift | Keys.Alt)) == 0) BeginAim(); return false; }
+            if (key == Keys.ControlKey || key == Keys.LControlKey || key == Keys.RControlKey)
+            {
+                if (!ignoreControl && (Control.ModifierKeys & (Keys.Shift | Keys.Alt)) == 0)
+                {
+                    if (SwitchingLayout) FinishLayout(destinationList);
+                    if (IsList) PinList(true); else BeginAim();
+                }
+                return false;
+            }
             if (Aiming)
             {
                 if (key == Keys.Enter)
@@ -521,21 +518,25 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
                     // Keep Windows' existing reveal-file shortcut when a Ctrl
                     // hold has not yet pointed at a sector.
                     var selected = window.SubmissionResult;
-                    if (selected != null && selected.IsFileAction && AimVector.X * AimVector.X + AimVector.Y * AimVector.Y < 24 * 24) { CancelAim(); ignoreControl = true; return false; }
-                    FinishAim(true); return true;
+                    if (selected != null && selected.IsFileAction && AimIndex < 0) { CancelAim(); ignoreControl = true; return false; }
+                    ReleaseAim(); return true;
                 }
                 CancelAim(); ignoreControl = true;
             }
         }
         if ((message.Msg == 0x0101 || message.Msg == 0x0105) && ((Keys)message.WParam.ToInt32() == Keys.ControlKey || (Keys)message.WParam.ToInt32() == Keys.LControlKey || (Keys)message.WParam.ToInt32() == Keys.RControlKey))
-        { FinishAim(true); ignoreControl = false; }
+        { PinList(false); ReleaseAim(); ignoreControl = false; }
+        if (message.Msg == 0x020A && IsList && listPin.HasValue && window.DictionaryDefinition != null)
+        {
+            window.ScrollListDefinition((short)(message.WParam.ToInt64() >> 16)); return true;
+        }
         if (message.Msg == 0x020A && Aiming && window.DictionaryDefinition != null)
         {
-            Reading = true; AimIndex = -1; AimVector = PointF.Empty;
+            overlay.HideOverlay(); Reading = true; AimIndex = -1; AimVector = PointF.Empty;
             int delta = (short)(message.WParam.ToInt64() >> 16);
             SendMessage(readingText.Handle, 0x00B6, IntPtr.Zero, new IntPtr(-delta / 40)); dirty = true; return true;
         }
-        if (message.Msg == 0x0201 && Aiming) { FinishAim(true); return true; }
+        if (message.Msg == 0x0201 && Aiming) { ReleaseAim(); return true; }
         return false;
     }
     void Tick()
@@ -548,9 +549,18 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         if (window.Query.Composing && Aiming) { CancelAim(); ignoreControl = true; }
         if ((Control.ModifierKeys & (Keys.Shift | Keys.Alt)) != 0 && Aiming) { CancelAim(); ignoreControl = true; }
         bool control = (Control.ModifierKeys & Keys.Control) != 0;
-        if (!control && Aiming) { FinishAim(true); ignoreControl = false; }
+        if (!control && Aiming) { ReleaseAim(); if (!window.Visible) return; ignoreControl = false; }
         if (!control) ignoreControl = false;
         Point pointer = Cursor.Position;
+        if (IsList)
+        {
+            TickList(pointer, control);
+            if (IsList) return;
+        }
+        if (Aiming && !Reading && (pointer != previousPointer || dirty))
+        {
+            PointAim(LocalPoint(pointer)); PresentRay(pointer);
+        }
         if (!Aiming && pointer != previousPointer)
         {
             if (Following)
@@ -587,7 +597,6 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             if (historyRoll.Elapsed.TotalMilliseconds >= HistoryRollMilliseconds) EndHistoryRoll();
         }
         if (selectionStart != window.Query.SelectionStart || selectionLength != window.Query.SelectionLength) { selectionStart = window.Query.SelectionStart; selectionLength = window.Query.SelectionLength; dirty = true; }
-        HideCaret(window.Query.Handle);
         if (renderedIconRevision != System.Threading.Volatile.Read(ref iconRevision)) dirty = true;
         if (!dirty || rendering) return;
         rendering = true;
@@ -614,6 +623,8 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         System.Threading.Interlocked.Exchange(ref frameWindow, IntPtr.Zero);
         if (!disposed) timer.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
         CancelAim(); Motion.Finish(); surface.Hide(); dictionaryWindow.Hide();
+        listOverride = null; listPin = null; measuredQuery = null; Pressure = 0;
+        if (IsList || SwitchingLayout) FinishLayout(false);
         if (preciseTimer) { timeEndPeriod(1); preciseTimer = false; }
         if (contentLayer != null) { contentLayer.Dispose(); contentLayer = null; }
         if (presentation != null) { presentation.Dispose(); presentation = null; }
@@ -625,6 +636,10 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     }
     public void ShowDictionary()
     {
+        if (IsList)
+        {
+            window.FitRadialList(listPin ?? Cursor.Position, true); return;
+        }
         if (!Active || window.IsPreview || !window.Visible || window.DictionaryDefinition == null) { dictionaryWindow.Hide(); return; }
         var word = TokcatLauncherTranslationInput.Parse(window.Query.Text);
         string title = word == null ? window.Query.Text : word.Text;
@@ -703,7 +718,6 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             g.ScaleTransform(Scale, Scale); g.TranslateTransform((float)Motion.Extent, (float)Motion.Extent);
             DrawInput(g);
-            if (Aiming) DrawRay(g);
         }
     }
     void BlurMask(int width, int height, int stride, int radius)
@@ -918,6 +932,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
 
     void DrawInput(Graphics g)
     {
+        DrawPressure(g);
         bool editing = !Aiming && window.Results.SelectedIndex == TokcatRadialLayout.InputIndex;
         if (editing && historyRoll.IsRunning)
         {
@@ -934,7 +949,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         Color color = query.Length == 0 || window.Results.SelectedIndex >= 0 ? style.Secondary : style.Foreground;
         color = Color.FromArgb((int)(color.A * Math.Cos(rollAngle)), color);
         using (var font = new Font(query.Length == 0 ? "Microsoft YaHei UI" : "Consolas", query.Length == 0 ? 14 : 18, FontStyle.Regular, GraphicsUnit.Pixel))
-            DrawArcText(g, query.Length == 0 ? "输入内容…" : query, 76, Math.PI * 1.5, Math.PI * 0.76, font, color, true,
+            DrawArcText(g, query.Length == 0 ? "输入内容…" : query, 76 * (1 + .054 * Pressure), Math.PI * 1.5, Math.PI * 0.76, font, color, true,
                 !editing || query.Length == 0 ? -1 : window.Query.Composing ? window.Query.CompositionStart + window.Query.CompositionCaret : window.Query.SelectionStart,
                 editing && !window.Query.Composing ? window.Query.SelectionLength : 0,
                 editing && window.Query.Composing ? window.Query.CompositionStart : -1, (window.Query.CompositionText ?? "").Length, rollAngle);
@@ -1131,7 +1146,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             {
                 string glyph = text.Substring(ranges[i], ranges[i + 1] - ranges[i]);
                 glyphs[i] = glyph;
-                double advance = Math.Max(2, g.MeasureString(glyph, char.IsSurrogatePair(glyph, 0) ? emojiFont : font, PointF.Empty, format).Width + 0.35);
+                double advance = GlyphAdvance(g, glyph, font, emojiFont, format);
                 advances[i] = advance;
                 width += advance;
             }
@@ -1202,7 +1217,6 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         PointF vector = AimVector; double length = Math.Sqrt(vector.X * vector.X + vector.Y * vector.Y);
         if (length > 2)
         {
-            if (AimIndex >= 0) { double reach = Math.Max(length, Layout.Slots.First(s => s.Index == AimIndex).Radius); vector = new PointF((float)(vector.X * reach / length), (float)(vector.Y * reach / length)); length = reach; }
             float spread = (float)Math.Min(4.5, length * 0.023);
             for (int i = 0; i < spectrum.Length; i++)
             {
@@ -1224,7 +1238,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     public void Dispose()
     {
         if (disposed) return;
-        Stop(); disposed = true; Application.ApplicationExit -= OnExit; timer.Dispose(); surface.Dispose(); dictionaryWindow.Dispose();
+        Stop(); disposed = true; overlay.Dispose(); timer.Dispose(); surface.Dispose(); dictionaryWindow.Dispose();
     }
 }
 
@@ -1445,6 +1459,10 @@ sealed class TokcatRadialSurface : Form
         public override void DoDefaultAction() { radial.PerformAccessibleItem(id); }
     }
     public void MoveTo(Point point) { if (Visible) SetWindowPos(Handle, IntPtr.Zero, point.X, point.Y, 0, 0, 0x0010 | 0x0001 | 0x0004 | 0x0200 | 0x0400); }
+    public void HideOverlay()
+    {
+        if (IsHandleCreated) SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0080 | 0x0010 | 0x0007);
+    }
     public void Update(Bitmap image, Point point, IntPtr launcher)
     {
         IntPtr dc = CreateCompatibleDC(IntPtr.Zero), bitmap = image.GetHbitmap(Color.FromArgb(0)), previous = SelectObject(dc, bitmap);
@@ -1452,7 +1470,10 @@ sealed class TokcatRadialSurface : Form
         {
             Size size = image.Size; Point origin = Point.Empty; var blend = new Blend { Alpha = 255, Format = 1 };
             if (!UpdateLayeredWindow(Handle, IntPtr.Zero, ref point, ref size, dc, ref origin, 0, ref blend, 2)) throw new System.ComponentModel.Win32Exception();
-            if (!Visible) { Show(); SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0010 | 0x0001 | 0x0002); }
+            // Showing a second Form on the editor thread can deactivate the
+            // launcher even with ShowWithoutActivation. Keep overlays native.
+            if (launcher != IntPtr.Zero) SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0040 | 0x0010 | 0x0003);
+            else if (!Visible) { Show(); SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0010 | 0x0001 | 0x0002); }
         }
         finally { SelectObject(dc, previous); DeleteObject(bitmap); DeleteDC(dc); }
     }
