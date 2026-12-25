@@ -27,7 +27,8 @@ public sealed class TokcatLauncherAppearance : IDisposable
     public bool IsCyber { get { return cyber; } }
     public TokcatLauncherFilm Film { get; private set; }
     public bool Styled { get { return cyber || Film != null; } }
-    Bitmap tintLayer;
+    Bitmap tintLayer, glass;
+    internal int WheelOpacity { get { return !transparency ? 255 : Film == null ? 212 : 203; } }
     internal int[] RadialTint { get; private set; }
     public bool IsRadial { get; private set; }
     public bool IsLight { get { return light ?? window.ClassicIsLight; } }
@@ -52,7 +53,12 @@ public sealed class TokcatLauncherAppearance : IDisposable
         {
             if (!window.Visible) { timer.Stop(); StopRadialCapture(); halo.Hide(); ReleaseImage(); SetWindowDisplayAffinity(window.Handle, 0); excluded = false; }
         };
-        window.LocationChanged += delegate { if (window.Visible && cyber) halo.Hide(); };
+        window.LocationChanged += delegate
+        {
+            if (!window.Visible || !cyber || !halo.Visible) return;
+            if (IsRadial && window.Radial.IsList) halo.MoveTo(ListEdgeOrigin);
+            else halo.Hide();
+        };
         window.ResizeEnd += delegate { if (window.Visible && cyber && !IsRadial && excluded) Capture(); };
         window.SizeChanged += delegate { if (window.Visible && cyber && !IsRadial && excluded) Capture(); };
     }
@@ -78,28 +84,20 @@ public sealed class TokcatLauncherAppearance : IDisposable
             tintLayer = film == null ? null : film.CreateTint();
             RadialTint = null;
         }
-        if (IsRadial && tintLayer != null && RadialTint == null)
-        {
-            var data = tintLayer.LockBits(new Rectangle(Point.Empty, tintLayer.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
-            try
-            {
-                RadialTint = new int[tintLayer.Width * tintLayer.Height];
-                Marshal.Copy(data.Scan0, RadialTint, 0, RadialTint.Length);
-            }
-            finally { tintLayer.UnlockBits(data); }
-        }
         automatic = autoTextColor;
         light = null;
         transparency = Convert.ToInt32(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1)) != 0;
         Surface = IsLight ? Color.FromArgb(235, 248, 244) : Color.FromArgb(20, 32, 38);
         if (!cyber) Surface = window.ClassicSurface;
         fogTarget = Surface; fogRed = Surface.R; fogGreen = Surface.G; fogBlue = Surface.B; fogUpdatedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (IsRadial) UpdateGlass();
         window.ApplyColors();
     }
 
     public void Prepare()
     {
         if (!cyber || window.IsPreview) return;
+        if (IsRadial && tintLayer != null && RadialTint == null) UpdateGlass();
         // Older systems turn exclusion into a black rectangle. Only capture through
         // a visible launcher on Windows 10 2004+, after both exclusions succeed.
         int build;
@@ -112,6 +110,8 @@ public sealed class TokcatLauncherAppearance : IDisposable
         if (IsRadial && excluded && transparency)
         {
             radialHandles = window.Radial.CaptureHandles;
+            Array.Resize(ref radialHandles, radialHandles.Length + 1);
+            radialHandles[radialHandles.Length - 1] = halo.Handle;
             radialCapture.Begin(); radialCapturing = true;
             QueueRadialCapture(true); return;
         }
@@ -122,7 +122,7 @@ public sealed class TokcatLauncherAppearance : IDisposable
     public void Presented()
     {
         if (!cyber || window.IsPreview) return;
-        if (IsRadial) { window.Radial.Present(); return; }
+        if (IsRadial) { window.Radial.Present(); if (window.Radial.IsList) PresentListEdges(window.Opacity); return; }
         ShowHalo();
         if (excluded && transparency) timer.Start();
     }
@@ -148,24 +148,74 @@ public sealed class TokcatLauncherAppearance : IDisposable
         return Color.FromArgb((desktop.R * b + tint.R * a) / 255, (desktop.G * b + tint.G * a) / 255, (desktop.B * b + tint.B * a) / 255);
     }
 
+    // Rebuild one small material texture when the sampled colors change.
+    // Use mirrored edges to avoid dark seams around the outer control bounds.
+    void UpdateGlass()
+    {
+        if (glass != null) { glass.Dispose(); glass = null; }
+        if (transparency && radialFrame != null)
+        {
+            const int grid = TokcatRadialBackdropCapture.Grid;
+            int side = TokcatLauncherFilm.TextureSize;
+            var bounds = new Rectangle(0, 0, side, side);
+            glass = new Bitmap(side, side, PixelFormat.Format32bppPArgb);
+            using (var samples = new Bitmap(grid, grid))
+            using (var wrap = new ImageAttributes())
+            using (var g = Graphics.FromImage(glass))
+            {
+                // Leave some of the common surface visible to soften local
+                // variation and keep the same text contrast across the panel.
+                for (int i = 0; i < radialFrame.Cells.Length; i++)
+                    samples.SetPixel(i % grid, i / grid, Color.FromArgb(188, BlendGlass(radialFrame.Cells[i])));
+                wrap.SetWrapMode(WrapMode.TileFlipXY);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(samples, bounds, 0, 0, grid, grid, GraphicsUnit.Pixel, wrap);
+                using (var light = new LinearGradientBrush(bounds, Color.FromArgb(IsLight ? 36 : 19, Color.White),
+                    Color.FromArgb(12, 6, 16, 22), 90f)) g.FillRectangle(light, bounds);
+                if (tintLayer != null) g.DrawImageUnscaled(tintLayer, 0, 0);
+            }
+        }
+        var texture = glass ?? tintLayer;
+        if (texture == null) { RadialTint = null; return; }
+        var data = texture.LockBits(new Rectangle(Point.Empty, texture.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        try
+        {
+            RadialTint = new int[texture.Width * texture.Height];
+            Marshal.Copy(data.Scan0, RadialTint, 0, RadialTint.Length);
+        }
+        finally { texture.UnlockBits(data); }
+    }
+
     public bool PollRadialBackground()
     {
         if (!IsRadial || window.IsPreview || !window.Visible || !radialCapturing) return false;
         QueueRadialCapture(false);
         var next = radialCapture.TakeLatest();
+        bool list = window.Radial.IsList;
+        // A queued sample can still belong to the wheel or a previous stop.
+        if (next != null && (next.Bounds != window.Bounds || next.Matches(radialFrame)))
+        {
+            next.Dispose();
+            next = null;
+        }
+        if (list && next == null) return false;
         bool before = IsLight;
         if (next != null)
         {
             if (radialFrame != null) radialFrame.Dispose(); radialFrame = next;
             if (automatic) UpdateBrightness(next.Luminance);
             fogTarget = BlendGlass(next.Color);
+            UpdateGlass();
         }
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         double elapsed = Math.Min(0.1, (now - fogUpdatedAt) / (double)System.Diagnostics.Stopwatch.Frequency); fogUpdatedAt = now;
-        double step = 1 - Math.Exp(-elapsed / 0.12);
+        // The wheel blends pixels in one bitmap. In the list, commit the
+        // sampled surface and its matching text contrast in the same paint.
+        double step = list ? 1 : 1 - Math.Exp(-elapsed / 0.12);
         fogRed += (fogTarget.R - fogRed) * step; fogGreen += (fogTarget.G - fogGreen) * step; fogBlue += (fogTarget.B - fogBlue) * step;
         Color color = Color.FromArgb((int)Math.Round(fogRed), (int)Math.Round(fogGreen), (int)Math.Round(fogBlue));
-        bool changed = Surface != color;
+        bool changed = Surface != color || next != null;
         if (changed) { Surface = color; BackgroundRevision++; }
         if (before != IsLight) window.ApplyColors();
         return changed || before != IsLight;
@@ -184,9 +234,22 @@ public sealed class TokcatLauncherAppearance : IDisposable
         PaintTint(graphics, target);
     }
 
-    internal void PaintTint(Graphics graphics, Rectangle bounds)
+    internal void PaintTint(Graphics graphics, Rectangle bounds, int marginX = 0, int marginY = 0)
     {
-        if (tintLayer != null) graphics.DrawImage(tintLayer, bounds);
+        var texture = glass ?? tintLayer;
+        if (texture == null) return;
+        if (!IsRadial) { graphics.DrawImage(texture, bounds); return; }
+        // Mirror the same texture past the client area so the last pixels of
+        // the native controls meet the outer feather without a visible seam.
+        float sx = texture.Width / (float)Math.Max(1, bounds.Width);
+        float sy = texture.Height / (float)Math.Max(1, bounds.Height);
+        bounds.Inflate(marginX, marginY);
+        using (var wrap = new ImageAttributes())
+        {
+            wrap.SetWrapMode(WrapMode.TileFlipXY);
+            graphics.DrawImage(texture, bounds, -marginX * sx, -marginY * sy,
+                bounds.Width * sx, bounds.Height * sy, GraphicsUnit.Pixel, wrap);
+        }
     }
 
     void Capture()
@@ -256,11 +319,11 @@ public sealed class TokcatLauncherAppearance : IDisposable
         if (!window.IsPreview || !cyber || !transparency) return;
         if (IsRadial)
         {
-            Color color = TokcatRadialBackdropCapture.Average(source);
-            var sample = new TokcatRadialBackdropCapture.Frame(color, new Rectangle(Point.Empty, source.Size));
-            if (automatic) UpdateBrightness(sample.Luminance);
-            Surface = BlendGlass(color);
-            ReleaseImage(); window.ApplyColors(); return;
+            ReleaseImage();
+            radialFrame = TokcatRadialBackdropCapture.Sample(source, new Rectangle(Point.Empty, source.Size));
+            if (automatic) UpdateBrightness(radialFrame.Luminance);
+            Surface = BlendGlass(radialFrame.Color);
+            UpdateGlass(); window.ApplyColors(); return;
         }
         RenderSource(source); window.ApplyColors();
     }
@@ -276,13 +339,43 @@ public sealed class TokcatLauncherAppearance : IDisposable
         using (var brush = new SolidBrush(Surface)) graphics.FillRectangle(brush, target);
         if (backdrop != null) graphics.DrawImage(backdrop, target,
             new Rectangle(origin.X + MarginX, origin.Y + MarginY, target.Width, target.Height), GraphicsUnit.Pixel);
-        else if (tintLayer != null)
+        else if (glass != null || tintLayer != null)
         {
             var state = graphics.Save();
             graphics.SetClip(target, CombineMode.Intersect);
             PaintTint(graphics, new Rectangle(target.X - origin.X, target.Y - origin.Y, window.ClientSize.Width, window.ClientSize.Height));
             graphics.Restore(state);
         }
+    }
+
+    // Keep a click-through feather behind the native list. Its bitmap only
+    // changes with the material or viewport, never on a position-only update.
+    Bitmap listEdges;
+    int edgeRevision;
+    int EdgeX { get { return (int)Math.Round(42 * window.LayoutScale); } }
+    int EdgeY { get { return (int)Math.Round(22 * window.LayoutScale); } }
+    Point ListEdgeOrigin { get { return new Point(window.Left - EdgeX, window.Top - EdgeY); } }
+
+    internal void PresentListEdges(double opacity)
+    {
+        if (!IsRadial || window.IsPreview || !transparency || !window.Visible) return;
+        if (opacity <= 0 || !window.Radial.IsList) { halo.Hide(); return; }
+        var size = new Size(window.Width + 2 * EdgeX, window.Height + 2 * EdgeY);
+        if (listEdges == null || edgeRevision != BackgroundRevision || listEdges.Size != size)
+        {
+            if (listEdges != null) listEdges.Dispose();
+            using (var texture = new Bitmap(size.Width, size.Height))
+            {
+                using (var g = Graphics.FromImage(texture))
+                {
+                    g.Clear(Surface);
+                    PaintTint(g, new Rectangle(EdgeX, EdgeY, window.Width, window.Height), EdgeX, EdgeY);
+                }
+                listEdges = TokcatLauncherBackdrop.Feather(texture, EdgeX, EdgeY, true);
+            }
+            edgeRevision = BackgroundRevision;
+        }
+        halo.Update(listEdges, ListEdgeOrigin, window.Handle, (byte)Math.Round(255 * opacity));
     }
 
     void ShowHalo()
@@ -309,7 +402,14 @@ public sealed class TokcatLauncherAppearance : IDisposable
         return feather;
     }
 
-    void ReleaseImage() { BackgroundRevision++; if (backdrop != null) { backdrop.Dispose(); backdrop = null; } if (radialFrame != null) { radialFrame.Dispose(); radialFrame = null; } }
+    void ReleaseImage()
+    {
+        BackgroundRevision++;
+        if (backdrop != null) { backdrop.Dispose(); backdrop = null; }
+        if (radialFrame != null) { radialFrame.Dispose(); radialFrame = null; }
+        if (glass != null) { glass.Dispose(); glass = null; RadialTint = null; }
+        if (listEdges != null) { listEdges.Dispose(); listEdges = null; }
+    }
     public void Dispose() { timer.Stop(); timer.Dispose(); StopRadialCapture(); radialCapture.Dispose(); halo.Dispose(); ReleaseImage(); if (tintLayer != null) tintLayer.Dispose(); }
 }
 
@@ -328,13 +428,43 @@ sealed class TokcatLauncherBackdrop : Form
         get { var p = base.CreateParams; p.ExStyle |= 0x80000 | 0x20 | 0x08000000 | 0x80; return p; }
     }
     public TokcatLauncherBackdrop() { FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; }
-    public void Update(Bitmap image, Point point, IntPtr launcher)
+    internal static Bitmap Feather(Bitmap texture, double fadeX, double fadeY, bool marginsOnly = false)
+    {
+        var frame = new Bitmap(texture.Width, texture.Height, PixelFormat.Format32bppPArgb);
+        var bounds = new Rectangle(Point.Empty, texture.Size);
+        var from = texture.LockBits(bounds, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        var to = frame.LockBits(bounds, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        try
+        {
+            var pixels = new byte[from.Stride * from.Height]; Marshal.Copy(from.Scan0, pixels, 0, pixels.Length);
+            for (int y = 0; y < frame.Height; y++) for (int x = 0; x < frame.Width; x++)
+            {
+                double horizontal = Math.Min(1, Math.Min(x, frame.Width - 1 - x) / fadeX);
+                double vertical = Math.Min(1, Math.Min(y, frame.Height - 1 - y) / fadeY);
+                double coverage = horizontal * vertical;
+                // The native list fades separately during the star transition.
+                // Do not double its opacity with another copy behind the text.
+                int alpha = marginsOnly && coverage >= 1 ? 0 : (int)(255 * coverage * coverage * (3 - 2 * coverage));
+                int offset = y * from.Stride + x * 4;
+                pixels[offset] = (byte)(pixels[offset] * alpha / 255); pixels[offset + 1] = (byte)(pixels[offset + 1] * alpha / 255); pixels[offset + 2] = (byte)(pixels[offset + 2] * alpha / 255); pixels[offset + 3] = (byte)alpha;
+            }
+            Marshal.Copy(pixels, 0, to.Scan0, pixels.Length);
+        }
+        finally { texture.UnlockBits(from); frame.UnlockBits(to); }
+        return frame;
+    }
+    public void MoveTo(Point point)
+    {
+        SetWindowPos(Handle, IntPtr.Zero, point.X, point.Y, 0, 0, 0x0010 | 0x0001 | 0x0004 | 0x0200 | 0x0400);
+    }
+
+    public void Update(Bitmap image, Point point, IntPtr launcher, byte opacity = 255)
     {
         IntPtr dc = CreateCompatibleDC(IntPtr.Zero), bitmap = image.GetHbitmap(Color.FromArgb(0)), previous = SelectObject(dc, bitmap);
         try
         {
             Size size = image.Size; Point origin = Point.Empty;
-            var blend = new Blend { Alpha = 255, Format = 1 };
+            var blend = new Blend { Alpha = opacity, Format = 1 };
             UpdateLayeredWindow(Handle, IntPtr.Zero, ref point, ref size, dc, ref origin, 0, ref blend, 2);
             if (!Visible) Show();
             SetWindowPos(Handle, launcher, 0, 0, 0, 0, 0x0010 | 0x0001 | 0x0002);

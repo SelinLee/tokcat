@@ -105,17 +105,22 @@ public sealed partial class TokcatLauncherWindow
         placeholder.Bounds = Query.Bounds;
     }
 
+    int listDefinitionHeight;
+    int DisplayListDefinition()
+    {
+        var word = TokcatLauncherTranslationInput.Parse(Query.Text);
+        int measured = definition.Display(activeDefinition, word == null ? Query.Text : word.Text,
+            Appearance.Foreground, Appearance.Secondary, Appearance.Accent);
+        return Math.Min(Pixels(320), Math.Max(Pixels(88), measured + Pixels(18)));
+    }
+
     // Use the edit control's own line wrapping. After four lines Windows
     // scrolls the same editor to keep its insertion point visible.
-    internal void FitRadialList(Point pointer, bool revealSelection)
+    int MeasureListInput(int width, out int lines)
     {
-        Rectangle area = Screen.FromPoint(pointer).WorkingArea;
-        int width = Math.Min(area.Width, Pixels(560)), gap = Pixels(16);
-        int x = Math.Max(area.Left, Math.Min(pointer.X - width / 2, area.Right - width));
-        int y = pointer.Y + gap;
         if (input.Width != width) input.Width = width;
         Query.Width = Math.Max(1, width - Pixels(132));
-        int lines = SendMessage(Query.Handle, 0x00BA, IntPtr.Zero, IntPtr.Zero).ToInt32(); // EM_GETLINECOUNT
+        lines = SendMessage(Query.Handle, 0x00BA, IntPtr.Zero, IntPtr.Zero).ToInt32(); // EM_GETLINECOUNT
         // The native EDIT line pitch includes font fallback and can exceed
         // Font.Height (notably with CJK characters). Measure actual line starts.
         int pitch = Query.Font.Height;
@@ -124,19 +129,31 @@ public sealed partial class TokcatLauncherWindow
             int second = Query.GetFirstCharIndexFromLine(1);
             if (second >= 0) pitch = Math.Max(pitch, Query.GetPositionFromCharIndex(second).Y - Query.GetPositionFromCharIndex(0).Y);
         }
-        int inputHeight = Math.Max(Pixels(54), Pixels(24) + Math.Min(4, lines) * pitch);
+        return Math.Max(Pixels(54), Pixels(24) + Math.Min(4, lines) * pitch);
+    }
+
+    internal void FitRadialList(Point pointer, bool revealSelection)
+    {
+        Rectangle area = Screen.FromPoint(pointer).WorkingArea;
+        int width = Math.Min(area.Width, Pixels(560)), gap = Pixels(16);
+        int x = Math.Max(area.Left, Math.Min(pointer.X - width / 2, area.Right - width));
+        int y = pointer.Y + gap;
+        // Refit the viewports at screen edges without asking the native
+        // editor or dictionary to measure the same text on every mouse move.
+        int lines = 0, inputHeight = input.Height, footer = Hint.Height;
+        if (revealSelection || width != Width)
+        {
+            inputHeight = MeasureListInput(width, out lines);
+            footer = Query.DisplayText.Length == 0 && !RadialError ? 0 : Pixels(22);
+            if (activeDefinition != null)
+            {
+                dictionaryPanel.Width = width;
+                listDefinitionHeight = DisplayListDefinition();
+            }
+        }
         int row = Pixels(44), inset = Pixels(4);
         int rows = Math.Min(Results.Items.Count, activeDefinition == null ? 6 : 3);
-        int footer = Query.DisplayText.Length == 0 && !RadialError ? 0 : Pixels(22);
-        int body = 0;
-        if (activeDefinition != null)
-        {
-            dictionaryPanel.Width = width;
-            var word = TokcatLauncherTranslationInput.Parse(Query.Text);
-            int measured = definition.Display(activeDefinition, word == null ? Query.Text : word.Text,
-                Appearance.Foreground, Appearance.Secondary, Appearance.Accent);
-            body = Math.Min(Pixels(320), Math.Max(Pixels(88), measured + Pixels(18)));
-        }
+        int body = activeDefinition == null ? 0 : listDefinitionHeight;
         int fixedHeight = inputHeight + (rows > 0 ? 2 * inset : 0) + footer;
         int available = area.Bottom - y - fixedHeight;
         if (body > 0) body = Math.Max(Pixels(88), Math.Min(body, available - rows * row));
@@ -160,6 +177,7 @@ public sealed partial class TokcatLauncherWindow
         Hint.SetBounds(0, height - footer, width, footer);
         if ((resized || revealSelection) && rows > 0 && Results.SelectedIndex >= 0)
             Results.TopIndex = Math.Max(0, Results.SelectedIndex + 1 - rows);
+        if (resized && !Radial.SwitchingLayout) Appearance.PresentListEdges(Opacity);
         if (revealSelection && !Query.Composing)
         {
             if (lines > 4) Query.ScrollToCaret();
@@ -169,9 +187,11 @@ public sealed partial class TokcatLauncherWindow
 
     internal void RefreshListSurface()
     {
+        if (activeDefinition != null) DisplayListDefinition();
         BackColor = input.BackColor = Query.BackColor = Results.BackColor =
-            definition.BackColor = Appearance.Surface;
+            dictionaryPanel.BackColor = definition.BackColor = Appearance.Surface;
         Invalidate(true);
+        Appearance.PresentListEdges(Opacity);
     }
 
     internal void ScrollListDefinition(int delta)
@@ -331,6 +351,7 @@ public sealed partial class TokcatLauncherRadial
         }
         if (!Active) IsList = false;
         window.Opacity = 1;
+        window.Appearance.PresentListEdges(list ? 1 : 0);
         if (list) surface.Hide();
     }
 
@@ -341,14 +362,16 @@ public sealed partial class TokcatLauncherRadial
         if (!pin) window.FitRadialList(Cursor.Position, false);
     }
 
-    void TickList(Point pointer, bool control)
+    void TickList(Point pointer, bool control, bool moving)
     {
         if (!control) PinList(false);
         if (!listPin.HasValue && pointer != previousPointer) window.FitRadialList(pointer, false);
         previousPointer = pointer;
         if (!SwitchingLayout)
         {
-            if (window.Appearance.PollRadialBackground()) window.RefreshListSurface();
+            // Keep the native controls on one palette while following the
+            // pointer. Reuse the frame clock's settling interval before sampling.
+            if (!moving && window.Appearance.PollRadialBackground()) window.RefreshListSurface();
             return;
         }
         // Keep the palette fixed in flight and limit jumps after a slow paint.
@@ -383,7 +406,11 @@ public sealed partial class TokcatLauncherRadial
             Math.Max(area.Top, Math.Min(pointer.Y - side / 2, area.Bottom - side)));
         burst.Render(window, location, pointer, ListProgress);
         surface.PresentTransition(burst.Pixels, burst.Size, burst.Location);
-        if (window.Opacity != burst.ListOpacity) window.Opacity = burst.ListOpacity;
+        if (window.Opacity != burst.ListOpacity)
+        {
+            window.Opacity = burst.ListOpacity;
+            window.Appearance.PresentListEdges(burst.ListOpacity);
+        }
     }
 
     void DrawPressure(Graphics g)

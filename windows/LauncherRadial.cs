@@ -431,7 +431,7 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
         System.Threading.Interlocked.Exchange(ref frameWindow, window.Handle);
         // The idle timer handles the first input and starts the compositor
         // clock only when a frame needs continuous animation.
-        timer.Change(15, 15); dirty = true; Tick();
+        timer.Change(15, 15); dirty = true; Tick(Cursor.Position);
         ShowDictionary();
     }
     void QueueFrame()
@@ -448,7 +448,7 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
         // A slow frame must not queue another animation frame ahead of the
         // keystrokes that arrive while its result labels are being painted.
         System.Threading.Interlocked.Exchange(ref frameRequested, 0);
-        try { if (!disposed) Tick(); }
+        try { if (!disposed) Tick(Cursor.Position); }
         finally
         {
             System.Threading.Interlocked.Exchange(ref tickQueued, 0);
@@ -586,7 +586,7 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
         if (message.Msg == 0x0201 && Aiming) { ReleaseAim(); return true; }
         return false;
     }
-    void Tick()
+    void Tick(Point pointer)
     {
         if (!Active || !window.Visible || window.IsPreview) return;
         IntPtr foreground = GetForegroundWindow();
@@ -598,7 +598,6 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
         bool control = (Control.ModifierKeys & Keys.Control) != 0;
         if (!control && Aiming) { ReleaseAim(); if (!window.Visible) return; ignoreControl = false; }
         if (!control) ignoreControl = false;
-        Point pointer = Cursor.Position;
         long now = Stopwatch.GetTimestamp();
         if (pointer != previousPointer) lastPointerMove = now;
         bool moving = now - lastPointerMove < Stopwatch.Frequency / 8;
@@ -606,7 +605,7 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
             (moving && (IsList || Aiming)));
         if (IsList)
         {
-            TickList(pointer, control);
+            TickList(pointer, control, moving);
             if (IsList) return;
         }
         if (Aiming && !Reading && (pointer != previousPointer || dirty))
@@ -642,7 +641,7 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
             if (extent != Motion.Extent) ResizeCanvas();
             dirty = true;
         }
-        if (window.Appearance.PollRadialBackground()) dirty = true;
+        if (!moving && window.Appearance.PollRadialBackground()) dirty = true;
         if (historyRoll.IsRunning)
         {
             dirty = true;
@@ -941,9 +940,13 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
         int width = image.Width, height = image.Height;
         UpdateTintMap(Math.Max(width, height));
         Color color = window.Appearance.Surface;
-        if (fogColor != color.ToArgb())
+        // Only the material transmits the desktop. Labels and icons are
+        // composited afterwards at their original opacity.
+        int opacity = window.Appearance.WheelOpacity;
+        int key = Color.FromArgb(opacity, color).ToArgb();
+        if (fogColor != key)
         {
-            fogColor = color.ToArgb(); fogDirty = true;
+            fogColor = key; fogDirty = true;
             for (int alpha = 0; alpha < 256; alpha++) fogPalette[alpha] = (alpha << 24) | (color.R * alpha / 255 << 16) | (color.G * alpha / 255 << 8) | (color.B * alpha / 255);
         }
         var data = image.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
@@ -955,7 +958,7 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
             {
                 if (cachedTint == null)
                 {
-                    for (int i = 0; i < length; i++) framePixels[i] = fogPalette[maskPixels[i]];
+                    for (int i = 0; i < length; i++) framePixels[i] = fogPalette[(maskPixels[i] * opacity + 127) / 255];
                 }
                 else
                 {
@@ -965,7 +968,7 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
                         int row = tintMap[y] * TokcatLauncherFilm.TextureSize;
                         for (int x = 0; x < width; x++)
                         {
-                            int i = y * width + x, alpha = maskPixels[i];
+                            int i = y * width + x, alpha = (maskPixels[i] * opacity + 127) / 255;
                             if (alpha == 0) { framePixels[i] = 0; continue; }
                             int tint = cachedTint[row + tintMap[x]];
                             int rgb = (fogPalette[255 - (int)((uint)tint >> 24)] & 0xffffff) + (tint & 0xffffff);
@@ -1353,7 +1356,7 @@ sealed class TokcatRadialReadingWindow : Form
                 if (texture != null) texture.Dispose(); texture = next; next = null;
             }
             finally { if (next != null) next.Dispose(); }
-            using (var frame = FeatheredFrame())
+            using (var frame = TokcatLauncherBackdrop.Feather(texture, 42 * launcher.LayoutScale, 22 * launcher.LayoutScale))
             {
                 using (var g = Graphics.FromImage(frame))
                 using (var heading = new Font("Microsoft YaHei UI", 16 * launcher.LayoutScale, FontStyle.Bold, GraphicsUnit.Pixel))
@@ -1376,27 +1379,6 @@ sealed class TokcatRadialReadingWindow : Form
             if (!(error is System.ComponentModel.Win32Exception) && !(error is ExternalException) && !(error is ArgumentException)) throw;
             backdrop.Hide();
         }
-    }
-    Bitmap FeatheredFrame()
-    {
-        var frame = new Bitmap(texture.Width, texture.Height, PixelFormat.Format32bppPArgb);
-        var bounds = new Rectangle(Point.Empty, texture.Size);
-        var from = texture.LockBits(bounds, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-        var to = frame.LockBits(bounds, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
-        try
-        {
-            var pixels = new byte[from.Stride * from.Height]; Marshal.Copy(from.Scan0, pixels, 0, pixels.Length);
-            for (int y = 0; y < frame.Height; y++) for (int x = 0; x < frame.Width; x++)
-            {
-                double horizontal = Math.Min(1, Math.Min(x, frame.Width - 1 - x) / (42.0 * launcher.LayoutScale));
-                double vertical = Math.Min(1, Math.Min(y, frame.Height - 1 - y) / (22.0 * launcher.LayoutScale));
-                int alpha = (int)(255 * horizontal * vertical); int offset = y * from.Stride + x * 4;
-                pixels[offset] = (byte)(pixels[offset] * alpha / 255); pixels[offset + 1] = (byte)(pixels[offset + 1] * alpha / 255); pixels[offset + 2] = (byte)(pixels[offset + 2] * alpha / 255); pixels[offset + 3] = (byte)alpha;
-            }
-            Marshal.Copy(pixels, 0, to.Scan0, pixels.Length);
-        }
-        finally { texture.UnlockBits(from); frame.UnlockBits(to); }
-        return frame;
     }
     protected override void Dispose(bool disposing) { if (disposing) { backdrop.Dispose(); if (texture != null) { texture.Dispose(); texture = null; } } base.Dispose(disposing); }
 }

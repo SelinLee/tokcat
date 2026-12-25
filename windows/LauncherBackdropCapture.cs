@@ -5,8 +5,8 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-// A bounded producer samples only the desktop's overall color. The moving
-// wheel never carries a detailed screen image or waits for screen capture.
+// Only the average colors of nine small patches leave the worker. The
+// moving launcher never carries a screen image or waits for capture.
 public sealed class TokcatRadialBackdropCapture : IDisposable
 {
     public sealed class Request
@@ -21,7 +21,27 @@ public sealed class TokcatRadialBackdropCapture : IDisposable
         public readonly Color Color;
         public readonly Rectangle Bounds;
         public readonly long CapturedAt;
-        public Frame(Color color, Rectangle bounds) { Color = color; Bounds = bounds; CapturedAt = Stopwatch.GetTimestamp(); }
+        internal readonly Color[] Cells;
+        public Frame(Color color, Rectangle bounds) : this(color, bounds, new Color[Grid * Grid])
+        {
+            for (int i = 0; i < Cells.Length; i++) Cells[i] = color;
+        }
+        internal Frame(Color color, Rectangle bounds, Color[] cells)
+        {
+            Color = color; Bounds = bounds; Cells = cells; CapturedAt = Stopwatch.GetTimestamp();
+        }
+
+        // Ignore slight desktop noise until it adds up to a visible change.
+        internal bool Matches(Frame other)
+        {
+            if (other == null) return false;
+            for (int i = 0; i < Cells.Length; i++)
+            {
+                Color a = Cells[i], b = other.Cells[i];
+                if (Math.Abs(a.R - b.R) > 5 || Math.Abs(a.G - b.G) > 5 || Math.Abs(a.B - b.B) > 5) return false;
+            }
+            return true;
+        }
         public double Luminance { get { return 0.2126 * Linear(Color.R) + 0.7152 * Linear(Color.G) + 0.0722 * Linear(Color.B); } }
         static double Linear(byte channel) { double value = channel / 255.0; return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4); }
         public void Dispose() { }
@@ -94,13 +114,29 @@ public sealed class TokcatRadialBackdropCapture : IDisposable
     }
     [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr handle, uint affinity);
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
-    public static Color Average(Bitmap image)
+    // Use the same reduction for the live sample grid and preview wallpaper.
+    internal const int Grid = 3;
+    internal static Frame Sample(Bitmap image, Rectangle bounds)
     {
-        int red = 0, green = 0, blue = 0, samples = 0, width = image.Width, height = image.Height;
-        int stepX = Math.Max(1, width / 40), stepY = Math.Max(1, height / 8);
-        for (int y = 0; y < height; y += stepY) for (int x = 0; x < width; x += stepX)
-        { Color color = image.GetPixel(x, y); red += color.R; green += color.G; blue += color.B; samples++; }
-        return Color.FromArgb(red / samples, green / samples, blue / samples);
+        var cells = new Color[Grid * Grid];
+        const int samples = 8, side = Grid * samples, count = samples * samples;
+        int width = image.Width, height = image.Height;
+        int red = 0, green = 0, blue = 0;
+        for (int row = 0; row < Grid; row++)
+        for (int col = 0; col < Grid; col++)
+        {
+            int r = 0, g = 0, b = 0;
+            for (int y = 0; y < samples; y++)
+            for (int x = 0; x < samples; x++)
+            {
+                Color c = image.GetPixel(((col * samples + x) * 2 + 1) * width / (2 * side),
+                    ((row * samples + y) * 2 + 1) * height / (2 * side));
+                r += c.R; g += c.G; b += c.B;
+            }
+            cells[row * Grid + col] = Color.FromArgb(r / count, g / count, b / count);
+            red += r / count; green += g / count; blue += b / count;
+        }
+        return new Frame(Color.FromArgb(red / cells.Length, green / cells.Length, blue / cells.Length), bounds, cells);
     }
     static Frame CaptureDesktop(Request request)
     {
@@ -110,27 +146,26 @@ public sealed class TokcatRadialBackdropCapture : IDisposable
             foreach (var handle in handles)
                 if (!SetWindowDisplayAffinity(handle, 0x11)) throw new System.ComponentModel.Win32Exception();
             if (handles.Length > 0) DwmFlush();
-            // Five small patches cover the center and four sides. Only their
-            // average RGB survives; there is no large desktop bitmap to move,
-            // blur, resample, or upload to the layered window on each mouse move.
             const int patch = 32;
-            using (var source = new Bitmap(patch * 5, patch, PixelFormat.Format32bppArgb))
+            using (var source = new Bitmap(patch * Grid, patch * Grid, PixelFormat.Format32bppArgb))
             {
                 using (var g = Graphics.FromImage(source))
                 {
                     g.Clear(request.Fallback);
-                    int cx = request.Bounds.Left + request.Bounds.Width / 2, cy = request.Bounds.Top + request.Bounds.Height / 2;
-                    var points = new[] { new Point(cx, cy), new Point(cx - request.Bounds.Width / 4, cy), new Point(cx + request.Bounds.Width / 4, cy),
-                        new Point(cx, cy - request.Bounds.Height / 4), new Point(cx, cy + request.Bounds.Height / 4) };
-                    for (int i = 0; i < points.Length; i++)
+                    var bounds = request.Bounds;
+                    for (int row = 0; row < Grid; row++)
+                    for (int col = 0; col < Grid; col++)
                     {
-                        var rectangle = new Rectangle(points[i].X - patch / 2, points[i].Y - patch / 2, patch, patch);
+                        int cx = bounds.Left + (2 * col + 1) * bounds.Width / (2 * Grid);
+                        int cy = bounds.Top + (2 * row + 1) * bounds.Height / (2 * Grid);
+                        var rectangle = new Rectangle(cx - patch / 2, cy - patch / 2, patch, patch);
                         var visible = Rectangle.Intersect(rectangle, request.VirtualScreen);
-                        if (!visible.IsEmpty) g.CopyFromScreen(visible.Location, new Point(i * patch + visible.X - rectangle.X, visible.Y - rectangle.Y), visible.Size);
+                        if (visible.Width > 0 && visible.Height > 0)
+                            g.CopyFromScreen(visible.Location, new Point(col * patch + visible.X - rectangle.X,
+                                row * patch + visible.Y - rectangle.Y), visible.Size);
                     }
                 }
-                foreach (var handle in handles) SetWindowDisplayAffinity(handle, 0);
-                return new Frame(Average(source), request.Bounds);
+                return Sample(source, request.Bounds);
             }
         }
         finally { foreach (var handle in handles) SetWindowDisplayAffinity(handle, 0); }
