@@ -7,7 +7,9 @@ try {
     $event = $inputText | ConvertFrom-Json -ErrorAction Stop
     if ($null -ne $event.PSObject.Properties['agent_id']) { exit 0 }
     $id = [string]$event.session_id; $guid = [guid]::Empty
-    if (-not [guid]::TryParse($id, [ref]$guid)) { exit 0 }
+    $prefix = if ($id.StartsWith('local_', [StringComparison]::Ordinal)) { 'local_' } else { '' }
+    if (-not [guid]::TryParse($id.Substring($prefix.Length), [ref]$guid)) { exit 0 }
+    $id = $prefix + $guid.ToString()
     $kind = [string]$event.hook_event_name; $phase = ''; $state = ''
     switch ($kind) {
         'UserPromptSubmit' { $state = 'running'; $phase = '处理请求' }
@@ -27,18 +29,18 @@ try {
     if (-not $state) { exit 0 }
     $observed = [datetimeoffset]::UtcNow
     [IO.Directory]::CreateDirectory($StateDirectory) | Out-Null
-    $mutex = New-Object Threading.Mutex($false, ('Local\TokcatClaude-' + $guid.ToString('N')))
+    $mutex = New-Object Threading.Mutex($false, ('Local\TokcatClaude-' + $prefix + $guid.ToString('N')))
     $locked = $false
     try {
         try { $locked = $mutex.WaitOne(3000) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (-not $locked) { exit 0 }
-        $path = Join-Path $StateDirectory ($guid.ToString() + '.json')
+        $path = Join-Path $StateDirectory ($id + '.json')
         $previous = $null
         if (Test-Path -LiteralPath $path) { try { $previous = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop } catch {} }
         if ($previous -and $previous.updated -and [datetimeoffset]$previous.updated -gt $observed) { exit 0 }
         if ($kind -eq 'SessionEnd' -and $previous -and $previous.state -in @('completed','failed')) { exit 0 }
         $started = if ($kind -eq 'UserPromptSubmit') { $observed.ToString('o') } elseif ($previous) { $previous.started } else { $null }
-        $record = [ordered]@{ id = $guid.ToString(); state = $state; phase = $phase; project = [string]$event.cwd; updated = $observed.ToString('o'); started = $started }
+        $record = [ordered]@{ id = $id; state = $state; phase = $phase; project = [string]$event.cwd; updated = $observed.ToString('o'); started = $started }
         $json = $record | ConvertTo-Json -Compress
         $tmp = Join-Path $StateDirectory ('.' + [guid]::NewGuid().ToString('N') + '.tmp')
         [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding($false)))

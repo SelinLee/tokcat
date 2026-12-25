@@ -61,6 +61,37 @@ try {
             $message=[Windows.Forms.Message]::Create($keyboardWindow.Query.Handle,0x0100,[IntPtr]13,[IntPtr]0x001c0001)
             $handled=$command.Invoke($keyboardWindow,[object[]]@($message,([Windows.Forms.Keys]::Control -bor [Windows.Forms.Keys]::Enter)))
             Assert-Input ($handled -and $keyEvents.ContainingFolder -eq 1 -and $keyEvents.Submitted -eq 0) "$skin Ctrl+Enter must retain its containing-folder action."
+            if ($skin -eq 'radial') {
+                foreach ($scanCode in @(0x001c0001,0x011c0001)) {
+                    $keyboardWindow.Show(); [void]$keyboardWindow.Query.Focus()
+                    $keyboardWindow.SetResults([TokcatLauncherResult[]]@(
+                        [TokcatLauncherResult]@{Title='first';Key='url:first';Kind='website';Value='https://example.org/first'},
+                        [TokcatLauncherResult]@{Title='second';Key='url:second';Kind='website';Value='https://example.org/second'}
+                    ),'')
+                    $keyboardWindow.Results.SelectedIndex=-1
+                    $keyboardWindow.Radial.Motion.Finish()
+                    $ctrl=[Windows.Forms.Keys]::Control
+                    $keyDown=$keyboardWindow.GetType().GetMethod('QueryKeyDown',[Reflection.BindingFlags]'Instance,NonPublic')
+                    $edit=[Windows.Forms.KeyEventArgs]::new($ctrl -bor [Windows.Forms.Keys]::Left)
+                    [void]$keyDown.Invoke($keyboardWindow,[object[]]@($keyboardWindow.Query,$edit))
+                    Assert-Input (-not $edit.Handled) 'Ctrl+Left in the query still edits text.'
+                    Assert-Input ($keyboardWindow.Radial.BeginAim()) 'Control can begin pointer aiming before keyboard navigation.'
+                    $keyboardWindow.Radial.MoveAim(0,76)
+                    foreach ($arrow in @('Down','Up','Up','Right','Up')) {
+                        $key=[Windows.Forms.KeyEventArgs]::new($ctrl -bor [Windows.Forms.Keys]$arrow)
+                        [void]$keyDown.Invoke($keyboardWindow,[object[]]@($keyboardWindow.Query,$key))
+                        Assert-Input ($key.Handled -and -not $keyboardWindow.Radial.PointerLocked) "Ctrl+$arrow must navigate and cancel aiming."
+                    }
+                    Assert-Input ($keyboardWindow.SubmissionResult.Value -eq 'https://example.org/second') 'Held Control selects the upper result.'
+                    $enter=[Windows.Forms.Message]::Create($keyboardWindow.Query.Handle,0x0100,[IntPtr]13,[IntPtr]$scanCode)
+                    $handled=$command.Invoke($keyboardWindow,[object[]]@($enter,($ctrl -bor [Windows.Forms.Keys]::Enter)))
+                    $release=[Windows.Forms.Message]::Create($keyboardWindow.Query.Handle,0x0101,[IntPtr]17,[IntPtr]::Zero)
+                    [void]$keyboardWindow.Radial.PreFilterMessage([ref]$release)
+                    Assert-Input ($handled -and $keyEvents.Submitted -eq 1 -and $keyEvents.ContainingFolder -eq 1 -and -not $keyboardWindow.Visible) 'Ctrl+Enter executes the selected URL once, including keypad Enter.'
+                    $keyEvents.Submitted=0
+                }
+                $keyboardWindow.Show(); [void]$keyboardWindow.Query.Focus()
+            }
             foreach($imeMessage in @(0x010D,0x0282)) {
                 [void][TokcatImeInputTest]::SendMessage($keyboardWindow.Query.Handle,$imeMessage,[IntPtr]5,[IntPtr]1)
                 $handled=$command.Invoke($keyboardWindow,[object[]]@($message,[Windows.Forms.Keys]::Enter))
@@ -294,6 +325,14 @@ try {
         [Threading.Thread]::Sleep(150)
         Assert-Input ($read.IsCompleted -and $hostWindow.EndInvoke($read) -eq 'weixin' -and $hostSurface.NativePresentCount -gt $presents) 'Typing and visible frames must progress independently of a blocked dashboard.'
         Write-Output 'Native typing and presentation continued with the dashboard thread occupied.'
+        $visible=[Delegate]::CreateDelegate([Func[bool]],$hostWindow,'get_Visible')
+        [void][TokcatImeInputTest]::PostMessage($handle,0x0100,[IntPtr]27,[IntPtr]1)
+        Pump-Input 100
+        Assert-Input (-not $hostWindow.Invoke($visible) -and -not $dashboard.Visible) 'Esc dismisses the independent wheel without opening the dashboard.'
+        $inputHost.Show()
+        Assert-Input ($hostWindow.Invoke($visible)) 'The wheel reopens after Escape.'
+        $outside=[Windows.Forms.Message]::Create($dashboard.Handle,0x0201,[IntPtr]1,[IntPtr]::Zero)
+        Assert-Input (-not $inputHost.PreFilterMessage([ref]$outside) -and -not $hostWindow.Invoke($visible)) 'A dashboard click closes the wheel and still reaches its control.'
         $page=$inputHost.CreateSettingsPage()
         $dashboard.Controls.Add($page);$dashboard.Show()
         $skin=$page.Editor.GetType().GetField('skin',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($page.Editor)

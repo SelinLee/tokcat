@@ -41,7 +41,7 @@ function Convert-CodexSession([string]$Path) {
     $id = Get-Field $metadata 'id'
     if (-not $id) { $id = Get-Field $metadata 'session_id' }
     if (-not $id) { $id = [IO.Path]::GetFileNameWithoutExtension($Path) }
-    $session = [ordered]@{ Id = $id; Source = 'Codex'; Path = $Path; Project = (Get-Field $metadata 'cwd'); Model = $null; State = 'unknown'; Phase = ''; Updated = [datetimeoffset]::MinValue; Started = $null; OutputTokens = $null; OutputScope = $null; TurnId = $null }
+    $session = [ordered]@{ Id = $id; Source = 'Codex'; Path = $Path; Project = (Get-Field $metadata 'cwd'); Model = $null; State = 'unknown'; Phase = ''; Updated = [datetimeoffset]::MinValue; Started = $null; OutputTokens = $null; OutputScope = $null; TurnId = $null; ScheduledHeartbeat = $false; SilentHeartbeat = $false }
     $pending = @{}; $nativeUsage = $false
     if (-not ('TokcatCodexLogReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CodexLogReader.cs') }
     $length = (Get-Item -LiteralPath $Path).Length
@@ -84,11 +84,23 @@ function Convert-CodexSession([string]$Path) {
             continue
         }
         $turn = Get-Field $payload 'turn_id'
-        if ($kind -ne 'task_started' -and $turn -and $session.TurnId -and $turn -ne $session.TurnId) { continue }
+        if ($kind -ne 'task_started' -and $turn -and $session.TurnId -and $turn -cne $session.TurnId) { continue }
         if ($type -eq 'event_msg') {
             switch ($kind) {
-                'task_started' { $session.State = 'running'; $session.Phase = '处理请求'; $session.Started = $stamp; $session.TurnId = $turn; $session.OutputTokens = $null; $session.OutputScope = $null; $nativeUsage = $false; $pending.Clear(); $session.Updated = $stamp }
-                'task_complete' { if ($turn) { $session.TurnId = $turn }; $session.State = 'completed'; $session.Phase = '本轮结束'; $session.Updated = $stamp }
+                'task_started' {
+                    $session.State = 'running'; $session.Phase = '处理请求'; $session.Started = $stamp; $session.TurnId = $turn
+                    $session.OutputTokens = $null; $session.OutputScope = $null; $nativeUsage = $false; $pending.Clear(); $session.Updated = $stamp
+                    $session.ScheduledHeartbeat = $turn -and (Get-Field (Get-Field $payload 'turn_attribution') 'turn_trigger') -ceq 'automation_heartbeat_scheduled'
+                    $session.SilentHeartbeat = $false
+                }
+                'task_complete' {
+                    # Only the scheduled turn's complete decision envelope is authoritative.
+                    $message = Get-Field $payload 'last_agent_message'
+                    $session.SilentHeartbeat = $session.ScheduledHeartbeat -and $turn -ceq $session.TurnId -and
+                        $message -is [string] -and $message -cmatch '\A\s*<heartbeat>\s*<automation_id>[^<]+</automation_id>\s*<decision>\s*DONT_NOTIFY\s*</decision>\s*<message>[\s\S]*</message>\s*</heartbeat>\s*\z'
+                    if ($turn) { $session.TurnId = $turn }
+                    $session.State = 'completed'; $session.Phase = '本轮结束'; $session.Updated = $stamp
+                }
                 'task_failed' { if ($turn) { $session.TurnId = $turn }; $session.State = 'failed'; $session.Phase = '本轮失败'; $session.Updated = $stamp }
                 'turn_aborted' { $session.State = 'interrupted'; $session.Phase = '已中断'; $session.Updated = $stamp }
                 'token_count' { $info = Get-Field $payload 'info'; $usage = Get-Field $info 'total_token_usage'; $count = Get-Field $usage 'output_tokens'; if ($null -ne $count -and -not $nativeUsage) { if ($session.State -eq 'running' -and ($session.OutputScope -ne 'session' -or $null -eq $session.OutputTokens -or $count -gt $session.OutputTokens)) { $session.Updated = $stamp }; $session.OutputTokens = $count; $session.OutputScope = 'session' } }
@@ -174,12 +186,16 @@ function Close-AgentSnapshotReader($Reader) {
 }
 
 function Get-CodexRouteId([string]$Json) {
-    if (-not $Json -or -not $Json.TrimStart().StartsWith('{')) { return $null }
+    if ([string]::IsNullOrWhiteSpace($Json) -or [string]$Json.TrimStart()[0] -notin @('{','"')) { return $null }
     try {
         $navigation = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
-        $property = $navigation.PSObject.Properties['route']
-        if ($property -and $property.Name -ceq 'route' -and $property.Value -is [string] -and
-            $property.Value -cmatch '\A/local/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\z') {
+        if ($navigation -is [string]) { $path = $navigation }
+        else {
+            $property = $navigation.PSObject.Properties['route']
+            if (-not $property -or $property.Name -cne 'route') { return $null }
+            $path = $property.Value
+        }
+        if ($path -is [string] -and $path -cmatch '\A/local/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\z') {
             return $Matches[1]
         }
     } catch { return $null }
@@ -293,7 +309,8 @@ function Get-ClaudeSessions([string]$StateDirectory) {
         try {
             $item = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop
             $id = Get-Field $item 'id'; $guid = [guid]::Empty; $updated = [datetimeoffset]::MinValue
-            if (-not [guid]::TryParse([string]$id, [ref]$guid) -or -not [datetimeoffset]::TryParse([string](Get-Field $item 'updated'), [ref]$updated) -or $updated -lt [datetimeoffset]::UtcNow.AddDays(-7)) { continue }
+            $uuid = [string]$id -creplace '^local_', ''
+            if (-not [guid]::TryParse($uuid, [ref]$guid) -or -not [datetimeoffset]::TryParse([string](Get-Field $item 'updated'), [ref]$updated) -or $updated -lt [datetimeoffset]::UtcNow.AddDays(-7)) { continue }
             $project = Get-Field $item 'project'; $title = if ($project) { Split-Path $project -Leaf } else { $id }
             [pscustomobject]@{ Id = $id; Source = 'Claude Code'; Path = $null; Project = $project; Model = $null; State = Get-Field $item 'state'; Phase = Get-Field $item 'phase'; Updated = $updated; Started = Get-Field $item 'started'; OutputTokens = $null; Title = $title }
         } catch { continue }
@@ -393,12 +410,32 @@ function Test-NewTurnEnd($Session, $Old) {
     return $Session.Source -eq 'Codex' -and $turn -and $Old['TurnId'] -and $turn -cne $Old['TurnId']
 }
 
+# Scheduled checks can span several polls. Keep the preceding unread revision
+# in the store during the check, and expose it again only on a silent completion.
+function Restore-PreHeartbeatReminders([object[]]$Sessions, [hashtable]$Saved, [hashtable]$Unread) {
+    for ($i=0; $i -lt $Sessions.Count; $i++) {
+        $s = $Sessions[$i]
+        if ($s.Source -ne 'Codex' -or $s.State -ne 'completed' -or -not (Get-Field $s 'SilentHeartbeat')) { continue }
+        $key = 'Codex:' + $s.Id
+        $prior = $Saved[$key]
+        if (-not $prior -or $prior.Updated -gt $s.Started -or $prior.TurnId -ceq $s.TurnId) { continue }
+        # Never rewrite the background reader's cached session object.
+        $copy = $s.PSObject.Copy()
+        $copy.State = $prior.State; $copy.Updated = $prior.Updated; $copy.TurnId = $prior.TurnId
+        $copy.OutputTokens = $null; $copy.Started = $null; $copy.Phase = '上一轮未读'
+        $copy.SilentHeartbeat = $false; $copy.ScheduledHeartbeat = $false
+        $copy | Add-Member -NotePropertyName RestoredReminder -NotePropertyValue $true
+        $Sessions[$i] = $copy; $Unread[$key] = $true
+    }
+}
+
 function Update-ReminderStates([object[]]$Sessions, [hashtable]$Seen, [hashtable]$Unread, [bool]$Bootstrapped, [datetimeoffset]$LaunchedAt) {
     $present = @{}
     foreach ($session in $Sessions) {
         $key = $session.Source + ':' + $session.Id
         $present[$key] = $true; $old = $Seen[$key]
-        if ($session.State -in @('running','waiting','approval')) { $Unread.Remove($key) }
+        if ($session.State -in @('running','waiting','approval') -or
+            ($session.State -eq 'completed' -and (Get-Field $session 'SilentHeartbeat'))) { $Unread.Remove($key) }
         elseif ($Bootstrapped -and $session.State -in @('completed','failed','interrupted')) {
             $newSession = $null -eq $old -and $session.Updated -ge $LaunchedAt
             $changedState = $null -ne $old -and $old.State -ne $session.State
@@ -414,6 +451,7 @@ function Get-NewSessionAlerts([object[]]$Sessions, [hashtable]$Seen, [bool]$Boot
     if (-not $Bootstrapped) { return @() }
     foreach ($session in $Sessions) {
         if ($session.State -notin @('waiting','approval','completed','failed')) { continue }
+        if (($session.State -eq 'completed' -and (Get-Field $session 'SilentHeartbeat')) -or (Get-Field $session 'RestoredReminder')) { continue }
         $key = $session.Source + ':' + $session.Id; $old = $Seen[$key]
         $newSession = $null -eq $old -and $session.Updated -ge $LaunchedAt
         $changedState = $null -ne $old -and $old.State -ne $session.State
@@ -618,6 +656,7 @@ function Read-ReminderStore([string]$Path) {
 function Restore-Reminders([object[]]$Sessions, [hashtable]$Seen, [hashtable]$Unread, [hashtable]$Saved) {
     foreach ($session in $Sessions) {
         $key = $session.Source + ':' + $session.Id
+        if ($session.State -eq 'completed' -and (Get-Field $session 'SilentHeartbeat')) { continue }
         $previous = $Saved[$key]
         # Catalog-backed sources publish session state rather than turn IDs;
         # their metadata timestamp can change while the same result is unread.
@@ -635,7 +674,7 @@ function Sync-ReminderStore([object[]]$Sessions, [hashtable]$Unread, [hashtable]
         if ($Unread.ContainsKey($key) -and $session.State -in @('completed','failed','interrupted')) {
             $Saved[$key] = [pscustomobject]@{ State=$session.State; Updated=$session.Updated; TurnId=(Get-Field $session 'TurnId') }
         }
-        else { $Saved.Remove($key) }
+        elseif ($session.State -notin @('running','waiting','approval') -or -not (Get-Field $session 'ScheduledHeartbeat')) { $Saved.Remove($key) }
     }
     # Unavailable sources do not erase unread reminders, but old records expire.
     foreach ($key in @($Saved.Keys)) { if ($Saved[$key].Updated -lt $Now.AddDays(-7)) { $Saved.Remove($key) } }

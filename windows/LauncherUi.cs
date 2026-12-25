@@ -25,7 +25,7 @@ public sealed class TokcatLauncherWindow : Form
     readonly Color[] palette;
     readonly Label searchIcon;
     readonly TokcatLauncherPlaceholder placeholder = new TokcatLauncherPlaceholder();
-    readonly TokcatLauncherTextBox definition = new TokcatLauncherTextBox();
+    readonly TokcatDictionaryReader definition = new TokcatDictionaryReader();
     readonly Button webTranslation = new Button();
     readonly TokcatLauncherSurfacePanel dictionaryPanel = new TokcatLauncherSurfacePanel();
     public readonly TokcatLauncherAppearance Appearance;
@@ -48,6 +48,26 @@ public sealed class TokcatLauncherWindow : Form
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr parameter, IntPtr data);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr handle, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] static extern int SetWindowLong(IntPtr handle, int index, int value);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr handle);
+    IntPtr previousForeground;
+
+    public void ShowLauncher()
+    {
+        if (!Visible) previousForeground = GetForegroundWindow();
+        Show(); Activate(); Query.Focus();
+    }
+
+    public void Dismiss()
+    {
+        // Restore the original window only for an explicit dismissal. A click
+        // in another app or a submitted result must retain its new focus.
+        IntPtr restore = previousForeground;
+        previousForeground = IntPtr.Zero;
+        if (Visible && (GetForegroundWindow() == Handle || Radial.OwnsFocus) && restore != IntPtr.Zero && restore != Handle)
+            SetForegroundWindow(restore);
+        Hide();
+    }
 
     public TokcatLauncherWindow(Color[] palette)
     {
@@ -110,9 +130,7 @@ public sealed class TokcatLauncherWindow : Form
         };
         Results.DoubleClick += delegate { Submit(); };
         dictionaryPanel.Dock = DockStyle.Fill; dictionaryPanel.Visible = false; dictionaryPanel.Padding = new Padding(14, 4, 14, 6);
-        dictionaryPanel.Launcher = this; definition.Launcher = this;
-        definition.Multiline = true; definition.ReadOnly = true; definition.ScrollBars = ScrollBars.Vertical;
-        definition.Dock = DockStyle.Fill; definition.BorderStyle = BorderStyle.None; definition.Font = new Font("Microsoft YaHei UI", 10);
+        dictionaryPanel.Launcher = this; definition.Dock = DockStyle.Fill;
         definition.AccessibleName = "本地词典释义，回车复制";
         webTranslation.Text = "网页翻译"; webTranslation.Dock = DockStyle.Bottom; webTranslation.Height = 28;
         webTranslation.Click += delegate { if (WebTranslationRequested != null) WebTranslationRequested(this, EventArgs.Empty); };
@@ -151,7 +169,9 @@ public sealed class TokcatLauncherWindow : Form
         searchIcon.BackColor = Color.Transparent;
         Hint.ForeColor = secondary; Hint.BackColor = styled ? Color.Transparent : surface;
         placeholder.ForeColor = secondary; placeholder.BackColor = styled ? Color.Transparent : surface;
-        dictionaryPanel.BackColor = surface; definition.BackColor = surface; definition.ForeColor = text;
+        dictionaryPanel.BackColor = surface;
+        if (activeDefinition != null && !Appearance.IsRadial)
+            definition.Display(activeDefinition, null, text, secondary, styled ? Appearance.Accent : text);
         webTranslation.BackColor = surface; webTranslation.ForeColor = text;
         Padding = new Padding(cyber ? 0 : Math.Max(1, (int)LayoutScale));
         bool radial = Appearance != null && Appearance.IsRadial;
@@ -263,6 +283,7 @@ public sealed class TokcatLauncherWindow : Form
 
     protected override bool ProcessCmdKey(ref Message message, Keys keyData)
     {
+        if (message.HWnd == Query.Handle && !IsPreview && !Query.Composing && NavigateWithControl(keyData)) return true;
         // A shell action can pump messages before KeyDown returns. Consume Enter
         // before Windows queues a carriage return for the single-line editor.
         if ((keyData & Keys.KeyCode) == Keys.Enter && message.HWnd == Query.Handle && !IsPreview && !Query.Composing)
@@ -275,17 +296,27 @@ public sealed class TokcatLauncherWindow : Form
 
     void SubmitFromKeyboard(bool openContainingFolder)
     {
-        if (!openContainingFolder) Submit();
+        var selected = Results.SelectedItem as TokcatLauncherResult;
+        if (!openContainingFolder || (Appearance.IsRadial && selected != null && !selected.IsFileAction)) Submit();
         else if (ContainingFolderRequested != null) ContainingFolderRequested(this, EventArgs.Empty);
+    }
+
+    bool NavigateWithControl(Keys keyData)
+    {
+        if (!Appearance.IsRadial || (keyData & Keys.Modifiers) != Keys.Control) return false;
+        Keys key = keyData & Keys.KeyCode;
+        if (key != Keys.Up && key != Keys.Down &&
+            (Results.SelectedIndex == TokcatRadialLayout.InputIndex || (key != Keys.Left && key != Keys.Right))) return false;
+        Radial.Navigate(key);
+        return true;
     }
 
     void QueryKeyDown(object sender, KeyEventArgs e)
     {
         if (IsPreview) return;
         if (Query.Composing) return;
-        if (Appearance.IsRadial && e.KeyData == (Keys.Control | Keys.Up))
+        if (NavigateWithControl(e.KeyData))
         {
-            Radial.Navigate(Keys.Up);
             e.Handled = true; e.SuppressKeyPress = true; return;
         }
         if (Appearance.IsRadial && e.Modifiers == Keys.None &&
@@ -300,7 +331,7 @@ public sealed class TokcatLauncherWindow : Form
             else Radial.Navigate(e.KeyCode);
             e.Handled = true; e.SuppressKeyPress = true; return;
         }
-        if (e.KeyCode == Keys.Escape) Hide();
+        if (e.KeyCode == Keys.Escape) Dismiss();
         else if (e.KeyCode == Keys.Enter) SubmitFromKeyboard(e.Control);
         else if (e.KeyCode == Keys.Up && (Query.TextLength == 0 || BrowsingHistory))
         {
@@ -413,10 +444,12 @@ public sealed class TokcatLauncherWindow : Form
         }
         activeDefinition = text;
         Results.Items.Clear(); Results.Visible = false;
-        definition.Text = text; definition.SelectionStart = 0;
-        int measured = TextRenderer.MeasureText(text, definition.Font, new Size(Math.Max(1, ClientSize.Width - 48), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height;
-        dictionaryPanel.Height = Math.Min((int)(230 * LayoutScale), Math.Max((int)(60 * LayoutScale), measured)) + webTranslation.Height + dictionaryPanel.Padding.Vertical;
-        int contentHeight = dictionaryPanel.Height;
+        bool styled = Appearance.Styled;
+        int measured = definition.Display(text, null, styled ? Appearance.Foreground : palette[2],
+            styled ? Appearance.Secondary : palette[3], styled ? Appearance.Accent : palette[2]);
+        // DockStyle.Fill still reports the previous result's height until the parent resizes.
+        int contentHeight = Math.Min((int)(TokcatDictionaryReader.MaxBodyHeight * LayoutScale),
+            Math.Max((int)(60 * LayoutScale), measured + (int)(8 * LayoutScale))) + webTranslation.Height + dictionaryPanel.Padding.Vertical;
         dictionaryPanel.Visible = true;
         SetHint("本地词典 · Enter 复制释义 · 可切换网页翻译", false);
         FitContent(contentHeight);
@@ -694,7 +727,7 @@ public sealed class TokcatLauncherController : IDisposable
         };
         fileDebounce.Tick += delegate { fileDebounce.Stop(); if (!string.IsNullOrEmpty(pendingFileQuery)) fileSearch.Query(pendingFileQuery); };
         hotKey = new TokcatLauncherHotKey();
-        hotKey.Pressed += delegate { if (Window.Visible) Window.Hide(); else Show(); };
+        hotKey.Pressed += delegate { if (Window.Visible) Window.Dismiss(); else Show(); };
         Window.Query.TextChanged += delegate { if (!Window.Query.Composing) InputChanged(); };
         Window.Query.CompositionChanged += delegate { InputChanged(); };
         Window.Submitted += delegate { SubmitSelection(); };
@@ -753,7 +786,7 @@ public sealed class TokcatLauncherController : IDisposable
         if (Window.Appearance.IsRadial) Window.Radial.ResetAnchor();
         Window.PerformLayout();
         Window.Appearance.Prepare();
-        Window.Show(); Window.Activate(); Window.Query.Focus();
+        Window.ShowLauncher();
         Window.Appearance.Presented();
     }
 
@@ -1056,6 +1089,11 @@ public sealed class TokcatLauncherController : IDisposable
         return new ProcessStartInfo(path) { UseShellExecute = true };
     }
 
+    public static MessageBoxDefaultButton CommandDefaultButton(TokcatLauncherSettings configuration)
+    {
+        return configuration.ReturnConfirmsCommands ? MessageBoxDefaultButton.Button1 : MessageBoxDefaultButton.Button2;
+    }
+
     public void SubmitSelection()
     {
         var radialResult = Window.SubmissionResult;
@@ -1115,6 +1153,16 @@ public sealed class TokcatLauncherController : IDisposable
                 case "translation":
                 case "website": Process.Start(new ProcessStartInfo(result.Value) { UseShellExecute = true }); break;
                 case "terminal":
+                    // Check the live command, including when it was recalled from history.
+                    if (result.Key != null && result.Key.StartsWith("command:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var command = settings.Commands.FirstOrDefault(c => String.Equals("command:" + c.Keyword, result.Key, StringComparison.OrdinalIgnoreCase));
+                        if (command == null || !command.Enabled || command.Value != result.Value)
+                            throw new InvalidDataException("命令已修改或停用，请重新搜索。");
+                        if (command.ConfirmBeforeRunning && MessageBox.Show("执行以下 PowerShell 命令？\n\n" + result.Value,
+                            "tokcat · " + (String.IsNullOrWhiteSpace(command.Name) ? command.Keyword : command.Name),
+                            MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, CommandDefaultButton(settings)) != DialogResult.OK) return;
+                    }
                     string executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
                     string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(result.Value));
                     Process.Start(new ProcessStartInfo(executable, "-NoLogo -NoExit -EncodedCommand " + encoded) { UseShellExecute = true });
@@ -1160,8 +1208,9 @@ public sealed class TokcatLauncherController : IDisposable
                 throw new InvalidDataException("这个快捷键已被占用，请重新录入。");
             next.X = settings.X; next.Y = settings.Y;
             if (!clearsHistory) { next.History = settings.History; next.Usage = settings.Usage; }
+            bool dictionaryChanged = next.DictionaryPath != settings.DictionaryPath;
             next.Save(path); settings = next;
-            ClearDictionaryQuery();
+            if (dictionaryChanged) ClearDictionaryQuery();
             Window.Appearance.Configure(settings);
             Window.Results.SelectedIndex = -1; UpdateResults();
             if (Window.Visible) { Window.Appearance.Prepare(); Window.Appearance.Presented(); }
@@ -1210,13 +1259,13 @@ public sealed class TokcatLauncherController : IDisposable
 
 // Own the editor, IME, global shortcut, search callbacks and rendering on the
 // same STA. Dashboard snapshot processing can then run independently of input.
-public sealed class TokcatLauncherHost : IDisposable
+public sealed class TokcatLauncherHost : IDisposable, IMessageFilter
 {
     readonly Thread thread;
     readonly Control dashboard;
     readonly TokcatLauncherController controller;
     readonly Control dispatcher;
-    volatile bool closing;
+    volatile bool closing, launcherVisible;
     public event EventHandler StatusChanged, OpenSettings;
     public event Action<string> OpenTask;
     public void SetTasks(TokcatLauncherTask[] snapshot)
@@ -1242,6 +1291,7 @@ public sealed class TokcatLauncherHost : IDisposable
                     var dispatchHandle = dispatch.Handle;
                     started = new TokcatLauncherController(path, palette, enableHotKey);
                     var editorHandle = started.Window.Handle;
+                    started.Window.VisibleChanged += delegate { launcherVisible = started.Window.Visible; };
                     started.StatusChanged += delegate { NotifyDashboard(StatusChanged); };
                     started.OpenTask += key => NotifyDashboard(delegate {
                         if (OpenTask != null) OpenTask(key);
@@ -1266,6 +1316,15 @@ public sealed class TokcatLauncherHost : IDisposable
         if (failure != null) throw new InvalidOperationException("Unable to start the launcher", failure);
         controller = started;
         dispatcher = dispatch;
+        Application.AddMessageFilter(this);
+    }
+    public bool PreFilterMessage(ref Message message)
+    {
+        // The dashboard and its dialogs use a different STA. Some controls
+        // receive clicks without taking activation from the launcher.
+        if (launcherVisible && !closing && (message.Msg == 0x0201 || message.Msg == 0x00A1))
+            dispatcher.BeginInvoke((Action)controller.Window.Hide);
+        return false;
     }
     void NotifyDashboard(EventHandler handler)
     {
@@ -1279,6 +1338,7 @@ public sealed class TokcatLauncherHost : IDisposable
     {
         if (closing) return;
         closing = true;
+        Application.RemoveMessageFilter(this);
         if (thread.IsAlive)
         {
             dispatcher.BeginInvoke((Action)Application.ExitThread);
@@ -1379,12 +1439,16 @@ public sealed class TokcatLauncherSettingsWindow : Form
         automaticText.Checked = settings.AutoTextColor; automaticText.SetBounds(24, 219, 560, 30);
         skin.SelectedIndexChanged += delegate { UpdatePalettePicker(); if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
         automaticText.CheckedChanged += delegate { if (AppearanceChanged != null) AppearanceChanged(this, EventArgs.Empty); };
-        var hint = new Label { Text = "粘贴路径可定位或打开文件；运行 Everything 后可按名称搜索\n任务 关键词、待处理 · tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑ 直接选中上方结果\n结果中用四个方向键选择，Enter 执行\n按住 Ctrl 指向，松开执行；Ctrl+滚轮阅读释义；Esc 收起", Location = new Point(24, 372), Size = new Size(650, 108) };
+        var hint = new Label { Text = "粘贴路径可定位或打开文件；运行 Everything 后可按名称搜索\n任务 关键词、待处理 · tran+翻译，>命令，setup 打开设置\n按 ↑ 调出历史；经典／赛博悬浮可拖动背景保存位置\n输入框中 ← → 移动光标，↑ ↓ 翻历史，Ctrl+↑↓ 跳过历史\n结果中用四个方向键选择，可按住 Ctrl 导航并按 Enter 执行\n按住 Ctrl 指向，松开执行；Ctrl+滚轮阅读释义；Esc 收起", Location = new Point(24, 372), Size = new Size(650, 108) };
         var clear = new Button { Text = "清空历史与使用权重", Location = new Point(24, 490), Size = new Size(200, 32) };
         clear.Click += delegate { settings.History.Clear(); settings.Usage.Clear(); ClearsHistory = true; clear.Text = "保存后清空历史与权重"; };
         general.Controls.AddRange(new Control[] { enabled, caption, shortcut, skinCaption, skin, automaticText, hint, clear });
         tabs.TabPages.Add(general);
-        tabs.TabPages.Add(BuildEntries("命令", commands, settings.Commands, "PowerShell 命令"));
+        var commandPage = BuildEntries("命令", commands, settings.Commands, "PowerShell 命令", true);
+        var confirmReturn = new CheckBox { Name = "ReturnConfirmsCommands", Checked = settings.ReturnConfirmsCommands,
+            Text = "回车默认确认（关闭后回车取消，Esc 始终取消）", Dock = DockStyle.Top, Height = 42, Padding = new Padding(10, 0, 0, 0) };
+        commandPage.Controls.Add(confirmReturn);
+        tabs.TabPages.Add(commandPage);
         var webPage = BuildEntries("网站", websites, settings.Websites, "网址，搜索词使用 {query}");
         var searchPanel = new Panel { Dock = DockStyle.Top, Height = 48 };
         searchPanel.Controls.Add(new Label { Text = "无匹配时搜索", Location = new Point(12, 15), AutoSize = true });
@@ -1407,6 +1471,7 @@ public sealed class TokcatLauncherSettingsWindow : Form
                 var selectedSearch = searchEngine.SelectedItem as SearchChoice;
                 settings.PreferredSearchKeyword = selectedSearch == null ? null : selectedSearch.Keyword;
                 settings.DictionaryPath = dictionaryPath.Text.Trim(); settings.Translations = ReadTranslations();
+                settings.ReturnConfirmsCommands = confirmReturn.Checked;
                 settings.Commands = ReadEntries(commands); settings.Websites = ReadEntries(websites); settings.Validate();
                 if (Embedded) { if (SaveRequested != null) SaveRequested(this, EventArgs.Empty); }
                 else DialogResult = DialogResult.OK;
@@ -1521,7 +1586,7 @@ public sealed class TokcatLauncherSettingsWindow : Form
         return entries;
     }
 
-    static TabPage BuildEntries(string title, DataGridView grid, IEnumerable<TokcatLauncherShortcut> entries, string valueCaption)
+    static TabPage BuildEntries(string title, DataGridView grid, IEnumerable<TokcatLauncherShortcut> entries, string valueCaption, bool isCommand = false)
     {
         var page = new TabPage(title);
         grid.Dock = DockStyle.Fill; grid.RowHeadersVisible = false;
@@ -1529,8 +1594,13 @@ public sealed class TokcatLauncherSettingsWindow : Form
         grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Enabled", HeaderText = "启用", FillWeight = 35 });
         grid.Columns.Add("Keyword", "关键词"); grid.Columns.Add("Name", "名称"); grid.Columns.Add("Value", valueCaption);
         grid.Columns[3].FillWeight = 260;
+        if (isCommand) grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Confirm", HeaderText = "执行前确认", FillWeight = 90, MinimumWidth = 90 });
         grid.DefaultValuesNeeded += delegate(object sender, DataGridViewRowEventArgs e) { e.Row.Cells[0].Value = true; };
-        foreach (var entry in entries) grid.Rows.Add(entry.Enabled, entry.Keyword, entry.Name, entry.Value);
+        foreach (var entry in entries)
+        {
+            int row = grid.Rows.Add(entry.Enabled, entry.Keyword, entry.Name, entry.Value);
+            if (isCommand) grid.Rows[row].Cells["Confirm"].Value = entry.ConfirmBeforeRunning;
+        }
         var help = new Label { Text = "在末行添加条目；选中整行按 Delete 删除。关键词需唯一，填写后点击保存。", Dock = DockStyle.Bottom, Height = 36, Padding = new Padding(8) };
         page.Controls.Add(grid); page.Controls.Add(help);
         return page;
@@ -1540,6 +1610,7 @@ public sealed class TokcatLauncherSettingsWindow : Form
         grid.EndEdit();
         return grid.Rows.Cast<DataGridViewRow>().Where(row => !row.IsNewRow).Select(row => new TokcatLauncherShortcut
         {
+            ConfirmBeforeRunning = grid.Columns.Contains("Confirm") && Convert.ToBoolean(row.Cells["Confirm"].Value ?? false),
             Enabled = Convert.ToBoolean(row.Cells[0].Value ?? true), Keyword = Convert.ToString(row.Cells[1].Value).Trim(),
             Name = Convert.ToString(row.Cells[2].Value).Trim(), Value = Convert.ToString(row.Cells[3].Value).Trim()
         }).ToList();

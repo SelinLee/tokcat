@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
+using System.Windows.Forms;
 
 public sealed class TokcatLauncherTranslationInput
 {
@@ -94,10 +97,145 @@ public sealed class TokcatLauncherDictionary
             var raw = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024, RecursionLimit = 8 }.DeserializeObject(json) as Dictionary<string, object>;
             if (raw == null || raw.Any(p => !(p.Value is string))) throw new InvalidDataException("本地词典需为单词与释义组成的 JSON 对象。");
             var next = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var pair in raw) next[pair.Key.Normalize(NormalizationForm.FormC)] = ((string)pair.Value).Trim();
+            foreach (var pair in raw) next[pair.Key.Normalize(NormalizationForm.FormC)] = (string)pair.Value;
             entries = next; cachedPath = info.FullName; cachedWrite = write; cachedLength = info.Length;
         }
         string definition;
-        return entries.TryGetValue(text.Normalize(NormalizationForm.FormC), out definition) && definition.Length > 0 ? definition : null;
+        return entries.TryGetValue(text.Normalize(NormalizationForm.FormC), out definition) && !String.IsNullOrWhiteSpace(definition) ? definition : null;
+    }
+}
+
+// Split only explicit dictionary notation. Copy always uses the source string.
+public sealed class TokcatDictionaryEntry
+{
+    public enum Kind { Pronunciation, Part, Sense, Example, Text }
+    public sealed class Paragraph
+    {
+        public Kind Style;
+        public string Marker, Text;
+        public Paragraph(Kind style, string text, string marker = "") { Style = style; Text = text; Marker = marker; }
+    }
+    const string Part = @"(?:(?:transitive|intransitive|reflexive|auxiliary|modal)[ \t]+verb|plural[ \t]+noun|noun|verb|adjective|adverb|pronoun|preposition|conjunction|exclamation|interjection|determiner|article|abbreviation|prefix|suffix)\b";
+    static readonly Regex Header = new Regex(@"\A([^\s|]+(?:[ \t]+\d+)?)[ \t]+\|[ \t]*((?:BrE|AmE)[ \t]+[^|\r\n]+?)[ \t]*\|[ \t]*");
+    static readonly Regex Pinyin = new Regex(@"\A([\u3400-\u9fff]+)[ \t]+([a-zA-Z\u00c0-\u024f\u1e00-\u1eff\p{M}'’·•]+)[ \t]+(?=①)");
+    static readonly Regex Marker = new Regex(@"(?<sense>[①-⑳㉑-㉟㊱-㊿](?:[动名形副代数介连量助叹拟](?=[ \t]))?)|▸|\b[A-Z]\.[ \t]+(?:\[[^\]\r\n]+\][ \t]+|(?:[a-z'-]+[ \t]+){0,4}?)" + Part);
+    public readonly List<Paragraph> Paragraphs = new List<Paragraph>();
+    public readonly string Original;
+
+    public TokcatDictionaryEntry(string definition)
+    {
+        Original = definition;
+        // A value can occupy the entire 8 MiB dictionary. Keep unusually
+        // large entries selectable without issuing thousands of native edits.
+        if (definition.Length > 65536) { Paragraphs.Add(new Paragraph(Kind.Text, definition)); return; }
+        string body = definition;
+        Match header = Header.Match(body);
+        if (!header.Success) header = Pinyin.Match(body);
+        if (header.Success)
+        {
+            Paragraphs.Add(new Paragraph(Kind.Pronunciation, header.Groups[2].Value, header.Groups[1].Value));
+            body = body.Substring(header.Length);
+            var part = Regex.Match(body, @"\A" + Part);
+            if (part.Success) { Paragraphs.Add(new Paragraph(Kind.Part, part.Value)); body = body.Substring(part.Length); }
+        }
+        Match marker = Marker.Match(body);
+        if (!marker.Success && Paragraphs.Count == 0) { Paragraphs.Add(new Paragraph(Kind.Text, definition)); return; }
+        string lead = (marker.Success ? body.Substring(0, marker.Index) : body).Trim();
+        if (lead.Length > 0) Paragraphs.Add(new Paragraph(Kind.Text, lead));
+        while (marker.Success)
+        {
+            if (Paragraphs.Count >= 512)
+            {
+                Paragraphs.Add(new Paragraph(Kind.Text, body.Substring(marker.Index)));
+                break;
+            }
+            int start = marker.Index + marker.Length;
+            Match next = marker.NextMatch();
+            string content = body.Substring(start, (next.Success ? next.Index : body.Length) - start).Trim();
+            if (marker.Value == "▸") Paragraphs.Add(new Paragraph(Kind.Example, content, marker.Value));
+            else if (marker.Groups["sense"].Success) Paragraphs.Add(new Paragraph(Kind.Sense, content, marker.Value));
+            else
+            {
+                Paragraphs.Add(new Paragraph(Kind.Part, marker.Value));
+                if (content.Length > 0) Paragraphs.Add(new Paragraph(Kind.Text, content));
+            }
+            marker = next;
+        }
+    }
+}
+
+// Native selection, keyboard copying and scrolling for both launcher layouts.
+sealed class TokcatDictionaryReader : RichTextBox
+{
+    public const int MaxBodyHeight = 320;
+    struct Run { public int Start, Length; public bool Detail; }
+    readonly List<Run> runs = new List<Run>();
+    string original, title;
+    Color ink, muted, accent;
+    int measured;
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr w, IntPtr l);
+    protected override CreateParams CreateParams
+    {
+        get { var p = base.CreateParams; p.ExStyle |= 0x20; return p; } // Paint over the launcher background.
+    }
+    public TokcatDictionaryReader()
+    {
+        BorderStyle = BorderStyle.None; ReadOnly = true; DetectUrls = false;
+        ScrollBars = RichTextBoxScrollBars.Vertical; Font = new Font("Microsoft YaHei UI", 10.5f);
+        ContentsResized += delegate(object sender, ContentsResizedEventArgs e) { measured = e.NewRectangle.Height; };
+    }
+    void SetEntry(string source, string heading)
+    {
+        original = source; title = heading;
+        runs.Clear();
+        var text = new StringBuilder();
+        foreach (var row in new TokcatDictionaryEntry(source).Paragraphs)
+        {
+            bool part = row.Style == TokcatDictionaryEntry.Kind.Part;
+            bool pronunciation = row.Style == TokcatDictionaryEntry.Kind.Pronunciation;
+            bool detail = pronunciation || row.Style == TokcatDictionaryEntry.Kind.Example;
+            if (text.Length > 0) text.Append(part ? "\n\n" : "\n");
+            int offset = text.Length;
+            if (row.Style == TokcatDictionaryEntry.Kind.Example) text.Append("　");
+            if (row.Marker.Length > 0 && !(pronunciation && row.Marker == title)) text.Append(row.Marker).Append("  ");
+            int prefix = text.Length - offset;
+            text.Append(row.Text.Replace("\r\n", "\n").Replace('\r', '\n'));
+            if (part || detail || prefix > 0)
+                runs.Add(new Run { Start = offset, Length = detail || part ? text.Length - offset : prefix, Detail = detail });
+        }
+        Text = text.ToString();
+    }
+
+    public int Display(string source, string heading, Color foreground, Color secondary, Color highlight)
+    {
+        bool same = source == original && title == heading;
+        if (same && ink == foreground && muted == secondary && accent == highlight) return measured;
+        int first = same ? SendMessage(Handle, 0x00CE, IntPtr.Zero, IntPtr.Zero).ToInt32() : 0;
+        int start = same ? SelectionStart : 0, length = same ? SelectionLength : 0;
+        ink = foreground; muted = secondary; accent = highlight;
+        SendMessage(Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            if (!same) SetEntry(source, heading);
+            SelectAll();
+            if (!same) SelectionFont = Font;
+            SelectionColor = ink;
+            using (var bold = new Font(Font, FontStyle.Bold))
+            using (var small = new Font(Font.FontFamily, 9.75f))
+            {
+                foreach (var run in runs)
+                {
+                    Select(run.Start, run.Length);
+                    if (!same) SelectionFont = run.Detail ? small : bold;
+                    SelectionColor = run.Detail ? muted : accent;
+                }
+            }
+            Select(start, length);
+            int delta = first - SendMessage(Handle, 0x00CE, IntPtr.Zero, IntPtr.Zero).ToInt32();
+            if (delta != 0) SendMessage(Handle, 0x00B6, IntPtr.Zero, new IntPtr(delta));
+        }
+        finally { SendMessage(Handle, 0x000B, new IntPtr(1), IntPtr.Zero); Invalidate(); }
+        if (measured <= 0) measured = TextRenderer.MeasureText(Text, Font, new Size(Math.Max(1, Width - SystemInformation.VerticalScrollBarWidth), int.MaxValue), TextFormatFlags.WordBreak).Height;
+        return measured;
     }
 }

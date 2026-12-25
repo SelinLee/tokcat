@@ -34,6 +34,7 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
     volatile bool following = true, disposed;
     bool shownRequested;
     int moveQueued, presentQueued, generation, pendingGeneration;
+    bool pendingClickThrough;
     long pointerSentAt, lastMoveLatency;
     int nativeMoves;
     int nativePresents;
@@ -147,7 +148,7 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
     }
     public void Update(Bitmap image, Point point, IntPtr launcher)
     { Update(image, point, launcher, new HitRegion[0], 1, image.Width / 2.0); }
-    public void Update(Bitmap image, Point point, IntPtr launcher, HitRegion[] regions, float scale, double extent)
+    public void Update(Bitmap image, Point point, IntPtr launcher, HitRegion[] regions, float scale, double extent, bool clickThrough = false)
     {
         EnsureStarted();
         var copy = (Bitmap)image.Clone();
@@ -158,6 +159,7 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
             pendingImage = copy; pendingOrigin = point; pendingGeneration = generation;
             shownRequested = true;
             pendingRegions = regions; pendingScale = scale; pendingExtent = extent;
+            pendingClickThrough = clickThrough;
         }
         if (Interlocked.Exchange(ref presentQueued, 1) == 0) PostMessage(handle, PresentMessage, IntPtr.Zero, IntPtr.Zero);
     }
@@ -165,7 +167,8 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
     {
         Interlocked.Exchange(ref presentQueued, 0);
         Bitmap image; Point origin; int version; HitRegion[] regions; float scale; double extent;
-        lock (gate) { image = pendingImage; pendingImage = null; origin = pendingOrigin; version = pendingGeneration; regions = pendingRegions; scale = pendingScale; extent = pendingExtent; }
+        bool clickThrough;
+        lock (gate) { image = pendingImage; pendingImage = null; origin = pendingOrigin; version = pendingGeneration; regions = pendingRegions; scale = pendingScale; extent = pendingExtent; clickThrough = pendingClickThrough; }
         if (image == null) return;
         using (image)
         {
@@ -173,6 +176,7 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
             // GetCursorPos is read on this independent thread, never from a
             // dashboard timer that may be hundreds of milliseconds behind.
             if (following) origin = Place(Cursor.Position, image.Size);
+            native.SetClickThrough(clickThrough && following);
             native.Update(image, origin, IntPtr.Zero);
             long presentedAt = Stopwatch.GetTimestamp();
             Interlocked.Exchange(ref lastPresentTimestamp, presentedAt); Interlocked.Increment(ref nativePresents);

@@ -37,6 +37,7 @@ public sealed class TokcatLauncherApp
 
 public sealed class TokcatLauncherShortcut
 {
+    public bool ConfirmBeforeRunning { get; set; }
     public string Keyword { get; set; }
     public string Name { get; set; }
     public string Value { get; set; }
@@ -82,6 +83,7 @@ public sealed class TokcatLauncherSettings
     public string DictionaryPath { get; set; }
     public List<TokcatLauncherTranslationProvider> Translations { get; set; }
     public List<TokcatLauncherShortcut> Commands { get; set; }
+    public bool ReturnConfirmsCommands { get; set; }
     public List<TokcatLauncherShortcut> Websites { get; set; }
     public List<TokcatLauncherHistory> History { get; set; }
     public List<TokcatLauncherUsage> Usage { get; set; }
@@ -97,6 +99,7 @@ public sealed class TokcatLauncherSettings
         Translations = TokcatLauncherTranslationProvider.Defaults();
         DefaultTranslationId = Translations[0].Id;
         Commands = new List<TokcatLauncherShortcut>();
+        ReturnConfirmsCommands = true;
         Websites = new List<TokcatLauncherShortcut>
         {
             Website("baidu", "百度搜索", "https://www.baidu.com/s?wd={query}"),

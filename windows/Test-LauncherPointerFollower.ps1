@@ -8,6 +8,7 @@ public static class TokcatPointerTestNative {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr handle,out Rect rectangle);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr handle);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongW")] public static extern int GetWindowLong(IntPtr handle, int index);
 }
 '@
 function Assert-Pointer($condition,[string]$message) { if(-not $condition) { throw $message } }
@@ -25,6 +26,11 @@ try {
     Wait-Pointer { -not $follower.Bounds.IsEmpty } 'The independent surface did not present.'
     Assert-Pointer ($follower.NativeThreadId -ne [Threading.Thread]::CurrentThread.ManagedThreadId) 'The visible wheel must have its own message pump.'
     $handle=$follower.Handle
+    $regions=[TokcatLauncherPointerFollower+HitRegion[]]@()
+    $follower.Update($image,[Drawing.Point]::Empty,[IntPtr]::Zero,$regions,1,48,$true)
+    Wait-Pointer { ([TokcatPointerTestNative]::GetWindowLong($handle,-20) -band 0x28) -eq 0x28 } 'The empty following wheel stays above other windows and passes clicks through.'
+    $follower.Update($image,[Drawing.Point]::Empty,[IntPtr]::Zero,$regions,1,48,$false)
+    Wait-Pointer { ([TokcatPointerTestNative]::GetWindowLong($handle,-20) -band 0x28) -eq 0x08 } 'A populated wheel immediately accepts clicks again.'
     $area=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $point=[Drawing.Point]::new($area.Left+$area.Width/2,$area.Top+$area.Height/2)
     $before=$follower.NativeMoveCount

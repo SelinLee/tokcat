@@ -350,7 +350,7 @@ public sealed class TokcatMainWindow : Form
     public readonly Button TaskbarLayoutButton = TokcatUi.Button("编辑指标布局", "settings", false);
     public readonly Button QuitButton = new TokcatNavButton("退出 tokcat", "exit");
     public readonly Button RefreshButton = TokcatUi.Button("立即刷新", "refresh", false);
-    public readonly Button ConversationButton = TokcatUi.Button("阅读对话", "conversation", true);
+    public readonly Button ConversationButton = TokcatUi.Button("打开对话", "conversation", true);
     public readonly Button ProjectButton = TokcatUi.Button("打开项目", "folder", false);
     public readonly Button RecordButton = TokcatUi.Button("原始记录", "record", false);
     public readonly Button ReadButton = TokcatUi.Button("标记已读", "read", false);

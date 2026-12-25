@@ -136,7 +136,9 @@ try {
     Pump-Radial 700
     Assert-Radial ($window.DictionaryDefinition -like '你好*') 'Selecting translation reveals the configured local dictionary.'
     Assert-Radial (@($window.Results.Items | Where-Object Kind -eq 'definition').Count -eq 1) 'Definitions provide a separate copy choice.'
-    Assert-Radial (-not $window.Radial.DefinitionBounds.IsEmpty) 'A separate feathered reading surface is visible.'
+    Assert-Radial ($window.Radial.DefinitionBounds.Width -ge 420*$window.LayoutScale) 'The enlarged reading surface is visible.'
+    $reading=$window.Radial.GetType().GetField('readingText',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($window.Radial)
+    Assert-Radial ($reading.Width -ge 355*$window.LayoutScale -and $reading.ReadOnly) 'The wheel has a selectable wider text area.'
     $window.Radial.BeginAim() | Out-Null; $window.Radial.MoveAim(0,76)
     $wheel=[Windows.Forms.Message]::Create($window.Handle,0x020A,[IntPtr]::new(-120*65536),[IntPtr]::Zero)
     Assert-Radial ($window.Radial.PreFilterMessage([ref]$wheel) -and $window.Radial.Reading -and $window.Radial.AimIndex -eq -1) 'Ctrl+scroll reads definitions and clears the ray target.'

@@ -108,8 +108,10 @@ $script:snapshotReader = New-AgentSnapshotReader $PSScriptRoot
 $script:codexReader = $null
 $script:nextCodexRead = [datetimeoffset]::MinValue
 $script:latestMetrics = [TokcatSystemMetrics]::Sample()
-$script:taskbarDots = @('unknown'); $script:taskbarQuota = $null; $script:agentReadError = $false
+$script:taskbarDots = (Get-CachedTaskbarDots $script:dotObservations $script:savedReminders $script:launchedAt).States
+$script:taskbarQuota = $null; $script:agentReadError = $false
 $listMenu = New-Object Windows.Forms.ContextMenuStrip
+$readLocal = $listMenu.Items.Add('阅读本地对话')
 $markRead = $listMenu.Items.Add('标记所选任务已读')
 $openRaw = $listMenu.Items.Add('打开原始记录')
 $list.ContextMenuStrip = $listMenu
@@ -158,11 +160,21 @@ function Update-DesktopSessions {
     Set-DesktopSelection
 }
 
+function Confirm-ConversationRead($Opened) {
+    if (Clear-OpenedReminder $Opened $script:latestSessions $script:unread) {
+        $script:viewedReminders.Remove($Opened.Source + ':' + $Opened.Id)
+        Save-CurrentReminders
+        Update-AgentDots
+        Set-DesktopSelection
+    }
+}
+
 function Open-SelectedConversation {
     if ($list.SelectedItems.Count -eq 0) { return }
     $item = $list.SelectedItems[0].Tag
     try {
-        if ($item.Source -eq 'Codex Work') { Start-Process $item.Url }
+        if (Open-ConversationLink $item) { Confirm-ConversationRead $item }
+        elseif ($item.Source -eq 'Codex Work') { throw '未找到有效的 ChatGPT Work 对话链接，或系统未能打开链接。' }
         elseif ($item.Source -in @('Codex','Claude Code','WorkBuddy','WorkBuddy AI','DeepSeek Harness')) { Show-AgentConversation $item }
         elseif ($item.Path) { Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $item.Path + '"') }
     } catch { [void][Windows.Forms.MessageBox]::Show($form, '无法打开此任务：' + $_.Exception.Message, 'tokcat') }
@@ -206,6 +218,7 @@ function Show-AgentConversation($Session, [bool]$TestMode = $false) {
     $button.Dock = 'Bottom'; $button.Height = 36
     $viewer.Controls.Add($textBox); $viewer.Controls.Add($button)
     $reader = ${function:Read-AgentConversation}
+    $confirmRead = { param($opened) Confirm-ConversationRead $opened }
     $load = {
         try {
             $snapshot = & $reader $Session $path
@@ -217,6 +230,7 @@ function Show-AgentConversation($Session, [bool]$TestMode = $false) {
             }
             if ($builder.Length -eq 0) { [void]$builder.Append('尚无可显示的用户或助手文本。') }
             $textBox.Text = $builder.ToString()
+            if ($snapshot.Messages.Count -gt 0) { & $confirmRead $Session }
         } catch { $textBox.Text = '无法读取对话：' + $_.Exception.Message }
     }.GetNewClosure()
     $button.Add_Click($load)
@@ -273,8 +287,9 @@ function Update-LauncherTasks {
 function Save-CurrentReminders {
     $script:liveDotSessions = @(Select-LiveDotSessions $script:latestSessions $script:unread)
     Update-LauncherTasks
+    Sync-ReminderStore $script:latestSessions $script:unread $script:savedReminders ([datetimeoffset]::UtcNow)
     if (-not $script:reminderError) {
-        try { Sync-ReminderStore $script:latestSessions $script:unread $script:savedReminders ([datetimeoffset]::UtcNow); Write-ReminderStore $script:reminderPath $script:savedReminders } catch { $script:reminderError = $true }
+        try { Write-ReminderStore $script:reminderPath $script:savedReminders } catch { $script:reminderError = $true }
     }
 }
 
@@ -329,6 +344,7 @@ function Update-Sessions($Snapshot = $null) {
         try { Save-DshUsage $dshSessions $script:dshBaseline $script:dshUsagePath ([datetimeoffset]::Now); $script:dshUsageError = $false } catch { $script:dshUsageError = $true }
         $sessions = @(Merge-WorkStatusSnapshot @($Snapshot.Sessions) $script:workStatusCache $Snapshot.WorkAvailable ([datetimeoffset]::UtcNow))
         $quota = $Snapshot.Quota; $script:agentReadError = $false
+        Restore-PreHeartbeatReminders $sessions $script:savedReminders $script:unread
         Update-DotObservations $sessions $script:dotObservations ([datetimeoffset]::UtcNow)
         if (-not $script:dotObservationError) { try { Write-DotObservations $script:dotObservationPath $script:dotObservations } catch { $script:dotObservationError = $true } }
         $script:latestSessions = $sessions; $script:dotSignature = ''
@@ -469,7 +485,11 @@ $form.Memory.Add_Click({ $memoryMenu.PerformClick(); Sync-DesktopPreferences })
 $form.Notifications.Add_Click({ $notificationMenu.PerformClick(); Sync-DesktopPreferences })
 $form.Taskbar.Add_Click({ $stripMenu.PerformClick(); Sync-DesktopPreferences })
 Sync-DesktopPreferences
-$markRead.Add_Click({ if ($list.SelectedItems.Count -gt 0) { $script:unread.Remove($list.SelectedItems[0].Name); Save-CurrentReminders; Update-AgentDots; Set-DesktopSelection } })
+$listMenu.Add_Opening({
+    $readLocal.Enabled = $list.SelectedItems.Count -gt 0 -and $list.SelectedItems[0].Tag.Source -in @('Codex','Claude Code','WorkBuddy','WorkBuddy AI','DeepSeek Harness')
+})
+$readLocal.Add_Click({ if ($list.SelectedItems.Count -gt 0) { Show-AgentConversation $list.SelectedItems[0].Tag } })
+$markRead.Add_Click({ if ($list.SelectedItems.Count -gt 0) { Confirm-ConversationRead $list.SelectedItems[0].Tag } })
 $openRaw.Add_Click({
     if ($list.SelectedItems.Count -eq 0) { return }
     try {
@@ -573,7 +593,14 @@ if ($SmokeTest) {
         if ($testRow.Count -gt 0) {
             $testRow[0].Selected = $true; Update-DesktopSessions
             if ($list.SelectedItems.Count -ne 1 -or -not $form.ConversationButton.Enabled) { $script:smokeError = 'Selection did not survive a task refresh.' }
-            Show-AgentConversation $testRow[0].Tag $true
+            $opened = $testRow[0].Tag.PSObject.Copy()
+            $opened.State = 'completed'
+            $oldSessions = $script:latestSessions
+            $script:latestSessions = @($opened); $script:unread[$testRow[0].Name] = $true
+            try {
+                Show-AgentConversation $opened $true
+                if ($script:unread.ContainsKey($testRow[0].Name)) { $script:smokeError = 'Loading the selected transcript did not acknowledge the completed turn.' }
+            } finally { $script:latestSessions = $oldSessions }
         }
         $usageError = Show-UsageWindow $form $CodexHome $true
         if ($usageError) { $script:smokeError = 'Usage window: ' + $usageError }

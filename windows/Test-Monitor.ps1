@@ -132,6 +132,45 @@ try {
     $all = @(Get-CodexSessions $root)
     Assert-Equal $all.Count 1 'one visible session'
     Assert-Equal $all[0].Title 'Test title' 'index title'
+    $pulseLog = Join-Path $root 'heartbeat.jsonl'
+    $pulseAt = [datetimeoffset]::UtcNow
+    $pulseStart = @{type='task_started'; turn_id='pulse'; turn_attribution=@{turn_trigger='automation_heartbeat_scheduled'}}
+    $decision = '<heartbeat><automation_id>x</automation_id><decision>DONT_NOTIFY</decision><message>unchanged</message></heartbeat>'
+    function Write-Pulse([string]$Trigger, [string]$Decision, [bool]$Large=$false) {
+        $pulseStart.turn_attribution.turn_trigger = $Trigger
+        $lines = @(
+            '{"type":"session_meta","payload":{"id":"thread"}}'
+            (@{type='event_msg';timestamp=$pulseAt.ToString('o');payload=$pulseStart} | ConvertTo-Json -Compress -Depth 5)
+            if ($Large) { '{"type":"response_item","payload":{"content":"' + ('x' * 600000) + '"}}' }
+            if ($Decision) { @{type='event_msg';timestamp=$pulseAt.AddSeconds(1).ToString('o');payload=@{type='task_complete';turn_id='pulse';last_agent_message=$Decision}} | ConvertTo-Json -Compress -Depth 5 }
+        )
+        [IO.File]::WriteAllLines($pulseLog,[string[]]$lines)
+        return Convert-CodexSession $pulseLog
+    }
+    $scheduled = 'automation_heartbeat_scheduled'
+    foreach ($candidate in @((Write-Pulse 'composer' $decision),(Write-Pulse $scheduled ('quoted ' + $decision)),(Write-Pulse $scheduled ($decision.Replace('DONT_NOTIFY','NOTIFY'))))) {
+        Assert-Equal $candidate.SilentHeartbeat $false 'normal replies, quotes and NOTIFY still alert'
+        Assert-Equal @(Get-NewSessionAlerts @($candidate) @{} $true $pulseAt).Count 1 'ordinary completion produces an alert'
+    }
+    $pulse = Write-Pulse $scheduled $decision $true
+    Assert-Equal $pulse.SilentHeartbeat $true 'scheduled start before the 512 KiB tail'
+    $stale = @{'Codex:thread'=[pscustomobject]@{State='completed';Updated=$pulse.Updated;TurnId='pulse'}}
+    $seenPulse=@{}; $unreadPulse=@{}
+    Restore-Reminders @($pulse) $seenPulse $unreadPulse $stale
+    Update-ReminderStates @($pulse) $seenPulse $unreadPulse $true $pulseAt
+    Assert-Equal $unreadPulse.Count 0 'silent decision clears stale cached completion'
+    Assert-Equal @(Get-NewSessionAlerts @($pulse) @{} $true $pulseAt).Count 0 'silent checks do not notify'
+    Sync-ReminderStore @($pulse) $unreadPulse $stale $pulseAt
+    Assert-Equal $stale.Count 0 'stale silent revision removed from disk state'
+    $savedPulse=@{'Codex:thread'=[pscustomobject]@{State='completed';Updated=$pulseAt.AddMinutes(-1);TurnId='original'}}
+    $inProgress=Write-Pulse $scheduled ''
+    Sync-ReminderStore @($inProgress) @{} $savedPulse $pulseAt
+    $afterPulse=@($pulse)
+    Restore-PreHeartbeatReminders $afterPulse $savedPulse $unreadPulse
+    Assert-Equal $afterPulse[0].TurnId 'original' 'silent completion preserves earlier unread reply'
+    Assert-Equal $pulse.TurnId 'pulse' 'restoration does not mutate the parser cache'
+    Assert-Equal $unreadPulse.Count 1 'previous dot returns after a silent check'
+    Assert-Equal @(Get-NewSessionAlerts $afterPulse @{} $true $pulseAt).Count 0 'restoring an earlier reply does not repeat an alert'
     $dshHome = Join-Path $root 'dsh'
     $dshDir = Join-Path $dshHome 'storages\session_projcache\sessions'
     New-Item -ItemType Directory -Path $dshDir -Force | Out-Null

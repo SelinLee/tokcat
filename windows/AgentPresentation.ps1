@@ -15,13 +15,17 @@ function Merge-WorkStatusSnapshot([object[]]$Sessions, [hashtable]$Cache, [bool]
 }
 
 function Update-DotObservations([object[]]$Sessions, [hashtable]$Observations, [datetimeoffset]$Now) {
+    $present = @{}
     foreach ($session in $Sessions) {
         $key = $session.Source + ':' + $session.Id; $old = $Observations[$key]
+        $present[$key] = $true
         $since = if ($old -and $old.State -eq $session.State) { $old.ObservedAt } elseif ($old -or $session.State -ne 'unknown') { $Now } else { $session.Updated }
         $Observations[$key] = [pscustomobject]@{ State=$session.State; Updated=$session.Updated; ObservedAt=$since }
         $session | Add-Member -NotePropertyName StateObservedAt -NotePropertyValue $since -Force
     }
-    foreach ($key in @($Observations.Keys)) { if ($Observations[$key].Updated -lt $Now.AddDays(-7)) { $Observations.Remove($key) } }
+    foreach ($key in @($Observations.Keys)) {
+        if ($Observations[$key].Updated -lt $Now.AddDays(-7) -or ($key -notlike 'Codex Work:*' -and -not $present.ContainsKey($key))) { $Observations.Remove($key) }
+    }
 }
 
 function Read-DotObservations([string]$Path) {
@@ -32,7 +36,7 @@ function Read-DotObservations([string]$Path) {
     if ((Get-Field $doc 'version') -ne 1 -or $null -eq $items -or $items.Value -isnot [array]) { throw 'Dot observations have an unsupported format.' }
     foreach ($item in $doc.items) {
         $updated=[datetimeoffset]::MinValue; $observed=[datetimeoffset]::MinValue
-        if ((Get-Field $item 'key') -notlike 'Codex Work:*' -or (Get-Field $item 'state') -notin @('running','waiting','approval','completed','failed','interrupted','unknown','stalled') -or
+        if ((Get-Field $item 'key') -notmatch '^(Codex Work|Codex|Claude Code|WorkBuddy|WorkBuddy AI|DeepSeek Harness):.+' -or (Get-Field $item 'state') -notin @('running','waiting','approval','completed','failed','interrupted','unknown','stalled') -or
             -not [datetimeoffset]::TryParse([string](Get-Field $item 'updated'),[ref]$updated) -or -not [datetimeoffset]::TryParse([string](Get-Field $item 'observedAt'),[ref]$observed)) { throw 'Invalid dot observation.' }
         $saved[$item.key]=[pscustomobject]@{ State=$item.state; Updated=$updated; ObservedAt=$observed }
     }
@@ -40,7 +44,10 @@ function Read-DotObservations([string]$Path) {
 }
 
 function Write-DotObservations([string]$Path, [hashtable]$Observations) {
-    $items=@($Observations.Keys | Where-Object { $_ -like 'Codex Work:*' } | Sort-Object | ForEach-Object {
+    $items=@($Observations.Keys | Where-Object {
+        $_ -like 'Codex Work:*' -or ($_ -match '^(Codex|Claude Code|WorkBuddy|WorkBuddy AI|DeepSeek Harness):.+' -and
+            $Observations[$_].State -in @('running','waiting','approval','stalled'))
+    } | Sort-Object | ForEach-Object {
         $item=$Observations[$_]; [pscustomobject]@{ key=$_; state=$item.State; updated=$item.Updated.ToString('o'); observedAt=$item.ObservedAt.ToString('o') }
     })
     $json=[pscustomobject]@{version=1; items=$items} | ConvertTo-Json -Depth 4
@@ -51,10 +58,38 @@ function Write-DotObservations([string]$Path, [hashtable]$Observations) {
     if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temp,$Path,[System.Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($temp,$Path) }
 }
 
+# Display-only startup state. The first live scan still owns read acknowledgements.
+function Get-CachedTaskbarDots([hashtable]$Observations, [hashtable]$Saved, [datetimeoffset]$Now) {
+    $sessions = @(foreach ($key in (@($Observations.Keys) + @($Saved.Keys) | Sort-Object -Unique)) {
+        if ($key -notmatch '^([^:]+):(.+)$') { continue }
+        $source = $Matches[1]; $id = $Matches[2]
+        $item = $Observations[$key]
+        if ($Saved.ContainsKey($key)) {
+            if ($null -eq $item -or $item.Updated -le $Saved[$key].Updated) { $item = $Saved[$key] }
+        }
+        if ($item.Updated -lt $Now.AddDays(-7)) { continue }
+        [pscustomobject]@{ Source=$source; Id=$id; State=$item.State; Updated=$item.Updated; StateObservedAt=(Get-Field $item 'ObservedAt') }
+    })
+    return Get-TaskbarDotPresentation $sessions $Saved @{} $Now $true
+}
+
 function Get-ReminderRevision($Session) {
     $catalog=$Session.Source -in @('Codex Work','WorkBuddy','WorkBuddy AI','DeepSeek Harness')
     $stamp=if ($catalog -and (Get-Field $Session 'StateObservedAt')) { $Session.StateObservedAt } else { $Session.Updated }
     return $Session.State + '|' + ([datetimeoffset]$stamp).UtcDateTime.Ticks + '|' + [string](Get-Field $Session 'TurnId')
+}
+
+function Clear-OpenedReminder($Opened, [object[]]$Sessions, [hashtable]$Unread) {
+    $key = $Opened.Source + ':' + $Opened.Id
+    if (-not $Unread.ContainsKey($key) -or $Opened.State -notin @('completed','failed','interrupted')) { return $false }
+    foreach ($current in $Sessions) {
+        if ($current.Source -ceq $Opened.Source -and $current.Id -ceq $Opened.Id -and
+            (Get-ReminderRevision $current) -ceq (Get-ReminderRevision $Opened)) {
+            $Unread.Remove($key)
+            return $true
+        }
+    }
+    return $false
 }
 
 function Select-LiveDotSessions([object[]]$Sessions, [hashtable]$Unread) {

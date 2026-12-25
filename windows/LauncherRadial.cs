@@ -286,7 +286,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     NativeRect previousClip;
     int selectionStart = -1, selectionLength = -1;
     readonly TokcatRadialReadingWindow dictionaryWindow = new TokcatRadialReadingWindow();
-    readonly TokcatLauncherTextBox readingText = new TokcatLauncherTextBox { Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical, Font = new Font("Microsoft YaHei UI", 9.75f) };
+    readonly TokcatDictionaryReader readingText = new TokcatDictionaryReader();
     public static readonly Color TransparentKey = Color.FromArgb(1, 2, 3);
     public TokcatLauncherResult[] Items { get { return window.Results.Items.Cast<TokcatLauncherResult>().ToArray(); } }
     volatile TokcatLauncherResult[] accessibleItems = new TokcatLauncherResult[0];
@@ -511,6 +511,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         }
         if (message.Msg == 0x0100 || message.Msg == 0x0104)
         {
+            if (window.Query.Composing) { CancelAim(); ignoreControl = true; return false; }
             Keys key = (Keys)message.WParam.ToInt32();
             if (key == Keys.ControlKey || key == Keys.LControlKey || key == Keys.RControlKey) { if (!ignoreControl && (Control.ModifierKeys & (Keys.Shift | Keys.Alt)) == 0) BeginAim(); return false; }
             if (Aiming)
@@ -599,7 +600,8 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
             RenderInto(presentation);
             var hitRegions = Motion.Entries.Where(e => !e.Departing && e.Pose.Opacity > 0.25).Select(e => new TokcatLauncherPointerFollower.HitRegion {
                 Id = e.Id, Radius = e.Pose.Radius, Angle = e.Pose.Angle, Span = e.Pose.Span * (1 - e.Pose.Compression * 0.12) }).ToArray();
-            surface.Update(presentation, window.Location, window.Handle, hitRegions, Scale, Motion.Extent);
+            surface.Update(presentation, window.Location, window.Handle, hitRegions, Scale, Motion.Extent,
+                Following && window.Query.DisplayText.Length == 0);
             renderedIconRevision = revision; dirty = revision != System.Threading.Volatile.Read(ref iconRevision); ShowDictionary();
             LastRenderMilliseconds = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
         }
@@ -624,15 +626,19 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
     public void ShowDictionary()
     {
         if (!Active || window.IsPreview || !window.Visible || window.DictionaryDefinition == null) { dictionaryWindow.Hide(); return; }
-        string definition = window.DictionaryDefinition;
-        if (readingText.Text != definition) { readingText.Text = definition; readingText.SelectionStart = 0; }
-        readingText.BackColor = window.Appearance.Surface; readingText.ForeColor = window.Appearance.Foreground;
-        int measured = TextRenderer.MeasureText(definition, readingText.Font, new Size((int)(272 * window.LayoutScale), int.MaxValue), TextFormatFlags.WordBreak).Height;
-        int bodyHeight = Math.Min(232, Math.Max(96, (int)Math.Ceiling(measured / window.LayoutScale)));
-        readingText.ScrollBars = measured > bodyHeight * window.LayoutScale ? ScrollBars.Vertical : ScrollBars.None;
-        dictionaryWindow.ClientSize = new Size((int)(336 * window.LayoutScale), (int)((bodyHeight + 88) * window.LayoutScale));
-        readingText.SetBounds((int)(32 * window.LayoutScale), (int)(52 * window.LayoutScale), (int)(272 * window.LayoutScale), (int)(bodyHeight * window.LayoutScale));
+        var word = TokcatLauncherTranslationInput.Parse(window.Query.Text);
+        string title = word == null ? window.Query.Text : word.Text;
         var area = Screen.FromControl(window).WorkingArea;
+        float scale = window.LayoutScale;
+        int width = Math.Min((int)(420 * scale), area.Width - 24);
+        int inset = (int)(32 * scale);
+        readingText.Width = Math.Max(1, width - 2 * inset);
+        int measured = readingText.Display(window.DictionaryDefinition, title, window.Appearance.Foreground,
+            window.Appearance.Secondary, window.Appearance.Accent);
+        int bodyHeight = Math.Min((int)(TokcatDictionaryReader.MaxBodyHeight * scale), Math.Max((int)(96 * scale), measured + (int)(8 * scale)));
+        bodyHeight = Math.Max(1, Math.Min(bodyHeight, area.Height - (int)(88 * scale) - 24));
+        dictionaryWindow.ClientSize = new Size(width, bodyHeight + (int)(88 * scale));
+        readingText.SetBounds(inset, (int)(52 * scale), width - 2 * inset, bodyHeight);
         int x = window.Right + (int)(8 * window.LayoutScale), y = window.Top;
         if (x + dictionaryWindow.Width > area.Right - 12)
         {
@@ -642,8 +648,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
         dictionaryWindow.Location = TokcatLauncherWindow.Constrain(new Point(x, y), dictionaryWindow.Size);
         bool newlyShown = !dictionaryWindow.Visible;
         if (newlyShown) dictionaryWindow.Show(window);
-        var word = TokcatLauncherTranslationInput.Parse(window.Query.Text);
-        dictionaryWindow.RefreshSurface(word == null ? window.Query.Text : word.Text);
+        dictionaryWindow.RefreshSurface(title);
         if (newlyShown)
         {
             int start = window.Query.SelectionStart, length = window.Query.SelectionLength;
@@ -1226,7 +1231,7 @@ public sealed class TokcatLauncherRadial : IDisposable, IMessageFilter
 sealed class TokcatRadialReadingWindow : Form
 {
     readonly TokcatLauncherBackdrop backdrop = new TokcatLauncherBackdrop();
-    TokcatLauncherTextBox body;
+    TokcatDictionaryReader body;
     TokcatLauncherWindow launcher;
     Bitmap texture;
     int paintedRevision = -1;
@@ -1237,14 +1242,10 @@ sealed class TokcatRadialReadingWindow : Form
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x80; return p; } }
     public TokcatRadialReadingWindow() { FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual; BackColor = TransparencyKey = TokcatLauncherRadial.TransparentKey; }
-    public void Initialize(TokcatLauncherTextBox editor, TokcatLauncherWindow launcher)
+    public void Initialize(TokcatDictionaryReader editor, TokcatLauncherWindow launcher)
     {
         this.launcher = launcher; body = editor; Controls.Add(editor);
-        editor.BackgroundPainter = delegate(Graphics g, Rectangle target, Point origin) {
-            using (var brush = new SolidBrush(launcher.Appearance.Surface)) g.FillRectangle(brush, target);
-            if (texture != null) g.DrawImage(texture, target, new Rectangle(origin.X + MarginX, origin.Y + MarginY, target.Width, target.Height), GraphicsUnit.Pixel);
-        };
-        VisibleChanged += delegate { if (!Visible) { backdrop.Hide(); body.ReleaseBackground(); if (texture != null) { texture.Dispose(); texture = null; } } };
+        VisibleChanged += delegate { if (!Visible) { backdrop.Hide(); if (texture != null) { texture.Dispose(); texture = null; } } };
     }
     int MarginX { get { return (int)(16 * launcher.LayoutScale); } }
     int MarginY { get { return (int)(26 * launcher.LayoutScale); } }
@@ -1253,14 +1254,11 @@ sealed class TokcatRadialReadingWindow : Form
         return SetWindowDisplayAffinity(Handle, affinity) && SetWindowDisplayAffinity(backdrop.Handle, affinity);
     }
     public IntPtr[] CaptureHandles { get { return new[] { Handle, backdrop.Handle }; } }
-    protected override void WndProc(ref Message message)
+    protected override void OnPaintBackground(PaintEventArgs e)
     {
-        if (body != null && (message.Msg == 0x0133 || message.Msg == 0x0138) && message.LParam == body.Handle)
-        {
-            IntPtr brush = body.PaintBackground(message.WParam);
-            if (brush != IntPtr.Zero) { message.Result = brush; return; }
-        }
-        base.WndProc(ref message);
+        base.OnPaintBackground(e);
+        if (body != null && texture != null)
+            e.Graphics.DrawImage(texture, body.Bounds, new Rectangle(body.Left + MarginX, body.Top + MarginY, body.Width, body.Height), GraphicsUnit.Pixel);
     }
     public void RefreshSurface(string word)
     {
@@ -1289,13 +1287,13 @@ sealed class TokcatRadialReadingWindow : Form
                 using (var format = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 {
                     g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                    g.DrawString(word, heading, text, new RectangleF(MarginX + 32 * launcher.LayoutScale, MarginY + 20 * launcher.LayoutScale, 272 * launcher.LayoutScale, 24 * launcher.LayoutScale), format);
+                    g.DrawString(word, heading, text, new RectangleF(MarginX + 32 * launcher.LayoutScale, MarginY + 20 * launcher.LayoutScale, body.Width, 24 * launcher.LayoutScale), format);
                     g.DrawString("按住 Ctrl · 滚轮上下阅读", footer, secondary, new PointF(MarginX + 32 * launcher.LayoutScale, MarginY + Height - 36 * launcher.LayoutScale));
                 }
                 backdrop.Update(frame, new Point(Left - MarginX, Top - MarginY), Handle);
             }
             paintedWord = word; paintedLocation = Location; paintedColor = launcher.Appearance.Foreground; paintedRevision = revision;
-            body.BackgroundVersion++; body.Invalidate();
+            Invalidate(body.Bounds, true);
         }
         catch (Exception error)
         {
@@ -1348,9 +1346,19 @@ sealed class TokcatRadialSurface : Form
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x80000 | 0x08000000 | 0x80; return p; } }
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr handle, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] static extern int SetWindowLong(IntPtr handle, int index, int value);
+    bool clickThrough;
+    public void SetClickThrough(bool enabled)
+    {
+        if (enabled == clickThrough) return;
+        int style = GetWindowLong(Handle, -20);
+        SetWindowLong(Handle, -20, enabled ? style | 0x20 : style & ~0x20);
+        clickThrough = enabled;
+    }
     public TokcatRadialSurface()
     {
-        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; AccessibleName = "赛博轮盘";
+        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual; AccessibleName = "赛博轮盘";
         fallback.Tick += delegate { if (Follower != null) Follower.PublishPointer(Cursor.Position); };
     }
     public void ConfigurePointer(bool enabled)

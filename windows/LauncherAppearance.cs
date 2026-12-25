@@ -401,8 +401,6 @@ public sealed class TokcatLauncherTextBox : TextBox
         }
     }
     public event EventHandler CompositionChanged;
-    public Action<Graphics, Rectangle, Point> BackgroundPainter;
-    public int BackgroundVersion;
     IntPtr backgroundBrush, backgroundBitmap;
     int backgroundRevision = -1;
     Point backgroundOrigin;
@@ -420,17 +418,16 @@ public sealed class TokcatLauncherTextBox : TextBox
 
     IntPtr BackgroundBrush()
     {
-        var origin = BackgroundPainter != null ? Parent.PointToClient(PointToScreen(Point.Empty)) : Launcher.PointToClient(PointToScreen(Point.Empty));
-        int revision = BackgroundPainter != null ? BackgroundVersion : Launcher.Appearance.BackgroundRevision;
-        Size canvas = BackgroundPainter != null ? Parent.ClientSize : Launcher.ClientSize;
+        var origin = Launcher.PointToClient(PointToScreen(Point.Empty));
+        int revision = Launcher.Appearance.BackgroundRevision;
+        Size canvas = Launcher.ClientSize;
         if (backgroundBrush != IntPtr.Zero && backgroundRevision == revision && backgroundOrigin == origin && backgroundSize == ClientSize && backgroundCanvas == canvas) return backgroundBrush;
         ReleaseBrush();
         using (var image = new Bitmap(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height)))
         {
             using (var graphics = Graphics.FromImage(image))
             {
-                if (BackgroundPainter != null) BackgroundPainter(graphics, new Rectangle(Point.Empty, image.Size), origin);
-                else Launcher.Appearance.Paint(graphics, new Rectangle(Point.Empty, image.Size), origin);
+                Launcher.Appearance.Paint(graphics, new Rectangle(Point.Empty, image.Size), origin);
             }
             backgroundBitmap = image.GetHbitmap(); backgroundBrush = CreatePatternBrush(backgroundBitmap);
         }
@@ -443,7 +440,6 @@ public sealed class TokcatLauncherTextBox : TextBox
         if (backgroundBrush != IntPtr.Zero) { DeleteObject(backgroundBrush); backgroundBrush = IntPtr.Zero; }
         if (backgroundBitmap != IntPtr.Zero) { DeleteObject(backgroundBitmap); backgroundBitmap = IntPtr.Zero; }
     }
-    public void ReleaseBackground() { ReleaseBrush(); }
 
     void SetCompositionPreview(string text, int caret)
     {
@@ -497,7 +493,7 @@ public sealed class TokcatLauncherTextBox : TextBox
 
     internal IntPtr PaintBackground(IntPtr dc)
     {
-        if (BackgroundPainter == null && (Launcher == null || Launcher.Appearance == null || !Launcher.Appearance.Styled || Launcher.Appearance.IsRadial)) { ReleaseBrush(); return IntPtr.Zero; }
+        if (Launcher == null || Launcher.Appearance == null || !Launcher.Appearance.Styled || Launcher.Appearance.IsRadial) { ReleaseBrush(); return IntPtr.Zero; }
         IntPtr brush = BackgroundBrush();
         if (brush != IntPtr.Zero)
         {

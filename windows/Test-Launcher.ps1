@@ -108,6 +108,7 @@ try {
     $ranked=[TokcatLauncherRanking]::Build('https://example.com',$settings,$emptyMatches,$files,$true,$null)
     Assert-Launcher ($ranked[0].Kind -eq 'website') 'An explicit URL ranks ahead of unrelated files.'
     $settings.Commands.Add([TokcatLauncherShortcut]@{Keyword='clock';Name='查看时间';Value='Get-Date';Enabled=$true})
+    Assert-Launcher (-not $settings.Commands[0].ConfirmBeforeRunning -and [TokcatLauncherController]::CommandDefaultButton($settings) -eq 'Button1') 'Confirmation is per-command, with Return confirming by default.'
     $ranked=[TokcatLauncherRanking]::Build('clock',$settings,$emptyMatches,$files,$true,$null)
     Assert-Launcher ($ranked[0].Key -eq 'command:clock' -and $ranked[0].Value -eq 'Get-Date') 'Exact command keywords rank first.'
     $settings.Commands.Clear()
@@ -188,6 +189,17 @@ try {
     foreach($n in 1..300) { $exactSettings.Remember('editor',$exactApps[1]) }
     Assert-Launcher ([TokcatLauncherRanking]::Build('editor',$exactSettings,$exactIndex.SearchMatches('editor',200),$emptyFiles,$true,$null)[0].App.Target -eq 'exact.exe') 'An exact name always ranks ahead of a popular prefix match.'
     $dictionaryPath=Join-Path $testRoot 'dictionary.json'
+    $raw='mark | BrE mɑːk, AmE mɑrk | A. noun ① 记号▸ a tiny mark 小记号▸ leave a mark 留痕 ② 分数 B. transitive verb 标记'
+    $entry=[TokcatDictionaryEntry]::new($raw)
+    Assert-Launcher ($entry.Original -ceq $raw -and ($entry.Paragraphs.Style -join ',') -eq 'Pronunciation,Part,Sense,Example,Example,Sense,Part,Text') 'English dictionary sections preserve the original copy text.'
+    $chinese=[TokcatDictionaryEntry]::new('工作 gōngzuò ①动 劳动。工作到深夜 ②名 任务。教学工作 | 研究工作')
+    Assert-Launcher ($chinese.Paragraphs[0].Text -eq 'gōngzuò' -and $chinese.Paragraphs[1].Marker -eq '①动' -and $chinese.Paragraphs[2].Text -eq '任务。教学工作 | 研究工作') 'Keep pinyin, annotated senses and example separators.'
+    $longEntry=[TokcatDictionaryEntry]::new('match 1 | BrE matʃ | noun ① 比赛 ⑳ 其他㉑ 末项▸ ⚽️')
+    Assert-Launcher ($longEntry.Paragraphs[1].Text -eq 'noun' -and $longEntry.Paragraphs[4].Marker -eq '㉑') 'Unlettered noun and extended sense numbers.'
+    foreach ($plain in @("Apple Inc.`nA company founded in 1976.`n`nSee also A. Smith.",'A. Smith 的著作 | 第一章 | 第二章','e.g. 1.5 km 2.0 km','普通文本。')) {
+        $unknown=[TokcatDictionaryEntry]::new($plain)
+        Assert-Launcher ($unknown.Paragraphs.Count -eq 1 -and $unknown.Paragraphs[0].Text -ceq $plain) 'Unfamiliar text and punctuation are unchanged.'
+    }
     [IO.File]::WriteAllText($dictionaryPath,'{"hello":"你好；问候。","café":"咖啡馆。"}',[Text.Encoding]::UTF8)
     $dictionary=[TokcatLauncherDictionary]::new()
     Assert-Launcher ($dictionary.Lookup($dictionaryPath,'HELLO') -eq '你好；问候。') 'Local dictionary lookup is case insensitive.'
@@ -207,6 +219,16 @@ try {
         $deadline=[datetimeoffset]::UtcNow.AddSeconds(4)
         while (-not $enhanced.Window.DictionaryDefinition -and [datetimeoffset]::UtcNow -lt $deadline) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
         Assert-Launcher ($enhanced.Window.DictionaryDefinition -eq 'updated definition') 'Debounced dictionary lookup appears in the real window.'
+        $longText=$raw+(' ① 另一条释义▸ a longer example 例句' * 32)
+        $enhanced.Window.SetDefinition($longText)
+        $reader=$enhanced.Window.GetType().GetField('definition',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($enhanced.Window)
+        Assert-Launcher ($reader.ReadOnly -and $reader.Height -ge 319*$enhanced.Window.LayoutScale -and $enhanced.Window.DictionaryDefinition -ceq $longText) 'Long definitions expand to a selectable 320-pixel reading area and retain the source.'
+        $reader.Select($reader.TextLength-24,5); $reader.ScrollToCaret()
+        $beforeScroll=$reader.GetCharIndexFromPosition([Drawing.Point]::Empty)
+        $beforeSelection=$reader.SelectedText
+        $enhanced.Window.Appearance.Configure('cyber',$true,'paris')
+        Assert-Launcher ($beforeScroll -gt 0 -and $reader.GetCharIndexFromPosition([Drawing.Point]::Empty) -eq $beforeScroll -and $reader.SelectedText -ceq $beforeSelection) 'Changing palette preserves scroll and selection.'
+        $enhanced.Window.Appearance.Configure('cyber',$true)
         $enhanced.ShowWebTranslations()
         Assert-Launcher ($null -eq $enhanced.Window.DictionaryDefinition -and $enhanced.Window.Results.Items[0].Title -eq 'Bing 翻译') 'The definition can switch to the configured web translations.'
         $enhanced.Window.Query.Text='tran café'; $enhanced.Window.Query.Text='sqrt(9)+2^3'
@@ -297,8 +319,15 @@ try {
         $pageController.Window.Query.Text='setup'
         $pageController.SubmitSelection()
         [Windows.Forms.Application]::DoEvents()
+        $page.Editor.Tabs.SelectedIndex=1
+        $commandGrid=$page.Editor.GetType().GetField('commands',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($page.Editor)
+        $returnToggle=$page.Editor.Controls.Find('ReturnConfirmsCommands',$true)[0]
+        Assert-Launcher $returnToggle.Checked 'The command tab initially confirms with Return.'
+        $returnToggle.Checked=$false
+        [void]$commandGrid.Rows.Add($true,'clock','查看时间','Get-Date',$true)
         $page.Editor.SaveSettings.PerformClick(); [Windows.Forms.Application]::DoEvents()
         $inlineSaved=[TokcatLauncherSettings]::Load((Join-Path $testRoot 'inline-page.json'))
+        Assert-Launcher ($inlineSaved.Commands[0].ConfirmBeforeRunning -and [TokcatLauncherController]::CommandDefaultButton($inlineSaved) -eq 'Button2') 'Confirmation and Return-to-cancel persist after saving.'
         Assert-Launcher ($inlineSaved.LauncherPalette -eq 'paris' -and $inlineSaved.RadialPalette -eq 'arrakis' -and $pageController.Window.Appearance.Film.Id -eq 'paris') 'Saving persists both palettes and applies the active one.'
         Assert-Launcher ($inlineSaved.Skin -eq 'cyber' -and $inlineSaved.History[0].Text -eq 'setup') 'Saving embedded settings applies the skin and retains usage recorded while the page was open.'
         Assert-Launcher ($pageHost.Visible -and $page.Editor.Visible) 'Saving keeps the embedded settings page open.'

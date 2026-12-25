@@ -1,5 +1,6 @@
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Monitor.ps1')
+. (Join-Path $PSScriptRoot 'Conversation.ps1')
 . (Join-Path $PSScriptRoot 'AgentPresentation.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'ForegroundAgent.cs')
 function Check($Actual,$Expected,[string]$Label) { if ($Actual -ne $Expected) { throw "$Label : expected '$Expected', got '$Actual'" } }
@@ -25,6 +26,26 @@ foreach ($time in @(1,11,14,121)) {
 }
 Check (@(Select-LiveDotSessions $history @{}).Count) 2 'cleared reminders leave the fast poll'
 Check (Get-CodexRouteId ('{"route":"/local/'+$a+'","row":{"value":5}}')) $a 'native route'
+Check (Get-CodexRouteId ('"/local/'+$a+'"')) $a 'JSON string route'
+Check (Get-CodexRouteId ('["/local/'+$a+'"]')) $null 'reject single-element arrays'
+Check (Get-ConversationLink $first) "codex://threads/$a" 'open the exact Codex thread'
+Check (Get-ConversationLink (Session "host:$a" 'Codex Work')) "https://chatgpt.com/c/$a" 'Work web route'
+Check (Get-ConversationLink (Session $a 'Claude Code')) "claude://resume?session=$a" 'Claude resume'
+Check (Get-ConversationLink (Session "local_$a" 'Claude Code')) "claude://code/continue?session=local_$a" 'Claude desktop'
+Check (Get-ConversationLink (Session $a 'WorkBuddy')) "workbuddy://chat/$a" 'WorkBuddy chat'
+Check (Get-ConversationLink (Session $a 'WorkBuddy AI')) "workbuddy-ai://chat/$a" 'WorkBuddy AI chat'
+Check (Get-ConversationLink (Session $a 'DeepSeek Harness')) $null 'local transcript only'
+Check (Get-ConversationLink (Session "$a/other")) $null 'no route injection'
+Check (Get-ConversationLink (Session "host:$a/" 'Codex Work')) $null 'no malformed Work route'
+$clicks=@{$firstKey=$true; $secondKey=$true}
+Check (Clear-OpenedReminder $first @((Session $a 'Codex' 'completed' 0 'two')) $clicks) $false 'stale card cannot dismiss a later turn'
+Check (Clear-OpenedReminder $first @($first,$second) $clicks) $true 'a successful open dismisses the clicked turn'
+Check $clicks.Count 1 'the other conversation remains unread'
+$interrupted=Session $b 'Codex' 'interrupted' 13
+Check (Clear-OpenedReminder $interrupted @($interrupted) $clicks) $true 'manual interrupted turn acknowledgement'
+$initial=Get-CachedTaskbarDots @{$firstKey=$first; 'Codex:active'=(Session 'active' 'Codex' 'running')} @{$firstKey=$first; $secondKey=$second} (At 14)
+Check ($initial.States -join ',') 'failed,completed,running' 'startup restores active and unread dots once'
+Check (Get-CachedTaskbarDots @{} @{$firstKey=$first} (At 700000)).States.Count 0 'expired dots stay hidden'
 foreach ($path in @('/local/other',"/local/$a/", "/local/$a#tab", "/LOCAL/$a", "/c/$a", "/local/$a/$b")) {
     Check (Get-CodexRouteId ('{"route":"'+$path+'"}')) $null 'ambiguous or unsupported route'
 }
@@ -163,6 +184,9 @@ Check (Dots @($work) @{} 14).States.Count 0 'lost Work status expires once'
 $testRoot=Join-Path ([IO.Path]::GetTempPath()) ('tokcat-dot-test-' + [guid]::NewGuid().ToString('N'))
 try {
     $path=Join-Path $testRoot 'observations.json'; Write-DotObservations $path $observations; $loaded=Read-DotObservations $path
+    $activePath=Join-Path $testRoot 'active.json'
+    Write-DotObservations $activePath @{'Codex:active'=[pscustomobject]@{ State='running'; Updated=(At 0); ObservedAt=(At 0) }}
+    Check ((Get-CachedTaskbarDots (Read-DotObservations $activePath) @{} (At 1)).States -join ',') 'running' 'active dots survive a round trip without a conversation title'
     $turnFile=Join-Path $testRoot 'turns.json'
     $turns=@{}; $seen=@{}; $unread=@{}
     Update-ReminderStates @($first,$second) $seen $unread $true (At 0)

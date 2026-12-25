@@ -12,12 +12,48 @@
     return [string]::Join("`n`n", $parts.ToArray())
 }
 
+# Derive routes only from canonical IDs, never from arbitrary log text.
+function Get-ConversationLink($Session) {
+    $id = [string]$Session.Id
+    $localClaude = $Session.Source -eq 'Claude Code' -and $id.StartsWith('local_', [StringComparison]::Ordinal)
+    if ($localClaude) { $id = $id.Substring(6) }
+    if ($Session.Source -eq 'Codex Work') { $id = $id.Substring($id.LastIndexOf(':') + 1) }
+    $guid = [guid]::Empty
+    if ($id.Length -ne 36 -or -not [guid]::TryParseExact($id, 'D', [ref]$guid)) { return $null }
+    switch ($Session.Source) {
+        'Codex' { return "codex://threads/$id" }
+        'Codex Work' { return "https://chatgpt.com/c/$id" }
+        'Claude Code' {
+            if ($localClaude) { return "claude://code/continue?session=local_$id" }
+            return "claude://resume?session=$id"
+        }
+        'WorkBuddy' { return "workbuddy://chat/$id" }
+        'WorkBuddy AI' { return "workbuddy-ai://chat/$id" }
+    }
+}
+
+function Open-ConversationLink($Session) {
+    $link = Get-ConversationLink $Session
+    if (-not $link) { return $false }
+    try {
+        $scheme = ([uri]$link).Scheme
+        if ($scheme -ne 'https' -and $null -eq [Microsoft.Win32.Registry]::GetValue("HKEY_CLASSES_ROOT\$scheme",'URL Protocol',$null)) { return $false }
+        $info = [Diagnostics.ProcessStartInfo]::new($link)
+        $info.UseShellExecute = $true
+        $process = [Diagnostics.Process]::Start($info)
+        if ($process) { $process.Dispose() }
+        return $true
+    } catch { return $false }
+}
+
 function Resolve-ConversationPath($Session, [string]$UserDirectory) {
     $path = Get-Field $Session 'Path'
     if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { return $path }
     if ($Session.Source -notin @('Claude Code','WorkBuddy','WorkBuddy AI')) { return $null }
     $guid = [guid]::Empty
-    if (-not [guid]::TryParse([string]$Session.Id, [ref]$guid)) { return $null }
+    $id = [string]$Session.Id
+    if ($Session.Source -eq 'Claude Code' -and $id.StartsWith('local_')) { $id = $id.Substring(6) }
+    if (-not [guid]::TryParse($id, [ref]$guid)) { return $null }
     $folder = switch ($Session.Source) { 'Claude Code' { '.claude' } 'WorkBuddy' { '.workbuddy' } 'WorkBuddy AI' { '.workbuddy-ai' } }
     $root = Join-Path (Join-Path $UserDirectory $folder) 'projects'
     if (-not (Test-Path -LiteralPath $root)) { return $null }

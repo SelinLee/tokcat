@@ -42,8 +42,8 @@ Search by app name, pinyin, or initials. The wheel opens with the input field se
 |---|---|
 | Edit your input | **← / →** move the caret. |
 | Browse earlier inputs | **↑** steps back through history and **↓** returns through newer entries to your draft. The text flips like a small scroll wheel. Press **↑** again at the oldest entry to select the result above, or **↓** again at your draft to select the result below. |
-| Skip history | From the input, press **⌘ + ↑ / ↓** on macOS to select the result above or below. On Windows, **Ctrl + ↑** selects the result above. |
-| Choose and run a result | Use the arrow keys to change the selection or return to the input field. Press **Enter** to run the highlighted result. On macOS, you can keep holding **⌘** while navigating and pressing **Enter**. |
+| Skip history | From the input, press **⌘ + ↑ / ↓** on macOS or **Ctrl + ↑ / ↓** on Windows to select the result above or below. |
+| Choose and run a result | Use the arrow keys to change the selection or return to the input field. Press **Enter** to run the highlighted result. Keep holding **⌘** on macOS or **Ctrl** on Windows while navigating and pressing **Enter**. For Windows file results, **Ctrl + Enter** reveals the file in Explorer. |
 
 On **Windows**, the wheel matches pinyin before you choose a Chinese character and displays results across up to three rings. Paste a file path and press Enter to reveal the file in Explorer, or choose the second result to open it in its default app. Install and run Everything to search local files by name. [Windows launcher guide](windows/README.md#quick-launcher)
 
@@ -236,6 +236,8 @@ The default macOS menu-bar column shows the combined output rate in `tok/s` abov
 The strip shows up to six dots, then `+N`. Reduce Motion uses steady colors. CPU, GPU, memory, network, token throughput, spend rate and local Codex quota are optional.
 
 macOS and Windows protect unread reminders by default. Viewing a local conversation for three seconds in a single Codex window clears that conversation’s completion or failure dot. tokcat also clears a completion when Codex marks that exact turn as read. With multiple windows or an unknown conversation, bringing Codex to the foreground alone leaves the dots in place. For other tools, three seconds in the foreground clears a completion or failure when the tool has just one status dot. You can always mark reminders read in tokcat.
+
+On Windows, double-click a task or press Enter to open the conversation in its registered client. ChatGPT Work uses its web link. Other supported tasks fall back to the local transcript, which you can also open directly from the context menu.
 
 On macOS, click a dropdown task card to open its conversation in Codex, ChatGPT Work, Claude Code, WorkBuddy, or WorkBuddy AI. DeepSeek Harness conversations open in tokcat’s local viewer. Once the client accepts the request or the local transcript loads, tokcat clears only the selected turn’s reminder. Details and Mark as read remain separate controls. Scheduled Codex checks that explicitly return `DONT_NOTIFY` do not trigger a completion reminder.
 
