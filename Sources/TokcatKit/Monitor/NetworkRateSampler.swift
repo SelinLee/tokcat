@@ -16,6 +16,7 @@ struct NetworkByteCounters {
 
 struct NetworkRateSampler {
     private var previous: (counters: [NetworkInterfaceID: NetworkByteCounters], time: TimeInterval)?
+    private(set) var transfer: (duration: TimeInterval, received: Double, sent: Double)?
     private var smoothed: (inbound: Double, outbound: Double)?
 
     /// `time` must come from a monotonic clock, not a wall-clock Date.
@@ -25,6 +26,7 @@ struct NetworkRateSampler {
         at time: TimeInterval,
         smoothingTimeConstant: TimeInterval = 1.5
     ) -> (inbound: Double, outbound: Double) {
+        transfer = nil
         guard let counters, time.isFinite else {
             self = NetworkRateSampler()
             return (0, 0)
@@ -38,8 +40,8 @@ struct NetworkRateSampler {
         guard elapsed > 0 else { return smoothed ?? (0, 0) }
         self.previous = (counters, time)
 
-        var inbound: Double = 0
-        var outbound: Double = 0
+        var received: Double = 0
+        var sent: Double = 0
         var discontinuity = counters.keys.contains { previous.counters[$0] == nil }
             || previous.counters.keys.contains { counters[$0] == nil }
         for (id, current) in counters {
@@ -51,14 +53,17 @@ struct NetworkRateSampler {
                 discontinuity = true
                 continue
             }
-            inbound += Double(current.inbound - old.inbound) / elapsed
-            outbound += Double(current.outbound - old.outbound) / elapsed
+            received += Double(current.inbound - old.inbound)
+            sent += Double(current.outbound - old.outbound)
         }
+        let inbound = received / elapsed
+        let outbound = sent / elapsed
         guard inbound.isFinite, outbound.isFinite else {
             smoothed = nil
             return (0, 0)
         }
 
+        transfer = (elapsed, received, sent)
         if let old = smoothed, !discontinuity {
             let tau = smoothingTimeConstant.isFinite ? max(0.1, smoothingTimeConstant) : 1.5
             let alpha = -expm1(-elapsed / tau)

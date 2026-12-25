@@ -109,6 +109,7 @@ public struct SystemMetricsSampleOptions: Sendable, Equatable {
 public final class SystemMetricsMonitor {
     private var previousCPUTicks: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)?
     private var networkSampler = NetworkRateSampler()
+    public private(set) var lastNetworkSample: NetworkTrafficSample?
     private var previousGPUBusy: (value: Double, sampledAt: Date)?
     /// Last fully assembled snapshot so skipped probes keep stable values.
     private var lastMetrics = SystemMetrics()
@@ -154,7 +155,7 @@ public final class SystemMetricsMonitor {
             next.memoryTotalBytes = sampleMemoryTotalBytes()
         }
         if options.network {
-            let network = sampleNetworkRates()
+            let network = sampleNetwork(now: now)
             next.networkInBytesPerSecond = network.inbound
             next.networkOutBytesPerSecond = network.outbound
         } else {
@@ -327,6 +328,10 @@ public final class SystemMetricsMonitor {
     /// the same value instead of zeroing it.
     public func sampleNetwork(now: Date = Date()) -> (inbound: Double, outbound: Double) {
         let rates = sampleNetworkRates()
+        lastNetworkSample = networkSampler.transfer.map {
+            NetworkTrafficSample(end: now, duration: $0.duration, received: $0.received, sent: $0.sent,
+                                 downloadRate: rates.inbound, uploadRate: rates.outbound)
+        }
         lastMetrics.networkInBytesPerSecond = rates.inbound
         lastMetrics.networkOutBytesPerSecond = rates.outbound
         lastMetrics.sampledAt = now
@@ -337,6 +342,7 @@ public final class SystemMetricsMonitor {
     /// monitoring is toggled off and back on) so stale samples don't leak in.
     public func resetNetworkSampling() {
         networkSampler = NetworkRateSampler()
+        lastNetworkSample = nil
         lastMetrics.networkInBytesPerSecond = 0
         lastMetrics.networkOutBytesPerSecond = 0
     }

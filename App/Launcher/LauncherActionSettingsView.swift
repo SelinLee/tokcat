@@ -18,6 +18,13 @@ struct LauncherCommandSettingsView: View {
                 Button { editing = LauncherCustomCommand() } label: { Label("添加命令", systemImage: "plus") }
                     .buttonStyle(.bordered)
             }.padding(16)
+            HStack(spacing: 12) {
+                Toggle("回车默认确认", isOn: $launcher.returnConfirmsCommands)
+                    .toggleStyle(.switch).controlSize(.small)
+                Text("适用于所有命令确认框，包括清空废纸篓。关闭后，按回车取消。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16).padding(.bottom, 12)
             if let error { Text(error).font(.caption).foregroundStyle(.orange).padding(.horizontal, 16).padding(.bottom, 10) }
             Divider()
             List {

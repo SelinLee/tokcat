@@ -76,6 +76,29 @@ final class CodexReadStateReaderTests: XCTestCase {
         XCTAssertNil(reader.read(sessions: sessions).routeSessionID)
     }
 
+    func testJSONStringRouteIdentifiesOnlyTheViewedThreadWithoutAReceipt() throws {
+        let sessions = [session(first), session(second)]
+        try write(global, validRoute + """
+            UPDATE settings SET value = '"/local/\(second)"' WHERE key = 'desktop-last-route-v1';
+            """)
+        let state = reader.read(sessions: sessions)
+        XCTAssertEqual(state, CodexReadState(routeSessionID: second))
+        XCTAssertEqual(reader.read(sessions: sessions, includeRoute: false), CodexReadState())
+        var tracker = AgentViewingTracker()
+        func sample(_ second: Double) -> [String] {
+            tracker.update(sessions: sessions, bundleIdentifier: "com.openai.codex",
+                now: Date(timeIntervalSince1970: second), protectConcurrent: true,
+                codex: state, codexWindowID: 1).acknowledgements.map(\.id)
+        }
+        XCTAssertTrue(sample(0).isEmpty)
+        XCTAssertEqual(sample(3), [sessions[1].id])
+        for value in ["/local/\(first)", "\"/c/\(first)\"", "\"/local/\(first)?extra\"",
+                      "\"/local/not-a-thread\"", "null"] {
+            try write(global, "UPDATE settings SET value = '\(value)'")
+            XCTAssertNil(reader.read(sessions: sessions).routeSessionID)
+        }
+    }
+
     func testOnlyUnreadNativeCompletionsWithAnExactPublishedTurnAreAcknowledged() throws {
         try write(local, validReceipt)
         let valid = session(first)

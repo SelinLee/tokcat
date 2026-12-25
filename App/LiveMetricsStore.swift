@@ -47,3 +47,13 @@ final class LiveMetricsStore: ObservableObject {
         }
     }
 }
+
+/// Only the visible network dashboard observes this stream.
+@MainActor
+final class NetworkTrafficStore: ObservableObject {
+    @Published private(set) var history = NetworkTrafficHistory()
+
+    func record(_ sample: NetworkTrafficSample?, at now: Date) {
+        history.record(sample, at: now)
+    }
+}

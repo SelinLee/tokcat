@@ -40,11 +40,15 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     var radialInputSelected: Bool { skin == .radial && selectedIndex == LauncherRadialLayout.inputIndex }
     @Published private(set) var calculation: LauncherCalculation?
     @Published private(set) var customCommands: [LauncherCustomCommand]
+    @Published var returnConfirmsCommands: Bool {
+        didSet { commandStore.returnConfirmsCommands = returnConfirmsCommands }
+    }
     @Published private(set) var webShortcuts: [LauncherWebShortcut]
     @Published private(set) var suggestedSearch: LauncherWebRequest?
     @Published private var preferredSearchID: UUID?
     @Published private(set) var translationSettings: LauncherTranslationSettings
-    @Published private(set) var dictionaryDefinition: String?
+    @Published private(set) var dictionaryContent: LauncherDictionaryContent?
+    var dictionaryDefinition: String? { dictionaryContent?.entry.original }
     @Published private(set) var isLookingUpDictionary = false
     @Published private(set) var prefersWebTranslation = false
     @Published private(set) var radialIsFollowing = true
@@ -80,7 +84,6 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     private var running = false
     private var pendingApplications: Set<String> = []
     private var scanGeneration = 0
-    private var previousApp: NSRunningApplication?
     private let historyStore: LauncherHistoryStore
     private let usageStore: LauncherUsageStore
     private var usageGeneration = 0
@@ -141,6 +144,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         self.commandStore = commandStore
         self.webShortcutStore = webShortcutStore
         self.customCommands = commandStore.load()
+        self.returnConfirmsCommands = commandStore.returnConfirmsCommands
         self.webShortcuts = webShortcutStore.load()
         self.preferredSearchID = webShortcutStore.preferredSearchID
         self.translationStore = translationStore
@@ -221,8 +225,8 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         return translationSettings.rankedProviders(usage: usage).compactMap { $0.request(for: input.text) }
     }
     var translationContentHeight: CGFloat {
-        if showsDictionaryDefinition, let definition = dictionaryDefinition {
-            return LauncherLayout.definitionHeight(definition)
+        if showsDictionaryDefinition, let dictionaryContent {
+            return dictionaryContent.linearHeight
         }
         if translationRequests.isEmpty { return LauncherLayout.actionHeight }
         return LauncherLayout.sectionHeaderHeight + LauncherLayout.listInset * 2
@@ -344,7 +348,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     }
 
     func toggle() {
-        if panel?.isVisible == true { dismiss(restoreFocus: true) }
+        if panel?.isVisible == true { dismiss() }
         else { show() }
     }
 
@@ -362,8 +366,9 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         updateResults()
         refreshCatalog()
         if panel == nil {
+            // Take keyboard focus without raising tokcat's main window over the current app.
             let window = LauncherPanel(contentRect: NSRect(origin: .zero, size: panelSize),
-                styleMask: [.borderless], backing: .buffered, defer: false)
+                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             window.title = "tokcat 应用启动器"
             window.isReleasedWhenClosed = false
             window.isFloatingPanel = true
@@ -381,7 +386,6 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             panel = window
         }
         guard let panel else { return }
-        previousApp = NSWorkspace.shared.frontmostApplication
         let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })
             ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -394,7 +398,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             panelAnchor = contentAnchor(in: frame)
             setPanelFrame(frame)
         }
-        NSApp.activate(ignoringOtherApps: true)
+        updatePanelMouseHandling()
         panel.makeKeyAndOrderFront(nil)
         panel.contentView?.layoutSubtreeIfNeeded()
         focusSearchField(in: panel)
@@ -449,14 +453,11 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         if cyberBackdropIsLight != nil { cyberBackdropIsLight = nil }
     }
 
-    func dismiss(restoreFocus: Bool = false) {
+    func dismiss() {
         stopRadialTracking()
         stopBackdropSampling()
         clearDictionaryLookup()
         panel?.orderOut(nil)
-        if restoreFocus, let previousApp, previousApp.bundleIdentifier != Bundle.main.bundleIdentifier {
-            previousApp.activate(options: [])
-        }
     }
 
     func windowDidResignKey(_ notification: Notification) { dismiss() }
@@ -538,13 +539,13 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         let generation = dictionaryGeneration
         let lookup = dictionaryLookup
         let work = DispatchWorkItem { [weak self] in
-            let definition = lookup(input.text)
+            let entry = lookup(input.text).map(LauncherDictionaryEntry.init)
             DispatchQueue.main.async {
                 guard let self, self.dictionaryGeneration == generation, self.dictionaryInput == input else { return }
                 let previousItems = self.radialItems
                 let selectedID = !self.radialIsFollowing && previousItems.indices.contains(self.selectedIndex)
                     ? previousItems[self.selectedIndex].id : nil
-                self.dictionaryDefinition = definition
+                self.dictionaryContent = entry.map(LauncherDictionaryContent.init)
                 self.isLookingUpDictionary = false
                 let newItems = self.radialItems
                 if self.skin == .radial, previousItems.map(\.id) == newItems.map(\.id) {
@@ -566,7 +567,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         dictionaryWork = nil
         dictionaryGeneration += 1
         lastDictionaryInput = nil
-        dictionaryDefinition = nil
+        dictionaryContent = nil
         radialTranslationQuery = nil
         prefersWebTranslation = false
         isLookingUpDictionary = false
@@ -592,7 +593,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(definition, forType: .string)
         remember(kind: .translation)
-        dismiss(restoreFocus: true)
+        dismiss()
     }
 
     func clearHistory() {
@@ -653,6 +654,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             radialMotion.update(items: items, layout: layout, animated: panel?.isVisible == true, screen: panel?.screen)
         }
         guard let panel, panel.isVisible else { return }
+        updatePanelMouseHandling()
         if skin == .radial {
             // A changed query invalidates a pending release-to-select gesture.
             cancelRadialAim(ignoreUntilRelease: true)
@@ -698,7 +700,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         let requestID = presentationID
         // Close before asking Launch Services to open the app; its completion
         // can arrive much later, after the user has opened another search.
-        dismiss(restoreFocus: true)
+        dismiss()
         remember(application: application)
         guard pendingApplications.insert(application.id).inserted else { return }
         let recordedUsageGeneration = usageGeneration
@@ -725,7 +727,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     func executeSkydive() {
         guard let request = skydiveRequest, skydiveTask == nil else { return }
         let requestID = presentationID
-        dismiss(restoreFocus: true)
+        dismiss()
         // Keep the instruction out of launcher history, including after a failed handoff.
         let send = sendToSkydive
         skydiveTask = Task { [weak self] in
@@ -745,7 +747,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
     func executeTerminalCommand() {
         guard let command = terminalCommand, !command.isEmpty else { return }
         let requestID = presentationID
-        dismiss(restoreFocus: true)
+        dismiss()
         remember()
         let arguments = LauncherTerminalCommand.arguments(for: command)
         runAutomation(arguments: arguments, target: "终端", requestID: requestID)
@@ -824,7 +826,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             return
         }
         let requestID = presentationID
-        dismiss(restoreFocus: true)
+        dismiss()
         if action == .finder && !folder {
             revealInFinder(url)
         } else if !openURL(url) {
@@ -836,11 +838,25 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
 
     func openWebRequest(_ request: LauncherWebRequest) {
         let requestID = presentationID
-        dismiss(restoreFocus: true)
+        dismiss()
         remember(kind: isTranslationMode ? .translation : .web)
         if openURL(request.url) {
             if let id = request.translationProviderID { recordUsage(.translation(id)) }
         } else { reportError("无法打开网址：\(request.url.absoluteString)", requestID: requestID) }
+    }
+
+    func confirmationAlert(for command: LauncherCustomCommand) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = command.displayName + "？"
+        switch command.action {
+        case .emptyTrash: alert.informativeText = "废纸篓中的项目将被永久删除。"
+        case .quitApplications: alert.informativeText = "将请求退出其他普通应用，保留 tokcat 和访达。各应用会提示保存未完成的内容。"
+        case .terminal: alert.informativeText = command.script
+        }
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "执行").keyEquivalent = returnConfirmsCommands ? "\r" : ""
+        alert.addButton(withTitle: "取消").keyEquivalent = returnConfirmsCommands ? "\u{1b}" : "\r"
+        return alert
     }
 
     func executeCustomCommand(_ command: LauncherCustomCommand) {
@@ -849,16 +865,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if command.confirmBeforeRunning || command.action == .emptyTrash {
-                let alert = NSAlert()
-                alert.messageText = command.displayName + "？"
-                switch command.action {
-                case .emptyTrash: alert.informativeText = "废纸篓中的项目将被永久删除。"
-                case .quitApplications: alert.informativeText = "将请求退出其他普通应用，保留 tokcat 和访达。各应用会提示保存未完成的内容。"
-                case .terminal: alert.informativeText = command.script
-                }
-                alert.alertStyle = .warning
-                alert.addButton(withTitle: "执行").keyEquivalent = ""
-                alert.addButton(withTitle: "取消").keyEquivalent = "\r"
+                let alert = self.confirmationAlert(for: command)
                 NSApp.activate(ignoringOtherApps: true)
                 guard alert.runModal() == .alertFirstButtonReturn else { return }
             }
@@ -886,7 +893,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         guard let result = calculation?.formattedResult else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(result, forType: .string)
-        dismiss(restoreFocus: true)
+        dismiss()
         remember()
     }
 
@@ -909,7 +916,6 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
         guard presentationID == requestID else { return }
         launchError = message
         if let panel, !panel.isVisible {
-            NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
             focusSearchField(in: panel)
             startRadialTracking()
@@ -997,7 +1003,7 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
             else if results.indices.contains(selectedIndex) { launch(results[selectedIndex]) }
             else if let request = suggestedSearch { openWebRequest(request) }
         case #selector(NSResponder.cancelOperation(_:)):
-            dismiss(restoreFocus: true)
+            dismiss()
         default: return false
         }
         return true
@@ -1062,6 +1068,11 @@ final class ApplicationLauncherController: NSObject, ObservableObject, NSWindowD
 }
 
 extension ApplicationLauncherController {
+    private func updatePanelMouseHandling() {
+        // The empty wheel follows the pointer. Let clicks reach the window under its clear center.
+        panel?.ignoresMouseEvents = skin == .radial && radialIsFollowing && !hasQuery
+    }
+
     private func setRadialFrame() {
         guard let panel else { return }
         let anchor = radialIsFollowing ? NSEvent.mouseLocation : (radialAnchor ?? NSEvent.mouseLocation)
@@ -1136,28 +1147,51 @@ extension ApplicationLauncherController {
                 _ = beginRadialAim()
             }
         case .keyDown:
+            guard (event.window ?? NSApp.keyWindow) === panel else { return event }
             let isComposing = (searchField?.currentEditor() as? NSTextView)?.hasMarkedText() == true
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            // Handle ⌘↑ before the field editor interprets it as a text command.
-            if event.keyCode == 126, modifiers == .command, (event.window ?? NSApp.keyWindow) === panel, !isComposing {
-                radialIgnoreCommand = true
-                navigateRadial(.up)
-                return nil
+            // Route ⌘-arrows before the field editor, keeping ⌘←/→ for editing the input.
+            if modifiers == .command, !isComposing {
+                let direction: LauncherRadialLayout.Direction?
+                switch event.keyCode {
+                case 126: direction = .up
+                case 125: direction = .down
+                case 123 where !radialInputSelected: direction = .left
+                case 124 where !radialInputSelected: direction = .right
+                default: direction = nil
+                }
+                if let direction {
+                    radialIgnoreCommand = true
+                    navigateRadial(direction)
+                    return nil
+                }
             }
             if event.keyCode == 53, !isComposing {
                 cancelRadialAim(ignoreUntilRelease: true)
-                dismiss(restoreFocus: true)
+                dismiss()
                 return nil
             }
-            if radialIsAiming {
-                if event.keyCode == 36 || event.keyCode == 76 {
+            if !isComposing, event.keyCode == 36 || event.keyCode == 76 {
+                if radialIsAiming {
                     finishRadialAim(commit: true)
                     return nil
                 }
+                // Arrow navigation cancels aiming, but Command may still be held.
+                if modifiers == .command, !radialInputSelected {
+                    performRadialItem(at: selectedIndex)
+                    return nil
+                }
+            }
+            if radialIsAiming {
                 // Cmd-C/V/A/Tab and text editing retain their native behavior.
                 cancelRadialAim(ignoreUntilRelease: true)
             }
         case .leftMouseDown:
+            // Clicking a control in another tokcat window need not change the key window.
+            guard event.window === panel else {
+                if let window = event.window, window !== dictionaryPanel { dismiss() }
+                return event
+            }
             if radialIsAiming { finishRadialAim(commit: true); return nil }
         case .scrollWheel:
             if handleRadialReadingScroll(event) { return nil }
@@ -1273,6 +1307,7 @@ extension ApplicationLauncherController {
     func navigateRadial(_ direction: LauncherRadialLayout.Direction) {
         cancelRadialAim(ignoreUntilRelease: true)
         radialIsFollowing = false
+        updatePanelMouseHandling()
         let positions = Dictionary(uniqueKeysWithValues: radialCanvas.entries.compactMap { entry -> (Int, CGPoint)? in
             guard !entry.isDeparting, let index = radialItems.firstIndex(where: { $0.id == entry.id }) else { return nil }
             return (index, entry.pose.center)
@@ -1293,11 +1328,11 @@ extension ApplicationLauncherController {
 
     private func updateRadialDefinitionPanel() {
         guard skin == .radial, let panel, panel.isVisible, showsDictionaryDefinition,
-              let definition = dictionaryDefinition else { hideRadialDefinitionPanel(); return }
+              let dictionaryContent else { hideRadialDefinitionPanel(); return }
         let reading = dictionaryPanel ?? LauncherDictionaryPanel()
         dictionaryPanel = reading
         let light = cyberBackdropIsLight ?? (panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .darkAqua)
-        reading.update(word: dictionaryInput?.text ?? "词典释义", definition: definition,
+        reading.update(word: dictionaryInput?.text ?? "词典释义", content: dictionaryContent,
                        style: LauncherCyberStyle(lightBackdrop: light, palette: palette))
         let size = reading.preferredSize
         let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? panel.frame

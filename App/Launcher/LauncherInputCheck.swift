@@ -9,10 +9,31 @@ enum LauncherInputCheck {
     static func run() {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
+        verifyCommandConfirmations()
         for skin in [LauncherSkin.classic, .cyber, .radial] {
             verifyComposition(skin: skin)
         }
         print("Verified live IME matching, cursor movement and mid-query editing in all launcher skins")
+    }
+
+    private static func verifyCommandConfirmations() {
+        let suite = "tokcat.verify.launcher-confirmations.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LauncherCommandStore(defaults: defaults)
+        let controller = ApplicationLauncherController(commandStore: store)
+        let commands = LauncherCustomCommand.defaults + [LauncherCustomCommand(keyword: "test", script: "pwd", confirmBeforeRunning: true)]
+        precondition(controller.returnConfirmsCommands)
+        for confirms in [true, false] {
+            controller.returnConfirmsCommands = confirms
+            precondition(store.returnConfirmsCommands == confirms)
+            for command in commands {
+                let alert = controller.confirmationAlert(for: command)
+                alert.layout()
+                precondition(alert.buttons.map(\.keyEquivalent) == (confirms ? ["\r", "\u{1b}"] : ["", "\r"]))
+            }
+        }
+        print("Verified command confirmation defaults and cancellation preference")
     }
 
     private static func verifyComposition(skin: LauncherSkin) {
@@ -276,27 +297,30 @@ enum LauncherInputCheck {
             precondition(controller.selectedIndex == 0 && openedURLs.isEmpty)
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             precondition(openedURLs.count == 1 && openedURLs[0].host == "example.org")
-            verifyCommandUp(controller, opened: { openedURLs.count })
+            verifyCommandNavigation(controller, openedURLs: { openedURLs })
         }
     }
 
-    private static func verifyCommandUp(_ controller: ApplicationLauncherController, opened: () -> Int) {
+    private static func verifyCommandNavigation(_ controller: ApplicationLauncherController, openedURLs: () -> [URL]) {
         controller.show()
         defer { controller.dismiss() }
         RunLoop.main.run(until: Date().addingTimeInterval(0.03))
         guard let field = controller.searchField, let panel = field.window,
               let editor = field.currentEditor() as? NSTextView else { preconditionFailure("Missing wheel editor") }
+        precondition(panel.styleMask.contains(.nonactivatingPanel) && panel.ignoresMouseEvents)
         func send(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags, _ characters: String = "") {
             let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
                 characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
             NSApp.sendEvent(event)
         }
-        let openedBefore = opened()
-        let arrow = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        let openedBefore = openedURLs()
+        func commandArrow(_ key: Int, code: UInt16) {
+            send(.keyDown, code, [.command, .numericPad, .function], String(UnicodeScalar(key)!))
+        }
         func commandUp() {
             send(.flagsChanged, 55, .command)
-            send(.keyDown, 126, [.command, .numericPad, .function], arrow)
+            commandArrow(NSUpArrowFunctionKey, code: 126)
             send(.flagsChanged, 55, [])
         }
 
@@ -304,24 +328,75 @@ enum LauncherInputCheck {
         precondition(controller.radialInputSelected && controller.query.isEmpty && !controller.isBrowsingHistory)
         editor.insertText("tran+two words", replacementRange: NSRange(location: NSNotFound, length: 0))
         controller.radialMotion.finishImmediately()
+        precondition(!panel.ignoresMouseEvents, "Wheel results must remain clickable")
         let caret = editor.selectedRange()
         let upper = controller.radialLayout.neighbor(of: LauncherRadialLayout.inputIndex, direction: .up)
         precondition(upper != LauncherRadialLayout.inputIndex && upper != nil)
         send(.flagsChanged, 55, .command)
         controller.moveRadialAim(dx: 0, dy: LauncherRadialLayout.resultRadius)
         precondition(controller.radialAimIndex == 0)
-        send(.keyDown, 126, [.command, .numericPad, .function], arrow)
+        commandArrow(NSUpArrowFunctionKey, code: 126)
         send(.flagsChanged, 55, [])
-        precondition(controller.selectedIndex == upper && !controller.radialIsAiming && opened() == openedBefore)
+        precondition(controller.selectedIndex == upper && !controller.radialIsAiming && openedURLs() == openedBefore)
         precondition(controller.query == "tran+two words" && !controller.isBrowsingHistory && editor.selectedRange() == caret)
 
         send(.keyDown, 125, [.numericPad, .function], String(UnicodeScalar(NSDownArrowFunctionKey)!))
-        send(.keyDown, 126, [.numericPad, .function], arrow)
+        send(.keyDown, 126, [.numericPad, .function], String(UnicodeScalar(NSUpArrowFunctionKey)!))
         precondition(controller.radialInputSelected && controller.isBrowsingHistory)
         let recalled = controller.query
         commandUp()
         precondition(!controller.radialInputSelected && controller.query == recalled && controller.isBrowsingHistory)
-        precondition(opened() == openedBefore)
+        precondition(openedURLs() == openedBefore)
+        send(.keyDown, 53, [], "\u{1b}")
+        precondition(!panel.isVisible)
+
+        func verifyHeldReturn(query: String, keypad: Bool, select: () -> Void) {
+            controller.show()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            guard let input = field.currentEditor() as? NSTextView else { preconditionFailure("Missing wheel editor") }
+            input.insertText(query, replacementRange: NSRange(location: NSNotFound, length: 0))
+            controller.radialMotion.finishImmediately()
+            let before = openedURLs()
+            send(.flagsChanged, 55, .command)
+            controller.moveRadialAim(dx: 0, dy: LauncherRadialLayout.resultRadius)
+            select()
+            guard case .web(let request) = controller.radialItems[controller.selectedIndex].action else {
+                preconditionFailure("Expected a non-default web result")
+            }
+            precondition(!controller.radialIsAiming && openedURLs() == before)
+            if keypad { send(.keyDown, 76, [.command, .numericPad], "\u{3}") }
+            else { send(.keyDown, 36, .command, "\r") }
+            precondition(!panel.isVisible && openedURLs() == before + [request.url],
+                         "Command-Return must open the highlighted result before Command is released")
+            send(.flagsChanged, 55, [])
+            precondition(openedURLs() == before + [request.url], "Releasing Command must not execute twice")
+        }
+        verifyHeldReturn(query: "tran+two words", keypad: false) {
+            commandArrow(NSUpArrowFunctionKey, code: 126)
+            precondition(controller.selectedIndex == upper)
+        }
+        verifyHeldReturn(query: "微", keypad: true) {
+            commandArrow(NSDownArrowFunctionKey, code: 125)
+            precondition(controller.selectedIndex == 0)
+            commandArrow(NSRightArrowFunctionKey, code: 124)
+            precondition(controller.selectedIndex == 2)
+            commandArrow(NSLeftArrowFunctionKey, code: 123)
+            precondition(controller.selectedIndex == 0)
+            commandArrow(NSLeftArrowFunctionKey, code: 123)
+            precondition(controller.selectedIndex == 3)
+        }
+        print("Verified held Command with arrow keys and Return or keypad Enter")
+
+        controller.show()
+        let other = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 100),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        let click = NSEvent.mouseEvent(with: .leftMouseDown, location: CGPoint(x: 20, y: 20),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: other.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        NSApp.sendEvent(click)
+        precondition(!panel.isVisible, "Clicking another tokcat window must dismiss the wheel")
         print("Verified Command-Up skips history, preserves the draft and cancels release-to-execute")
     }
 }

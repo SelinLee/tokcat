@@ -51,7 +51,7 @@ struct SettingsView: View {
     /// When embedded in `MainView`, drop outer window sizing so the parent owns layout.
     var embedded: Bool = false
     @State private var tab: SettingsTab = .menuBar
-    @State private var settings: AppSettings
+    @State private(set) var settings: AppSettings
     @State private var codexUsage: CodexUsageSnapshot?
     @State private var isCodexClientRunning: Bool
 
@@ -69,21 +69,19 @@ struct SettingsView: View {
                 if embedded {
                     MonitorScreenTitle(title: "设置", subtitle: "SETTINGS", icon: "gearshape")
                 }
-                Picker("设置分页", selection: $tab) {
-                    ForEach(SettingsTab.allCases) { item in
-                        Label(item.title, systemImage: item.systemImage)
-                            .tag(item)
-                    }
+                ViewThatFits(in: .horizontal) {
+                    tabBar(showIcons: true)
+                    tabBar(showIcons: false)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
             }
-            .padding(.horizontal, 16)
-            .padding(.top, embedded ? 14 : 14)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Divider().opacity(0.7)
+            .frame(maxWidth: 1040, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.top, 18)
+            .frame(maxWidth: .infinity)
+            .background(MonitorTheme.panelFill.opacity(0.6))
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(MonitorTheme.frameStroke).frame(height: 0.5)
+            }
 
             Group {
                 switch tab {
@@ -109,152 +107,46 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .background(embedded ? MonitorTheme.windowBackground : Color.clear)
+        .background(MonitorTheme.windowBackground)
         .modifier(SettingsRootFrame(embedded: embedded))
         .onReceive(model.$settings) { settings = $0 }
         .onReceive(model.liveMetrics.$codexUsage) { codexUsage = $0 }
         .onReceive(model.$isCodexClientRunning) { isCodexClientRunning = $0 }
     }
 
-    // MARK: - Tabs
-
-    private var menuBarTab: some View {
-        Form {
-            Section {
-                Toggle("在监控指标后显示 AI 任务状态点", isOn: binding(\.compactAIMenuBar))
-                Text("每个任务对应一个状态点。运行时黄点呼吸，等待回答或授权时黄红交替，完成时显示绿点，失败时显示红点。查看对应会话 3 秒后，完成或失败提醒自动消失。每列最多 3 个点，最多显示 6 个，其余显示 +N。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("显示菜单栏图标", isOn: binding(\.menuBarShowCatIcon))
-
-                if settings.menuBarShowCatIcon {
-                    Text("图标库")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    MenuBarIconStylePicker(selection: binding(\.menuBarIconStyle))
-
-                    sliderRow(
-                        title: "图标缩放",
-                        valueText: String(format: "%.0f%%", settings.clampedCatIconScale * 100),
-                        value: binding(\.menuBarCatIconScale),
-                        range: AppSettings.catIconScaleRange,
-                        step: 0.05,
-                        help: "默认/中心：50%。可在 0%–100% 之间微调图标大小。"
-                    )
-                }
-
-                sliderRow(
-                    title: "文字缩放",
-                    valueText: String(format: "%.0f%%", settings.clampedTextScale * 100),
-                    value: binding(\.menuBarTextScale),
-                    range: AppSettings.textScaleRange,
-                    step: 0.05,
-                    help: "默认/中心：140%。控制菜单栏指标文字大小。"
-                )
-
-                sliderRow(
-                    title: "垂直偏移",
-                    valueText: String(format: "%+.1f pt", settings.clampedVerticalOffset),
-                    value: binding(\.menuBarVerticalOffset),
-                    range: AppSettings.verticalOffsetRange,
-                    step: 0.5,
-                    help: "默认/中心：−2.5 pt。正值上移，负值下移。"
-                )
-            } header: {
-                Text("外观")
-            }
-
-            Section {
-                ForEach(settings.menuBarMetricColumns.indices, id: \.self) { index in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("第 \(index + 1) 列").font(.headline)
-                            Spacer()
-                            Button {
-                                let columns = binding(\.menuBarMetricColumns)
-                                guard columns.wrappedValue.indices.contains(index) else { return }
-                                columns.wrappedValue.remove(at: index)
-                            } label: {
-                                Image(systemName: "minus.circle")
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("移除第 \(index + 1) 列")
-                            .help("移除此列")
+    private func tabBar(showIcons: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(SettingsTab.allCases) { item in
+                let selected = tab == item
+                Button {
+                    tab = item
+                } label: {
+                    HStack(spacing: 6) {
+                        if showIcons {
+                            Image(systemName: item.systemImage)
                         }
-                        menuBarMetricPicker("上排", column: index, row: \.top)
-                        menuBarMetricPicker("下排", column: index, row: \.bottom)
+                        Text(item.title)
+                    }
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? Color.accentColor : MonitorTheme.secondaryText)
+                    .fixedSize()
+                    .padding(.horizontal, showIcons ? 10 : 4)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .contentShape(Rectangle())
+                    .overlay(alignment: .bottom) {
+                        if selected {
+                            Capsule().fill(Color.accentColor).frame(height: 2.5)
+                        }
                     }
                 }
-
-                HStack {
-                    Button {
-                        binding(\.menuBarMetricColumns).wrappedValue.append(.init())
-                    } label: {
-                        Label("添加一列", systemImage: "plus")
-                    }
-                    Spacer()
-                    Button("恢复默认布局") {
-                        binding(\.menuBarMetricColumns).wrappedValue = AppSettings.defaultMenuBarMetricColumns
-                    }
-                    .disabled(settings.menuBarMetricColumns == AppSettings.defaultMenuBarMetricColumns)
-                }
-
-                LabeledContent("预览") {
-                    ScrollView(.horizontal) {
-                        Image(nsImage: MenuBarStatusRenderer.image(
-                            settings: settings,
-                            metrics: model.systemMetrics,
-                            tokensPerSecond: model.tokensPerSecond,
-                            usdPerSecond: model.usdPerSecond,
-                            activity: model.menuBarActivity,
-                            codexUsage: codexUsage
-                        ))
-                        .renderingMode(settings.menuBarIconStyle == .rainTokcat ? .original : .template)
-                    }
-                }
-            } header: {
-                Text("图标旁指标")
-            } footer: {
-                Text("各列从左到右排列，上下行可独立选择或留空。Codex 限额显示最近一次本地记录。")
-            }
-
-            Section {
-                sliderRow(
-                    title: "状态栏刷新速度",
-                    valueText: String(format: "%.1f 秒", settings.clampedMenuBarRefreshIntervalSeconds),
-                    value: binding(\.menuBarRefreshIntervalSeconds),
-                    range: AppSettings.menuBarRefreshRange,
-                    step: 0.5,
-                    help: "控制菜单栏网速等指标的重采样与刷新频率。默认 1 秒；调小更跟手，调大更省电。"
-                )
-            } header: {
-                Text("刷新")
-            } footer: {
-                Text("网速以指数滑动平均平滑，采样独立于通用刷新间隔，空闲时也不会读数冻结。")
-            }
-        }
-        .formStyle(.grouped)
-        .padding(8)
-    }
-
-    private func menuBarMetricPicker(
-        _ title: String,
-        column index: Int,
-        row: WritableKeyPath<MenuBarMetricColumn, MenuBarMetric?>
-    ) -> some View {
-        let columns = binding(\.menuBarMetricColumns)
-        return Picker(title, selection: Binding<MenuBarMetric?>(
-            get: { columns.wrappedValue.indices.contains(index) ? columns.wrappedValue[index][keyPath: row] : nil },
-            set: { metric in
-                guard columns.wrappedValue.indices.contains(index) else { return }
-                columns.wrappedValue[index][keyPath: row] = metric
-            }
-        )) {
-            Text("留空").tag(nil as MenuBarMetric?)
-            ForEach(MenuBarMetric.allCases, id: \.self) { metric in
-                Text(metric.menuBarDisplayName).tag(Optional(metric))
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
+
+    // MARK: - Tabs
 
     private var metricsTab: some View {
         Form {
@@ -283,7 +175,7 @@ struct SettingsView: View {
 
         }
         .formStyle(.grouped)
-        .padding(8)
+        .scrollContentBackground(.hidden)
     }
 
     /// Codex quota, with the reading source and timestamp visible.
@@ -415,7 +307,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .padding(8)
+        .scrollContentBackground(.hidden)
     }
 
     private var agentsTab: some View {
@@ -473,7 +365,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .padding(8)
+        .scrollContentBackground(.hidden)
     }
 
     private var pricingTab: some View {
@@ -576,33 +468,10 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .padding(8)
+        .scrollContentBackground(.hidden)
     }
 
     // MARK: - Helpers
-
-    private func sliderRow(
-        title: String,
-        valueText: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        step: Double,
-        help: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(valueText)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            Slider(value: value, in: range, step: step)
-            Text(help)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-    }
 
     private func shortModelName(_ model: String) -> String {
         ModelNameFormatting.shortDisplayName(model)
@@ -612,7 +481,7 @@ struct SettingsView: View {
         value.formatted(.currency(code: "USD"))
     }
 
-    private func binding<Value>(_ keyPath: WritableKeyPath<AppSettings, Value>) -> Binding<Value> {
+    func binding<Value>(_ keyPath: WritableKeyPath<AppSettings, Value>) -> Binding<Value> {
         Binding(
             get: { settings[keyPath: keyPath] },
             set: { newValue in
@@ -623,23 +492,6 @@ struct SettingsView: View {
                 }
             }
         )
-    }
-}
-
-private extension MenuBarMetric {
-    var menuBarDisplayName: String {
-        switch self {
-        case .tokenRate: return "所有 Agent 输出总速率（tok/s）"
-        case .codexWeekly: return "Codex 周限额（剩余 %）"
-        case .codexFiveHour: return "Codex 5 小时限额（剩余 %）"
-        case .costRate: return "费用速率（$/时间）"
-        case .cpu: return "CPU %"
-        case .gpu: return "GPU %"
-        case .memory: return "内存 %"
-        case .networkUpload: return "上传网速 ↑"
-        case .networkDownload: return "下载网速 ↓"
-        case .thermal: return "温度压力"
-        }
     }
 }
 
@@ -914,7 +766,7 @@ private struct PricingSettingsTab: View {
             }
         }
         .formStyle(.grouped)
-        .padding(8)
+        .scrollContentBackground(.hidden)
         .onAppear(perform: reloadFromModel)
         .onReceive(model.$settings) { newSettings in
             // External reset may refresh source. Don't clobber in-progress typing.

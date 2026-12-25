@@ -29,6 +29,43 @@ final class LauncherTranslationTests: XCTestCase {
         XCTAssertNil(LauncherSystemDictionary.definition(for: "你好这是一个很长的测试句子而不是一个词"), "Never return a definition of just a sentence prefix")
     }
 
+    func testDictionaryLayoutSeparatesSectionsAndAttachedExamplesWithoutChangingCopyText() {
+        let raw = "mark | BrE mɑːk, AmE mɑrk | A. noun ① 记号▸ a tiny mark 小记号▸ leave a mark 留痕 ② 分数 B. transitive verb 标记"
+        let entry = LauncherDictionaryEntry(raw)
+        XCTAssertEqual(entry.original, raw)
+        XCTAssertEqual(entry.paragraphs, [
+            .pronunciation(word: "mark", phonetics: "BrE mɑːk, AmE mɑrk"),
+            .partOfSpeech("A. noun"), .sense(marker: "①", text: "记号"),
+            .example("a tiny mark 小记号"), .example("leave a mark 留痕"),
+            .sense(marker: "②", text: "分数"), .partOfSpeech("B. transitive verb"), .text("标记")
+        ])
+    }
+
+    func testDictionaryLayoutKeepsChineseExamplesAndTheirSeparatorsTogether() {
+        let raw = "工作 gōngzuò ①动 劳动。工作到深夜 ②名 任务。教学工作 | 研究工作"
+        XCTAssertEqual(LauncherDictionaryEntry(raw).paragraphs, [
+            .pronunciation(word: "工作", phonetics: "gōngzuò"),
+            .sense(marker: "①动", text: "劳动。工作到深夜"),
+            .sense(marker: "②名", text: "任务。教学工作 | 研究工作")
+        ])
+    }
+
+    func testDictionaryLayoutHandlesUnletteredPartsAndLongEntries() {
+        let raw = "match 1 | BrE matʃ | noun ① 比赛 ⑳ 其他㉑ 末项▸ ⚽️"
+        XCTAssertEqual(LauncherDictionaryEntry(raw).paragraphs, [
+            .pronunciation(word: "match 1", phonetics: "BrE matʃ"), .partOfSpeech("noun"),
+            .sense(marker: "①", text: "比赛"), .sense(marker: "⑳", text: "其他"),
+            .sense(marker: "㉑", text: "末项"), .example("⚽️")
+        ])
+    }
+
+    func testDictionaryLayoutLeavesUnfamiliarTextAndExistingLineBreaksIntact() {
+        for raw in ["Apple Inc.\nA company founded in 1976.\n\nSee also A. Smith.",
+                    "A. Smith 的著作 | 第一章 | 第二章", "e.g. 1.5 km 2.0 km", "普通文本。"] {
+            XCTAssertEqual(LauncherDictionaryEntry(raw).paragraphs, [.text(raw)])
+        }
+    }
+
     func testWebURLsEncodeWholeContentWithoutInjectingParametersOrFragments() throws {
         let text = "中文 &text=evil # /? + C++ %\nsecond line"
         let providers = LauncherTranslationProvider.defaults

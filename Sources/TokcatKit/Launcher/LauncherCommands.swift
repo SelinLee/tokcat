@@ -39,8 +39,15 @@ public struct LauncherCustomCommand: Codable, Equatable, Sendable, Identifiable 
 
 public final class LauncherCommandStore {
     public static let defaultsKey = "tokcat.launcher.customCommands.v1"
+    private static let returnConfirmsKey = "tokcat.launcher.returnConfirmsCommands"
     private let defaults: UserDefaults
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    public var returnConfirmsCommands: Bool {
+        get { defaults.object(forKey: Self.returnConfirmsKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Self.returnConfirmsKey) }
+    }
+
     public func load() -> [LauncherCustomCommand] {
         guard let data = defaults.data(forKey: Self.defaultsKey),
               let entries = try? JSONDecoder().decode([LauncherCustomCommand].self, from: data) else {

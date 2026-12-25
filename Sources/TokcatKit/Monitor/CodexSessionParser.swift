@@ -15,8 +15,22 @@ public struct CodexSessionParser {
     private var pendingQuestions: Set<String> = []
     private var latestStart: Date?
     private var lastStartedTurn: String?
+    private var scheduledHeartbeatTurn: String?
 
     public init(sessionID: String) { self.sessionID = sessionID }
+
+    /// A normal reply may quote the protocol. Require the matching scheduled
+    /// start as well as an explicit decision in the completion envelope.
+    func isSilentHeartbeat(_ event: AgentSessionEvent, in file: FileHandle, before offset: UInt64) -> Bool {
+        guard event.hasSilentHeartbeatDecision == true, let turn = event.turnID, !turn.isEmpty else { return false }
+        if lastStartedTurn == turn { return scheduledHeartbeatTurn == turn }
+        // The start may precede the 512 KiB startup tail. Only look back for
+        // a candidate heartbeat, leaving the live parser's state untouched.
+        guard lastStartedTurn == nil else { return false }
+        var probe = CodexSessionParser(sessionID: sessionID)
+        _ = try? probe.recoverTurn(in: file, through: offset)
+        return probe.scheduledHeartbeatTurn == turn
+    }
 
     /// Rollout headers can contain large instruction blocks. Use a bounded full
     /// first line, rather than decoding a truncated 16 KB JSON prefix.
@@ -118,6 +132,9 @@ public struct CodexSessionParser {
                       incoming == nil || incoming != lastStartedTurn else { return nil }
                 latestStart = timestamp
                 lastStartedTurn = incoming
+                let attribution = payload["turn_attribution"] as? [String: Any]
+                scheduledHeartbeatTurn = attribution?["turn_trigger"] as? String == "automation_heartbeat_scheduled"
+                    ? incoming : nil
                 turnID = incoming
                 eventTurnID = turnID
                 pendingQuestions.removeAll()
@@ -172,6 +189,12 @@ public struct CodexSessionParser {
                                  turnOutputTokens: turnOutputTokens, sessionOutputTokens: sessionOutputTokens)
         if toolName != nil, let call = payload["call_id"] as? String, !call.isEmpty {
             event.toolCallID = String(call.prefix(160))
+        }
+        if kind == .completed, let message = payload["last_agent_message"] as? String,
+           message.contains("DONT_NOTIFY"),
+           message.range(of: #"\A\s*<heartbeat>\s*<automation_id>[^<]+</automation_id>\s*<decision>\s*DONT_NOTIFY\s*</decision>\s*<message>[\s\S]*</message>\s*</heartbeat>\s*\z"#,
+                         options: .regularExpression) != nil {
+            event.hasSilentHeartbeatDecision = true
         }
         return event
     }

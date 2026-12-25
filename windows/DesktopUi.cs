@@ -123,7 +123,13 @@ public static class TokcatUi
                 bounds.X += 24; bounds.Width -= 24;
             }
             TextFormatFlags align = e.Header.TextAlign == HorizontalAlignment.Right ? TextFormatFlags.Right : TextFormatFlags.Left;
-            TextRenderer.DrawText(e.Graphics, e.SubItem.Text, list.Font, bounds, Text,
+            string content = e.SubItem.Text;
+            if (list is TokcatSessionList && e.ColumnIndex == 3 && !String.IsNullOrEmpty(content)) {
+                string trimmed = content.TrimEnd('\\','/');
+                int separator = Math.Max(trimmed.LastIndexOf('\\'),trimmed.LastIndexOf('/'));
+                if (separator >= 0) content = trimmed.Substring(separator+1);
+            }
+            TextRenderer.DrawText(e.Graphics, content, list.Font, bounds, Text,
                 align | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         };
     }
@@ -160,6 +166,9 @@ public static class TokcatUi
                     g.DrawLine(p, 10, 17, 14, 17); break;
                 case "tasks":
                     g.DrawRectangle(p, 4, 4, 16, 16); g.DrawLine(p, 8, 9, 16, 9); g.DrawLine(p, 8, 14, 14, 14); break;
+                case "network":
+                    g.DrawEllipse(p,3,3,18,18); g.DrawEllipse(p,8,3,8,18);
+                    g.DrawLine(p,3,12,21,12); break;
                 case "usage":
                     g.DrawLine(p, 5, 20, 20, 20); g.DrawLine(p, 6, 16, 6, 11); g.DrawLine(p, 12, 16, 12, 5); g.DrawLine(p, 18, 16, 18, 8); break;
                 case "settings":
@@ -201,6 +210,129 @@ public sealed class TokcatSessionList : ListView
     public TokcatSessionList() { DoubleBuffered = true; }
 }
 
+internal sealed class TokcatNavButton : Button
+{
+    readonly string glyph;
+    bool hover;
+    public bool Active;
+    public TokcatNavButton(string title, string icon) {
+        Text = AccessibleName = title;
+        glyph = icon;
+        Cursor = Cursors.Hand;
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = TokcatUi.Surface;
+        MouseEnter += delegate { hover = true; Invalidate(); };
+        MouseLeave += delegate { hover = false; Invalidate(); };
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        var g = e.Graphics;
+        g.Clear(TokcatUi.Surface);
+        float scale = g.DpiX/96f;
+        TokcatPaint.Begin(g,scale);
+        float w = Width/scale, h = Height/scale;
+        if (Active || hover) TokcatPaint.Box(g,0,0,w,h,11,Active ? TokcatUi.Selection : Color.FromArgb(18,TokcatUi.Accent));
+        using (var image = TokcatUi.Icon(glyph,Active ? TokcatUi.Accent : TokcatUi.Secondary,(int)(21*scale)))
+            g.DrawImage(image,new RectangleF(13,(h-21)/2,21,21));
+        TokcatPaint.Text(g,Text,44,0,w-58,h,14,Active ? TokcatUi.Text : TokcatUi.Secondary,Active);
+        if (Active) TokcatPaint.Box(g,w-13,h/2-8,3,16,2,TokcatPaint.Down);
+        if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,new Rectangle(3,3,(int)w-6,(int)h-6));
+    }
+}
+
+internal sealed class TokcatSidebar : Panel
+{
+    readonly Button[] buttons;
+    float scale = 1;
+    public int Running, Waiting;
+    public double? Cpu, Gpu, Memory, Down, Up;
+    public bool ShowGpu;
+    public TokcatSidebar(params Button[] items) {
+        Dock = DockStyle.Left;
+        Width = 188;
+        DoubleBuffered = ResizeRedraw = true;
+        BackColor = TokcatUi.Surface;
+        buttons = items;
+        Controls.AddRange(items);
+        HandleCreated += delegate { using (var g = CreateGraphics()) scale = g.DpiX/96; LayoutRail(); };
+        Resize += delegate { LayoutRail(); };
+    }
+    void LayoutRail() {
+        int pad = (int)(12*scale), h = (int)(44*scale);
+        for (int i = 0; i < buttons.Length; i++) {
+            int top = i < 4 ? (int)((132+i*49)*scale) : Height-(int)((i == 4 ? 100 : 54)*scale);
+            buttons[i].SetBounds(pad,top,Width-pad*2,h);
+        }
+    }
+    public void SelectPage(Button selected) {
+        foreach (TokcatNavButton button in buttons) {
+            button.Active = button == selected;
+            button.AccessibleDescription = button.Active ? "当前页面" : "";
+            button.Invalidate();
+        }
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        TokcatPaint.Begin(g,scale);
+        int w = (int)(Width/scale), h = (int)(Height/scale);
+        TokcatPaint.Box(g,17,22,42,42,12,TokcatPaint.Down);
+        using (var cat = TokcatUi.Icon("cat",Color.White,(int)(28*scale)))
+            g.DrawImage(cat,24,29,28,28);
+        TokcatPaint.Text(g,"tokcat",68,15,w-70,32,21,TokcatUi.Text,true);
+        TokcatPaint.Text(g,"多 Agent 监控",69,44,w-72,22,11,TokcatUi.Secondary);
+        using (var pen = new Pen(TokcatUi.Border)) {
+            g.DrawLine(pen,18,85,w-18,85);
+            g.DrawLine(pen,18,h-110,w-18,h-110);
+            g.DrawLine(pen,w-1,0,w-1,h);
+        }
+        TokcatPaint.Text(g,"工作台",23,98,w-34,25,12,TokcatUi.Secondary,true);
+        int y = h - 120 - (ShowGpu ? 217 : 174);
+        if (y > 418) {
+            int top = 329 + (y-329-78)/2;
+            TokcatPaint.Box(g,14,top,w-28,76,12,Color.FromArgb(20,TokcatPaint.Down));
+            using (var p = new Pen(TokcatUi.Border)) g.DrawLine(p,w/2,top+20,w/2,top+56);
+            for (int i = 0; i < 2; i++) {
+                int cx = 14 + (w-28)*(1+2*i)/4;
+                TokcatPaint.Text(g,(i == 0 ? Running : Waiting).ToString(),cx-34,top+8,68,33,21,TokcatUi.Text,true,StringAlignment.Center);
+                TokcatPaint.Box(g,cx-24,top+50,6,6,3,i == 0 ? TokcatPaint.Down : TokcatPaint.Up);
+                TokcatPaint.Text(g,i == 0 ? "运行中" : "待处理",cx-15,top+40,48,25,12,TokcatUi.Secondary);
+            }
+        }
+        if (y >= 329) {
+            TokcatPaint.Text(g,"本机状态",20,y,w-40,22,12,TokcatUi.Secondary,true);
+            using (var p = new Pen(TokcatUi.Border)) g.DrawLine(p,83,y+11,w-20,y+11);
+            y += 28;
+            Metric(g,w,y,"CPU",Cpu,TokcatPaint.Down); y += 43;
+            if (ShowGpu) { Metric(g,w,y,"GPU",Gpu,Color.Teal); y += 43; }
+            Metric(g,w,y,"内存",Memory,TokcatPaint.Violet);
+        }
+        else if (h >= 542) {
+            string[] labels = { "CPU", "内存", "GPU" };
+            double?[] values = { Cpu, Memory, Gpu };
+            for (int i = 0; i < (ShowGpu ? 3 : 2); i++) {
+                int top = h-178-24*(i+1);
+                if (top < 327) break;
+                TokcatPaint.Text(g,labels[i],20,top,58,22,12,TokcatUi.Secondary);
+                TokcatPaint.Text(g,values[i].HasValue ? values[i].Value.ToString("0")+"%" : "—",w-87,top,68,22,12,TokcatUi.Text,false,StringAlignment.Far);
+            }
+        }
+        for (int i = 0; i < 2; i++) {
+            int top = h-179+i*27;
+            if (top < 329) continue;
+            double? rate = i == 0 ? Down : Up;
+            TokcatPaint.Text(g,i == 0 ? "↓ 下载" : "↑ 上传",18,top,52,25,13,i == 0 ? TokcatPaint.Down : TokcatPaint.Up,true);
+            TokcatPaint.Text(g,rate.HasValue ? TokcatPaint.Amount(rate.Value) : "—",64,top,w-81,25,12,TokcatUi.Text,false,StringAlignment.Far);
+        }
+    }
+    static void Metric(Graphics g, int w, int y, string name, double? value, Color color) {
+        TokcatPaint.Text(g,name,20,y,64,22,13,TokcatUi.Secondary);
+        TokcatPaint.Text(g,value.HasValue ? value.Value.ToString("0")+"%" : "—",w-90,y,70,22,13,TokcatUi.Text,false,StringAlignment.Far);
+        TokcatPaint.Box(g,20,y+26,w-40,5,3,Color.FromArgb(40,color));
+        if (value.HasValue) TokcatPaint.Box(g,20,y+26,(float)((w-40)*value.Value/100),5,3,color);
+    }
+}
+
 public sealed class TokcatMainWindow : Form
 {
     public readonly ListView Sessions = new TokcatSessionList();
@@ -209,14 +341,14 @@ public sealed class TokcatMainWindow : Form
     public readonly TextBox Search = new TextBox();
     public readonly ComboBox SourceFilter = new ComboBox();
     public readonly ComboBox StateFilter = new ComboBox();
-    public readonly Button UsageButton = TokcatUi.Button("用量统计", "usage", false);
-    public readonly Button LauncherButton = TokcatUi.Button("快速启动", "launcher", false);
+    public readonly Button UsageButton = new TokcatNavButton("用量统计", "usage");
+    public readonly Button LauncherButton = new TokcatNavButton("快速启动", "launcher");
     public readonly Button LauncherSettingsButton = TokcatUi.Button("启动器设置", "settings", false);
     public readonly Label LauncherStatus = TokcatUi.Label("快速启动", 9, TokcatUi.Secondary);
     public readonly Panel LauncherSettingsHost = new Panel { Dock = DockStyle.Fill, Visible = false };
     public readonly Button StripButton = TokcatUi.Button("隐藏任务栏", "taskbar", false);
     public readonly Button TaskbarLayoutButton = TokcatUi.Button("编辑指标布局", "settings", false);
-    public readonly Button QuitButton = TokcatUi.Button("退出 tokcat", "exit", false);
+    public readonly Button QuitButton = new TokcatNavButton("退出 tokcat", "exit");
     public readonly Button RefreshButton = TokcatUi.Button("立即刷新", "refresh", false);
     public readonly Button ConversationButton = TokcatUi.Button("阅读对话", "conversation", true);
     public readonly Button ProjectButton = TokcatUi.Button("打开项目", "folder", false);
@@ -231,8 +363,12 @@ public sealed class TokcatMainWindow : Form
     readonly Label resultCount = TokcatUi.Label("等待本地记录", 9, TokcatUi.Secondary);
     readonly Label[] totals = new Label[4];
     readonly Panel tasks = new Panel(), settings = new Panel();
-    readonly Button taskNav = TokcatUi.Button("任务总览", "tasks", true);
-    readonly Button settingsNav = TokcatUi.Button("设置", "settings", false);
+    readonly Button taskNav = new TokcatNavButton("任务总览", "tasks");
+    readonly Button settingsNav = new TokcatNavButton("设置", "settings");
+    public readonly Button NetworkButton = new TokcatNavButton("网络流量","network");
+    public readonly Panel UsageHost = new Panel { Dock = DockStyle.Fill, Visible = false };
+    public readonly TokcatNetworkDashboard Network = new TokcatNetworkDashboard { Dock = DockStyle.Fill, Visible = false };
+    readonly TokcatSidebar rail;
     public bool Updating;
 
     public TokcatMainWindow()
@@ -240,27 +376,29 @@ public sealed class TokcatMainWindow : Form
         TokcatUi.StyleWindow(this); Text = "tokcat · Agent 监控";
         ClientSize = new Size(1180, 760); MinimumSize = new Size(900, 600);
         StartPosition = FormStartPosition.CenterScreen; KeyPreview = true;
-        Panel rail = new Panel { Dock = DockStyle.Left, Width = 172, BackColor = TokcatUi.Surface, Padding = new Padding(14) };
-        Label brand = TokcatUi.Label("tokcat", 18, TokcatUi.Text); brand.SetBounds(52, 22, 110, 34);
-        PictureBox logo = new PictureBox { Image = TokcatUi.Icon("cat", TokcatUi.Accent, 30), Bounds = new Rectangle(16, 24, 30, 30) };
-        logo.Disposed += delegate { logo.Image.Dispose(); };
-        Label tagline = TokcatUi.Label("多 Agent 状态监控", 8, TokcatUi.Secondary); tagline.SetBounds(18, 64, 150, 24);
-        taskNav.SetBounds(12, 110, 148, 40); UsageButton.SetBounds(12, 158, 148, 40);
-        LauncherButton.SetBounds(12, 206, 148, 40);
-        settingsNav.Dock = DockStyle.Bottom; settingsNav.Height = 40;
-        QuitButton.Dock = DockStyle.Bottom; QuitButton.Height = 36;
-        rail.Controls.AddRange(new Control[] { brand, logo, tagline, taskNav, UsageButton, LauncherButton, settingsNav, QuitButton });
-
-        Panel content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 18, 24, 12) };
-        Panel header = new Panel { Dock = DockStyle.Top, Height = 72 };
-        title.SetBounds(0, 0, 420, 36); subtitle.SetBounds(2, 44, 500, 24);
-        RefreshButton.Anchor = AnchorStyles.Top | AnchorStyles.Right; RefreshButton.Location = new Point(674, 4);
-        header.Controls.AddRange(new Control[] { title, subtitle, RefreshButton });
-        header.Resize += delegate { RefreshButton.Left = header.ClientSize.Width - RefreshButton.Width; };
-        Note.Dock = DockStyle.Bottom; Note.Height = 52; Note.Padding = new Padding(0, 8, 0, 0);
+        rail = new TokcatSidebar(taskNav,UsageButton,NetworkButton,LauncherButton,settingsNav,QuitButton);
+        rail.SelectPage(taskNav);
+        Panel content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(22, 16, 22, 12) };
+        Panel header = new Panel { Dock = DockStyle.Top, Height = 75 };
+        title.Font = new Font("Microsoft YaHei UI",17,FontStyle.Bold);
+        title.SetBounds(0, 0, 315, 36); subtitle.SetBounds(2, 38, 350, 23);
+        Network.Modes.Visible = false; Network.Modes.Size = new Size(234,34);
+        header.Controls.AddRange(new Control[] { title, subtitle, RefreshButton, Network.Modes });
+        header.Resize += delegate {
+            RefreshButton.Left = header.ClientSize.Width - RefreshButton.Width;
+            Network.Modes.Left = header.ClientSize.Width - Network.Modes.Width;
+            Network.Modes.Top = RefreshButton.Top = (header.Height-Network.Modes.Height)/3;
+        };
+        Note.Dock = DockStyle.Bottom; Note.Height = 32; Note.Padding = new Padding(0, 9, 0, 0); Note.AutoEllipsis = true;
         tasks.Dock = DockStyle.Fill; settings.Dock = DockStyle.Fill; settings.Visible = false;
-        content.Controls.Add(tasks); content.Controls.Add(settings); content.Controls.Add(LauncherSettingsHost); content.Controls.Add(Note); content.Controls.Add(header);
+        content.Controls.AddRange(new Control[] { tasks, settings, LauncherSettingsHost, UsageHost, Network, Note, header });
         Controls.Add(content); Controls.Add(rail);
+        Resize += delegate {
+            if (!IsHandleCreated) return;
+            float dpi = AutoScaleDimensions.Width/96;
+            rail.Width = (int)Math.Max(168*dpi,Math.Min(192*dpi,Math.Round(ClientSize.Width*0.165)));
+            Network.WindowMinimized(WindowState == FormWindowState.Minimized);
+        };
 
         TableLayoutPanel cards = new TableLayoutPanel { Dock = DockStyle.Top, Height = 80, ColumnCount = 4, RowCount = 1 };
         string[] names = { "运行中", "需要你处理", "本轮结束", "失败 / 无活动" };
@@ -287,9 +425,22 @@ public sealed class TokcatMainWindow : Form
         resultCount.Dock = DockStyle.Top; resultCount.Height = 24;
         Panel table = new Panel { Dock = DockStyle.Fill, BackColor = TokcatUi.Surface, Padding = new Padding(1) };
         TokcatUi.StyleList(Sessions); Sessions.Dock = DockStyle.Fill; Sessions.AccessibleName = "最近七天的 Agent 任务";
-        string[] columns = { "状态", "来源", "任务", "项目", "阶段", "模型", "输出 tokens", "输出 tok/s", "最后活动" };
-        int[] widths = { 122, 130, 260, 210, 170, 125, 100, 95, 155 };
+        string[] columns = { "状态", "来源", "任务", "项目", "阶段", "模型", "输出量", "输出 tok/s", "最后活动" };
+        int[] widths = { 102, 106, 170, 89, 78, 103, 82, 83, 112 };
         for (int i = 0; i < columns.Length; i++) Sessions.Columns.Add(columns[i], widths[i]);
+        int baseWidth = 0;
+        foreach (int width in widths) baseWidth += width;
+        Sessions.ShowItemToolTips = true;
+        Sessions.Resize += delegate {
+            // Give task and project names the spare space. Narrow windows
+            // keep all fields available via the native horizontal scrollbar.
+            float scale = Math.Max(1,AutoScaleDimensions.Width/96);
+            int extra = Math.Max(0, (int)((Sessions.Width-SystemInformation.VerticalScrollBarWidth-3)/scale)-baseWidth);
+            for (int i = 0; i < widths.Length; i++) {
+                double weight = i == 2 ? .40 : i == 3 ? .25 : i == 4 || i == 5 ? .12 : i == 8 ? .11 : 0;
+                Sessions.Columns[i].Width = (int)((widths[i]+extra*weight)*scale);
+            }
+        };
         empty.Dock = DockStyle.Fill; empty.TextAlign = ContentAlignment.MiddleCenter;
         table.Controls.Add(Sessions); table.Controls.Add(empty);
         Quota.Dock = DockStyle.Bottom; Quota.Height = 28; Quota.Padding = new Padding(0, 6, 0, 0); Quota.AutoEllipsis = true;
@@ -302,64 +453,127 @@ public sealed class TokcatMainWindow : Form
         tasks.Controls.Add(table); tasks.Controls.Add(Quota); tasks.Controls.Add(detail); tasks.Controls.Add(resultCount); tasks.Controls.Add(filters); tasks.Controls.Add(cards);
         BuildSettings(); SetSelection(null, null, null);
         taskNav.Click += delegate { ShowSettings(false); };
+        UsageButton.Click += delegate { ShowUsage(); };
+        NetworkButton.Click += delegate { ShowNetwork(); };
         settingsNav.Click += delegate { ShowSettings(true); };
         LauncherButton.Click += delegate { ShowLauncherSettings(); };
         LauncherSettingsButton.Click += delegate { ShowLauncherSettings(); };
         KeyDown += delegate(object sender, KeyEventArgs e) {
             if (e.Control && e.KeyCode == Keys.F) { ShowSettings(false); Search.Focus(); e.SuppressKeyPress = true; }
-            if (e.KeyCode == Keys.F5) { RefreshButton.PerformClick(); e.SuppressKeyPress = true; }
+            if (e.KeyCode == Keys.F5 && tasks.Visible) { RefreshButton.PerformClick(); e.SuppressKeyPress = true; }
             if (e.KeyCode == Keys.Escape && tasks.Visible) { Search.Clear(); SourceFilter.SelectedIndex = StateFilter.SelectedIndex = 0; e.SuppressKeyPress = true; }
         };
     }
 
+    public readonly PictureBox TaskbarPreview = new PictureBox { SizeMode = PictureBoxSizeMode.CenterImage, AccessibleName = "任务栏实时预览" };
+    public void UpdatePreview(Bitmap bitmap) {
+        Image old = TaskbarPreview.Image;
+        TaskbarPreview.Image = bitmap;
+        if (old != null) old.Dispose();
+    }
+    static Panel SettingsCard(string heading) {
+        var panel = new Panel { Width = 620, Dock = DockStyle.Fill, BackColor = TokcatUi.Surface, Margin = new Padding(0,0,0,14) };
+        Label label = TokcatUi.Label(heading,12,TokcatUi.Text);
+        label.Font = new Font(label.Font,FontStyle.Bold);
+        label.SetBounds(18,15,240,27);
+        panel.Controls.Add(label);
+        return panel;
+    }
     void BuildSettings()
     {
         settings.AutoScroll = true;
-        FlowLayoutPanel stack = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(18), BackColor = TokcatUi.Surface };
-        Label heading = TokcatUi.Label("任务栏与提醒", 14, TokcatUi.Text); heading.Size = new Size(600, 38); stack.Controls.Add(heading);
-        CheckBox[] checks = { Taskbar, Cpu, Gpu, Memory, Notifications };
-        string[] labels = { "显示任务栏监控", "任务栏显示 CPU", "任务栏显示 GPU", "任务栏显示内存", "启用任务状态通知" };
-        for (int i = 0; i < checks.Length; i++)
-        {
-            checks[i].Text = labels[i]; checks[i].Size = new Size(600, 36); checks[i].ForeColor = TokcatUi.Text;
-            checks[i].AccessibleName = labels[i]; stack.Controls.Add(checks[i]);
+        var grid = new TableLayoutPanel { Dock = DockStyle.Top, Height = 540, ColumnCount = 2, RowCount = 4 };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+        foreach (var height in new [] { 130, 195, 124, 91 }) grid.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
+        var preview = SettingsCard("任务栏预览");
+        preview.Controls.Add(TaskbarPreview);
+        TaskbarPreview.BackColor = TokcatUi.Background;
+        TaskbarPreview.SetBounds(18,48,preview.Width-36,54);
+        TaskbarPreview.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
+        TaskbarPreview.Disposed += delegate { if (TaskbarPreview.Image != null) TaskbarPreview.Image.Dispose(); };
+        grid.Controls.Add(preview,0,0); grid.SetColumnSpan(preview,2);
+
+        var display = SettingsCard("显示与提醒");
+        display.Margin = new Padding(0,0,7,14);
+        var layout = SettingsCard("指标布局");
+        layout.Margin = new Padding(7,0,0,14);
+        var checks = new [] { Taskbar, Notifications, Cpu, Gpu, Memory };
+        var names = new [] { "显示任务栏监控", "启用任务状态通知", "CPU", "GPU", "内存" };
+        for (int i = 0; i < checks.Length; i++) {
+            var check = checks[i];
+            check.Text = check.AccessibleName = names[i];
+            check.ForeColor = TokcatUi.Text;
+            if (i < 2) {
+                check.SetBounds(20,47+34*i,235,30);
+                display.Controls.Add(check);
+            } else {
+                check.SetBounds(20+82*(i-2),47,78,30);
+                layout.Controls.Add(check);
+            }
         }
-        TaskbarLayoutButton.Width = 160; stack.Controls.Add(TaskbarLayoutButton);
-        StripButton.Width = 160; stack.Controls.Add(StripButton);
-        Label help = TokcatUi.Label("监控仅读取本地记录，无需 API 密钥。\n关闭主窗口后继续在任务栏运行；退出程序请使用左下角按钮。\n外观随启动时的 Windows 应用主题；GPU 仅在开启后采样。", 9, TokcatUi.Secondary);
-        help.Size = new Size(600, 94); help.Margin = new Padding(0, 24, 0, 0); stack.Controls.Add(help);
-        Label launcherHeading = TokcatUi.Label("快速启动", 14, TokcatUi.Text);
-        launcherHeading.Size = new Size(600, 38); stack.Controls.Add(launcherHeading);
-        LauncherStatus.Size = new Size(600, 40); stack.Controls.Add(LauncherStatus);
-        LauncherSettingsButton.Width = 180; stack.Controls.Add(LauncherSettingsButton);
-        settings.Controls.Add(stack);
+        StripButton.SetBounds(18,128,146,34);
+        display.Controls.Add(StripButton);
+        var hint = TokcatUi.Label("每列可分别设置上排和下排指标。",9,TokcatUi.Secondary);
+        hint.SetBounds(18,83,280,35);
+        TaskbarLayoutButton.SetBounds(18,128,155,34);
+        layout.Controls.AddRange(new Control[] { hint, TaskbarLayoutButton });
+        grid.Controls.Add(display,0,1); grid.Controls.Add(layout,1,1);
+
+        var launcher = SettingsCard("快速启动");
+        LauncherStatus.SetBounds(18,51,launcher.Width-206,46);
+        LauncherStatus.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
+        LauncherSettingsButton.SetBounds(launcher.Width-171,38,150,34);
+        LauncherSettingsButton.Anchor = AnchorStyles.Right | AnchorStyles.Top;
+        launcher.Controls.AddRange(new Control[] { LauncherStatus, LauncherSettingsButton });
+        grid.Controls.Add(launcher,0,2); grid.SetColumnSpan(launcher,2);
+        var help = TokcatUi.Label("关闭主窗口后继续在后台监控。可在左下角退出 tokcat。\n外观跟随启动时的 Windows 主题，GPU 仅在开启后采样。",9,TokcatUi.Secondary);
+        help.Dock = DockStyle.Fill;
+        grid.Controls.Add(help,0,3); grid.SetColumnSpan(help,2);
+        settings.Controls.Add(grid);
     }
 
-    public void ShowSettings(bool visible)
+    void Navigate(Button page, string heading, string subheading)
     {
-        LauncherSettingsHost.Visible = false; Note.Visible = true; RefreshButton.Visible = true;
-        tasks.Visible = !visible; settings.Visible = visible;
-        title.Text = visible ? "设置" : "任务总览";
-        subtitle.Text = visible ? "SETTINGS  /  任务栏、指标与通知" : "TASKS  /  本地 Agent 的最近 7 天";
-        taskNav.BackColor = visible ? TokcatUi.Surface : TokcatUi.Selection;
-        settingsNav.BackColor = visible ? TokcatUi.Selection : TokcatUi.Surface;
-        taskNav.ForeColor = visible ? TokcatUi.Text : TokcatUi.Accent;
-        settingsNav.ForeColor = visible ? TokcatUi.Accent : TokcatUi.Text;
-        LauncherButton.BackColor = TokcatUi.Surface; LauncherButton.ForeColor = TokcatUi.Text;
+        SuspendLayout();
+        tasks.Visible = page == taskNav;
+        settings.Visible = page == settingsNav;
+        LauncherSettingsHost.Visible = page == LauncherButton;
+        UsageHost.Visible = page == UsageButton;
+        Network.Visible = Network.Modes.Visible = page == NetworkButton;
+        RefreshButton.Visible = Note.Visible = page == taskNav;
+        title.Text = heading;
+        subtitle.Text = subheading;
+        rail.SelectPage(page);
+        ResumeLayout();
     }
+    public void ShowSettings(bool visible) {
+        if (visible) Navigate(settingsNav,"设置","SETTINGS  /  任务栏、指标与通知");
+        else Navigate(taskNav,"任务总览","TASKS  /  本地 Agent 的最近 7 天");
+    }
+    public void ShowLauncherSettings() {
+        Navigate(LauncherButton,"快速启动","LAUNCHER  /  预览、快捷键、命令与翻译");
+    }
+    public void ShowNetwork() {
+        Network.Modes.Choose(1); // Open the app ranking from both the sidebar and the tray.
+        Navigate(NetworkButton,"网络流量","NETWORK");
+    }
+    public void ShowUsage() { Navigate(UsageButton,"用量统计","USAGE"); }
 
-    public void ShowLauncherSettings()
-    {
-        tasks.Visible = false; settings.Visible = false; LauncherSettingsHost.Visible = true;
-        title.Text = "快速启动"; subtitle.Text = "预览与设置  /  调整皮肤、快捷键、命令与翻译";
-        Note.Visible = false; RefreshButton.Visible = false;
-        taskNav.BackColor = settingsNav.BackColor = TokcatUi.Surface;
-        taskNav.ForeColor = settingsNav.ForeColor = TokcatUi.Text;
-        LauncherButton.BackColor = TokcatUi.Selection; LauncherButton.ForeColor = TokcatUi.Accent;
+    public void UpdateMetrics(TokcatSystemMetrics.Snapshot metrics, double? gpu, bool showGpu) {
+        rail.Cpu = metrics.CpuPercent;
+        rail.Memory = metrics.MemoryPercent;
+        rail.Down = metrics.NetworkDown;
+        rail.Up = metrics.NetworkUp;
+        rail.Gpu = gpu;
+        rail.ShowGpu = showGpu;
+        if (rail.Visible) rail.Invalidate();
+        Network.RefreshData();
     }
 
     public void SetTotals(int running, int waiting, int completed, int problems)
     {
+        rail.Running = running; rail.Waiting = waiting; rail.Invalidate();
         int[] values = { running, waiting, completed, problems };
         for (int i = 0; i < values.Length; i++) totals[i].Text = values[i].ToString();
     }

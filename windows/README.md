@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Double-click `Tokcat.cmd` on Windows 10 or 11. You can keep the extracted application in a short folder such as `E:\software\Tokcat` and create a desktop shortcut; settings and history continue to live under `%LOCALAPPDATA%\Tokcat`. Windows PowerShell 5.1 and Windows Forms are included with Windows; no API key is needed. Task dots and two lines of metrics are embedded as a native child window inside the primary horizontal taskbar, in free space near the notification area. The detail window starts hidden. Click the taskbar widget to open details; right-click it to hide it or quit. The detail window's **设置** page also toggles visibility. Launching the application again opens the existing detail window.
+Double-click `Tokcat.cmd` on Windows 10 or 11. You can keep the extracted application in a short folder such as `E:\software\Tokcat` and create a desktop shortcut; settings and history continue to live under `%LOCALAPPDATA%\Tokcat`. Windows PowerShell 5.1 and Windows Forms are included with Windows; no API key is needed. Task dots and two lines of metrics are embedded as a native child window inside the primary horizontal taskbar, in free space near the notification area. The detail window starts hidden. Click the taskbar widget to open details. Double-click the upload or download speed to open **网络流量 → 应用排行**. Right-click the widget to hide it or quit. The detail window's **设置** page also toggles visibility. Launching the application again opens the existing detail window.
 
 ## Dashboard and shortcuts
 
@@ -44,22 +44,36 @@ An empty input shows frequent and recent history. Press Up to recall the last 50
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/ui-dark.png" />
-  <img src="docs/ui-light.png" alt="Native Windows 10 controls with fixture tasks, shown in light and dark palettes." width="1180" />
+  <img src="docs/ui-light.png" alt="Native Windows dashboard with sample tasks in light and dark themes." width="1180" />
 </picture>
 
-Native Windows 10 controls with fixture tasks, shown in light and dark palettes.
+Native Windows dashboard with sample tasks in light and dark themes.
 
-The dashboard follows the Mac app's task/usage/settings navigation, warm light or dark surfaces, and consistent line icons. It reads the Windows app theme at launch and uses system colors in high-contrast mode. Task states have both text and distinct shapes.
+The sidebar switches between tasks, usage, network traffic, the launcher and settings. It adapts to window height and shows running and pending counts, CPU, memory and network rates. Enabling the GPU taskbar metric also adds a GPU meter. It reads the Windows app theme at launch and uses system colors in high-contrast mode. Task states have both text and distinct shapes.
 
 - Summary cards count all tasks from the last seven days. Search and filters only affect the list; tasks awaiting input or authorization appear first, followed by failures, inactivity and running tasks.
 - Literal, case-insensitive search covers titles, projects, agents, models and phases, combined with agent and state filters.
 - The selection panel provides conversation, project, original record and mark-read actions. Refreshes preserve the selection and scroll position when those rows remain visible.
-- Settings share the existing taskbar, hardware metric and notification preferences with the tray menu.
+- Settings include a live taskbar preview and share the taskbar layout, hardware metrics and notification preferences with the tray menu.
 - Use `Ctrl+F` to search, `F5` to refresh, `Esc` to reset filters, and `Enter` or double-click in the task list to open a conversation.
 
-Usage and conversation windows share the same palette and buttons. Agent coverage and desktop companion support remain as described below.
+### Network traffic
 
-On Windows, `powershell.exe -NoProfile -STA -File .\windows\Preview-DesktopUi.ps1` renders native task/settings screenshots using fixture data into `dist\ui-preview\`, without reading agent data. `Test-DesktopPresentation.ps1` checks search and filtering and is included in `Test-Monitor.ps1`. Full window, tray and taskbar tests require Windows.
+Opening **网络流量** from the sidebar or tray shows **应用排行** by default. Switch to **整机趋势** to see the system chart. It shares the taskbar’s one-second samples and keeps the last hour in memory. Choose 1, 5, 15 or 60 minutes to see transfer volumes, shares, average rates and peaks. Hover over the chart to inspect a sample or click a legend entry to isolate one direction. Live rates use exponential smoothing. Volumes and averages use adapter byte differences and actual sampled time. Sleep and failed reads leave gaps.
+
+![System network trend with sample data](docs/network.png)
+
+**应用排行** uses built-in Windows APIs. It never requests elevation or connects to third-party tools. Choose external or loopback connections. Processes are grouped by executable path, falling back to the process name when the path is unavailable. Sampling stops when you switch away, minimize or hide the window.
+
+With standard permissions, **TCP 连接排行** counts established IPv4 and IPv6 connections once a second, including idle connections. It excludes listeners and UDP. Each app’s share is its connection count divided by all connections in the selected scope. Loopback counts both endpoints. These percentages do not measure bytes transferred. The download and upload cards show system-wide speeds in both scopes.
+
+![Application connection ranking with sample data](docs/app-connections.png)
+
+If Windows already allows real-time event tracing and collection succeeds, **应用实时流量** ranks apps by combined, incoming or outgoing bytes. Shares cover TCP and UDP bytes attributed during the interval. External traffic may be attributed to a proxy. The bundled reader sends only process IDs, interval lengths and byte totals to the local dashboard and writes no trace file. If tracing fails, the dashboard switches to TCP connection counts.
+
+![Application traffic ranking with sample data](docs/app-traffic.png)
+
+On Windows, `powershell.exe -NoProfile -STA -File .\windows\Preview-DesktopUi.ps1` renders native task, settings, network and launcher screenshots using fixture data into `dist\ui-preview\`, without reading agent data. `Test-DesktopPresentation.ps1` checks search and filtering and is included in `Test-Monitor.ps1`. Full window, tray and taskbar tests require Windows.
 
 The transparent widget uses fixed-width metric columns. By default the first column shows the combined output rate of measured tasks above the remaining weekly Codex quota, and the second shows upload above download. Right-click the widget and open **Taskbar metrics → Edit metric layout**, or open it from **Settings**. Add or remove columns and choose output, weekly quota, five-hour quota, upload, download, CPU, GPU, memory, or a blank row. Rows are centered. Paired network readings keep their arrows, numbers, and units in fixed fields. CPU, GPU and memory are off by default. Upgrading carries over any of those you had enabled, and GPU sampling stops when GPU is disabled. The layout is stored in `%LOCALAPPDATA%\Tokcat\taskbar-metrics.json`.
 

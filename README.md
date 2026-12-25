@@ -42,8 +42,8 @@ Search by app name, pinyin, or initials. The wheel opens with the input field se
 |---|---|
 | Edit your input | **← / →** move the caret. |
 | Browse earlier inputs | **↑** steps back through history and **↓** returns through newer entries to your draft. The text flips like a small scroll wheel. Press **↑** again at the oldest entry to select the result above, or **↓** again at your draft to select the result below. |
-| Skip history | From the input, **⌘ + ↑** on macOS or **Ctrl + ↑** on Windows selects the result above. |
-| Choose and run a result | When a result is selected, use any arrow key to highlight another result or return to the input field. Press **Enter** to run the highlighted result. |
+| Skip history | From the input, press **⌘ + ↑ / ↓** on macOS to select the result above or below. On Windows, **Ctrl + ↑** selects the result above. |
+| Choose and run a result | Use the arrow keys to change the selection or return to the input field. Press **Enter** to run the highlighted result. On macOS, you can keep holding **⌘** while navigating and pressing **Enter**. |
 
 On **Windows**, the wheel matches pinyin before you choose a Chinese character and displays results across up to three rings. Paste a file path and press Enter to reveal the file in Explorer, or choose the second result to open it in its default app. Install and run Everything to search local files by name. [Windows launcher guide](windows/README.md#quick-launcher)
 
@@ -75,6 +75,7 @@ The **Classic** skin opens as a compact input field. Results appear as you type 
 | `empty` | Editable preset for emptying Trash | Confirm, then empty Trash |
 | `gg` | Editable preset for quitting other apps | Confirm by default, then request quitting |
 
+- **Command dialogs** use Return to confirm and Esc to cancel by default, including when emptying the Trash. Turn off **回车默认确认** in **Settings → Commands** to make Return cancel instead.
 - **Skydive** works in all three skins. Toggle it in **Settings → General → Skydive**. First set up [Skydive in ChatGPT for Mac](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) and allow tokcat in **System Settings → Privacy & Security → Accessibility**. If both apps use Control + Space, change the Skydive shortcut in ChatGPT.
 - **Sending instructions** uses macOS Accessibility. tokcat checks the target and text before submitting, leaves existing drafts intact, and excludes Skydive requests from launcher history and web search. An enabled custom command or website named `sky` takes precedence. Changes to the ChatGPT interface may affect this integration.
 - **History appears in the input itself:** the latest 50 entries stay on your Mac. Press **↑** in an empty field, then **↑ / ↓** to browse. Each entry replaces the input text so you can edit it or press Return to reuse it.
@@ -234,7 +235,9 @@ The default macOS menu-bar column shows the combined output rate in `tok/s` abov
 
 The strip shows up to six dots, then `+N`. Reduce Motion uses steady colors. CPU, GPU, memory, network, token throughput, spend rate and local Codex quota are optional.
 
-macOS and Windows protect unread reminders by default. Viewing a local conversation for three seconds in a single Codex window clears that conversation’s completion or failure dot. tokcat also clears a completion when Codex marks that exact turn as read. With multiple windows or an unknown conversation, bringing Codex to the foreground alone leaves the dots in place. For other tools, three seconds in the foreground clears a completion or failure when the tool has just one status dot. You can always mark reminders read in tokcat. Codex Work reminders require manual acknowledgement with protection enabled.
+macOS and Windows protect unread reminders by default. Viewing a local conversation for three seconds in a single Codex window clears that conversation’s completion or failure dot. tokcat also clears a completion when Codex marks that exact turn as read. With multiple windows or an unknown conversation, bringing Codex to the foreground alone leaves the dots in place. For other tools, three seconds in the foreground clears a completion or failure when the tool has just one status dot. You can always mark reminders read in tokcat.
+
+On macOS, click a dropdown task card to open its conversation in Codex, ChatGPT Work, Claude Code, WorkBuddy, or WorkBuddy AI. DeepSeek Harness conversations open in tokcat’s local viewer. Once the client accepts the request or the local transcript loads, tokcat clears only the selected turn’s reminder. Details and Mark as read remain separate controls. Scheduled Codex checks that explicitly return `DONT_NOTIFY` do not trigger a completion reminder.
 
 ### Click for context
 

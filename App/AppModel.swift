@@ -20,6 +20,9 @@ final class AppModel: ObservableObject {
     /// window is not rebuilt on every menu-bar animation tick.
     let liveMetrics = LiveMetricsStore()
     let taskMonitor = TaskMonitorStore()
+    let networkTraffic = NetworkTrafficStore()
+    let applicationTraffic = ApplicationTrafficStore()
+    private var networkDashboardVisible = false
 
     var systemMetrics: SystemMetrics { liveMetrics.systemMetrics }
     var tokensPerSecond: Double { liveMetrics.tokensPerSecond }
@@ -54,6 +57,7 @@ final class AppModel: ObservableObject {
     private let sessionQueue = DispatchQueue(label: "com.tokcat.sessions", qos: .utility)
     private var sessionTimer: Timer?
     private var isSessionPolling = false
+    private var hasPolledSessions = false
     private var agentViewing = AgentViewingTracker()
     private var agentActivationObserver: NSObjectProtocol?
     private var viewedReminderTimer: Timer?
@@ -148,6 +152,12 @@ final class AppModel: ObservableObject {
                            enabled: settings.enabledAgents, pricing: pricing)
         }
         if store == nil { usageWriteError = "用量数据库不可用，已暂停采集。请检查磁盘空间与访问权限后重启。" }
+
+        // Seed the very first menu bar label before handing the monitor to sessionQueue.
+        let cached = sessionMonitor.snapshot(enabled: settings.enabledAgents)
+        liveMetrics.setAgentSessions(cached)
+        taskMonitor.update(sessions: cached, tasks: [], enabled: settings.enabledAgents)
+        refreshMenuBarActivity()
     }
 
     func attachCompanionWindow(_ controller: DesktopCompanionWindowController) {
@@ -204,6 +214,7 @@ final class AppModel: ObservableObject {
 
 
     func stop() {
+        applicationTraffic.stop()
         for observer in codexClientObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         codexClientObservers.removeAll()
         codexUsageRead?.cancel()
@@ -323,12 +334,10 @@ final class AppModel: ObservableObject {
         if oldValue.pollIntervalSeconds != settings.pollIntervalSeconds {
             rescheduleTimer()
         }
-        if oldValue.menuBarRefreshIntervalSeconds != settings.menuBarRefreshIntervalSeconds {
-            rescheduleNetworkTimer(resetSampling: false)
-        }
-        if oldValue.showNetwork != settings.showNetwork
-            || oldValue.showsMenuBarNetwork != settings.showsMenuBarNetwork {
+        if (networkTimer != nil) != needsNetworkSampling {
             rescheduleNetworkTimer(resetSampling: true)
+        } else if oldValue.menuBarRefreshIntervalSeconds != settings.menuBarRefreshIntervalSeconds {
+            rescheduleNetworkTimer(resetSampling: false)
         }
         if oldValue.showsMenuBarCodexUsage != settings.showsMenuBarCodexUsage
             || oldValue.showCodexUsageSummary != settings.showCodexUsageSummary {
@@ -382,6 +391,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private var needsNetworkSampling: Bool {
+        settings.showNetwork || settings.showsMenuBarNetwork || networkDashboardVisible
+    }
+
+    func setNetworkDashboardVisible(_ visible: Bool) {
+        let wasSampling = needsNetworkSampling
+        networkDashboardVisible = visible
+        if wasSampling != needsNetworkSampling {
+            rescheduleNetworkTimer(resetSampling: true)
+        }
+    }
+
     /// Runs the menu-bar network sampler at the user's chosen refresh cadence.
     /// Decoupled from `rescheduleTimer` so the status bar stays snappy even when
     /// the heavier general poll backs off while the machine is idle.
@@ -391,7 +412,7 @@ final class AppModel: ObservableObject {
         if resetSampling {
             systemMetricsMonitor.resetNetworkSampling()
         }
-        guard settings.showNetwork || settings.showsMenuBarNetwork else { return }
+        guard needsNetworkSampling else { return }
 
         let interval = settings.clampedMenuBarRefreshIntervalSeconds
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
@@ -405,9 +426,10 @@ final class AppModel: ObservableObject {
 
     @MainActor
     private func refreshNetworkMetrics() {
-        guard settings.showNetwork || settings.showsMenuBarNetwork else { return }
+        guard needsNetworkSampling else { return }
         let now = Date()
         let rates = systemMetricsMonitor.sampleNetwork(now: now)
+        networkTraffic.record(systemMetricsMonitor.lastNetworkSample, at: now)
         var metrics = liveMetrics.systemMetrics
         metrics.networkInBytesPerSecond = rates.inbound
         metrics.networkOutBytesPerSecond = rates.outbound
@@ -684,13 +706,23 @@ final class AppModel: ObservableObject {
     private func pollSessions() {
         guard !isSessionPolling else { return }
         isSessionPolling = true
+        let restoreHistory = !hasPolledSessions
         let enabled = settings.enabledAgents
         let desktopLaunchedAt = Self.codexDesktopClient?.launchDate
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            if restoreHistory {
+                // Make cached titles and timelines available while log replay is running.
+                let tasks = self.sessionMonitor.taskSnapshot(enabled: enabled)
+                DispatchQueue.main.async {
+                    self.taskMonitor.update(sessions: self.liveMetrics.agentSessions, tasks: tasks,
+                                            enabled: self.settings.enabledAgents)
+                }
+            }
             let result = self.sessionMonitor.poll(enabled: enabled, codexDesktopLaunchedAt: desktopLaunchedAt)
             DispatchQueue.main.async {
                 self.isSessionPolling = false
+                self.hasPolledSessions = true
                 self.liveMetrics.setAgentSessions(result.sessions.filter { self.settings.enabledAgents.contains($0.source) })
                 self.refreshLiveRates(now: Date())
                 self.taskMonitor.update(sessions: result.sessions, tasks: result.tasks, enabled: self.settings.enabledAgents)
@@ -706,18 +738,15 @@ final class AppModel: ObservableObject {
     }
 
     func markSessionRead(_ id: String) {
-        let enabled = settings.enabledAgents
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            let sessions = self.sessionMonitor.markRead(id: id, enabled: enabled)
-            let tasks = self.sessionMonitor.taskSnapshot(enabled: enabled)
-            DispatchQueue.main.async {
-                self.liveMetrics.setAgentSessions(sessions.filter { self.settings.enabledAgents.contains($0.source) })
-                self.taskMonitor.update(sessions: sessions, tasks: tasks, enabled: self.settings.enabledAgents)
-                self.refreshMenuBarActivity()
-                self.acknowledgeViewedReminders()
-            }
-        }
+        guard let session = liveMetrics.agentSessions.first(where: { $0.id == id }) else { return }
+        markCardRead(session)
+    }
+
+    /// Opening another app is asynchronous. Only acknowledge the result on the
+    /// clicked card, even if a new turn has ended before Launch Services replies.
+    func markCardRead(_ session: AgentSession) {
+        guard let reminder = AgentViewingTracker.Reminder(session, includingInterrupted: true) else { return }
+        acknowledgeReminders([reminder])
     }
 
     private func agentActivated(bundleIdentifier: String?, now: Date) {
@@ -732,7 +761,8 @@ final class AppModel: ObservableObject {
     }
 
     private func acknowledgeViewedReminders() {
-        guard sessionTimer != nil else { return }
+        // Cached reminders can be superseded while the app is closed.
+        guard sessionTimer != nil, hasPolledSessions else { return }
         reminderRevision &+= 1
         viewedReminderTimer?.invalidate()
         viewedReminderTimer = nil
@@ -792,11 +822,15 @@ final class AppModel: ObservableObject {
             RunLoop.main.add(timer, forMode: .common)
             viewedReminderTimer = timer
         }
-        guard !update.acknowledgements.isEmpty else { return }
+        acknowledgeReminders(update.acknowledgements)
+    }
+
+    private func acknowledgeReminders(_ reminders: [AgentViewingTracker.Reminder]) {
+        guard !reminders.isEmpty else { return }
         let enabled = settings.enabledAgents
         sessionQueue.async { [weak self] in
             guard let self else { return }
-            let sessions = self.sessionMonitor.markViewedRead(update.acknowledgements, enabled: enabled)
+            let sessions = self.sessionMonitor.markViewedRead(reminders, enabled: enabled)
             let tasks = self.sessionMonitor.taskSnapshot(enabled: enabled)
             DispatchQueue.main.async {
                 self.liveMetrics.setAgentSessions(sessions.filter { self.settings.enabledAgents.contains($0.source) })

@@ -58,7 +58,7 @@ enum AgentTaskPreview {
         for dark in [false, true] {
             NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let content = HStack(spacing: 0) {
-                MainSidebar(selection: .constant(.tasks)).frame(width: 140)
+                MainSidebar(selection: .constant(.tasks)).frame(width: MainSidebar.width(for: 1180))
                 Divider()
                 TaskDashboardContent(sessions: sessions, tasks: tasks, enabled: Set(AgentSource.allCases), now: now,
                                      selectedID: AgentTaskRecord.key(for: waiting), markRead: { _ in })
@@ -86,7 +86,7 @@ enum AgentTaskPreview {
         // The narrow layout still keeps the conversation as the main pane.
         NSApp.appearance = NSAppearance(named: .aqua)
         let narrow = HStack(spacing: 0) {
-            MainSidebar(selection: .constant(.tasks)).frame(width: 140)
+            MainSidebar(selection: .constant(.tasks)).frame(width: MainSidebar.width(for: 900))
             Divider()
             TaskDashboardContent(sessions: sessions, tasks: tasks, enabled: Set(AgentSource.allCases), now: now,
                                  selectedID: AgentTaskRecord.key(for: waiting), markRead: { _ in })

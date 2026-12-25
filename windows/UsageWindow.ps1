@@ -1,10 +1,15 @@
-﻿function Show-UsageWindow($Owner, [string]$CodexHome, [bool]$TestMode = $false, [bool]$TestProxy = $false) {
+﻿function Show-UsageWindow($Owner, [string]$CodexHome, [bool]$TestMode = $false, [bool]$TestProxy = $false, [switch]$Embedded) {
     $baseDirectory = $PSScriptRoot
-    $window = New-Object Windows.Forms.Form
-    $window.Text = 'tokcat · Agent 用量统计'; $window.Size = New-Object Drawing.Size(1180,600)
-    $window.MinimumSize = New-Object Drawing.Size(650,350); $window.StartPosition = 'CenterParent'; $window.Font = $Owner.Font
-    [TokcatUi]::StyleWindow($window)
-    $window.MinimumSize = New-Object Drawing.Size(1040,560)
+    if ($Embedded) {
+        $window = New-Object Windows.Forms.Panel
+        $window.Dock = 'Fill'; $window.BackColor = [TokcatUi]::Background; $window.ForeColor = [TokcatUi]::Text
+    } else {
+        $window = New-Object Windows.Forms.Form
+        $window.Text = 'tokcat · Agent 用量统计'; $window.Size = New-Object Drawing.Size(1180,600)
+        $window.MinimumSize = New-Object Drawing.Size(650,350); $window.StartPosition = 'CenterParent'; $window.Font = $Owner.Font
+        [TokcatUi]::StyleWindow($window)
+        $window.MinimumSize = New-Object Drawing.Size(1040,560)
+    }
     $controls = New-Object Windows.Forms.FlowLayoutPanel
     $controls.Dock = 'Top'; $controls.Height = 54; $controls.WrapContents = $false
     $caption = New-Object Windows.Forms.Label; $caption.Text = '统计周期：'; $caption.AutoSize = $true; $caption.Padding = New-Object Windows.Forms.Padding(4,8,0,0)
@@ -19,6 +24,11 @@
     $editPrices = [TokcatUi]::Button('编辑参考单价', 'record', $false); $editPrices.Width = 150
     $controls.Controls.Add($caption); $controls.Controls.Add($period); $controls.Controls.Add($sourceLabel); $controls.Controls.Add($source); $controls.Controls.Add($groupBy); $controls.Controls.Add($refresh); $controls.Controls.Add($editPrices)
     [TokcatUi]::StyleToolbar($controls)
+    if ($Embedded) {
+        $controls.WrapContents = $true; $controls.AutoSize = $true
+        $controls.Padding = New-Object Windows.Forms.Padding(0,0,0,10)
+        $source.Width = 130; $groupBy.Width = 100; $period.Width = 94
+    }
     $list = New-Object Windows.Forms.ListView
     $list.Dock = 'Fill'; [TokcatUi]::StyleList($list)
     foreach ($column in @(@('日期',110),@('来源',105),@('模型',180),@('提供方',120),@('输入',105),@('缓存读取',105),@('缓存写入',105),@('输出',105),@('参考估价 USD',130),@('未计价 tokens',130),@('项目',240))) { [void]$list.Columns.Add($column[0], $column[1]) }
@@ -27,9 +37,11 @@
     $summary.Dock = 'Bottom'; $summary.Height = 90; $summary.Padding = New-Object Windows.Forms.Padding(14,12,14,6); $summary.ForeColor = [TokcatUi]::Secondary
     $summary.Text = '正在读取本地 Agent 日志…'
     $window.Controls.Add($list); $window.Controls.Add($summary); $window.Controls.Add($controls)
-    $heading = [TokcatUi]::Label('用量统计  /  USAGE', 18, [TokcatUi]::Text)
-    $heading.Dock = 'Top'; $heading.Height = 66; $heading.Padding = New-Object Windows.Forms.Padding(14,16,0,0)
-    $window.Controls.Add($heading)
+    if (-not $Embedded) {
+        $heading = [TokcatUi]::Label('用量统计  /  USAGE', 18, [TokcatUi]::Text)
+        $heading.Dock = 'Top'; $heading.Height = 66; $heading.Padding = New-Object Windows.Forms.Padding(14,16,0,0)
+        $window.Controls.Add($heading)
+    }
     $context = [pscustomobject]@{ Worker=$null; Rows=@(); Handle=$null; Done=$false; Error=$null; Deadline=[datetimeoffset]::UtcNow.AddSeconds(45) }
     $poll = New-Object Windows.Forms.Timer; $poll.Interval = 300
     $resolvePrice = ${function:Get-UsagePricePath}
@@ -114,11 +126,16 @@
     }.GetNewClosure()
     $editPrices.Add_Click({ try { $path = & $resolvePrice $baseDirectory $env:LOCALAPPDATA $true; Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $path + '"') } catch { [void][Windows.Forms.MessageBox]::Show($window, '无法打开参考单价文件。', 'tokcat') } }.GetNewClosure())
     $poll.Add_Tick($tick); $refresh.Add_Click($start); $period.Add_SelectedIndexChanged($start); $source.Add_SelectedIndexChanged($start)
-    $window.Add_Shown($start)
-    try { [void]$window.ShowDialog($Owner) } finally {
+    $window.Add_Disposed({
         $poll.Stop(); $poll.Dispose()
         if ($context.Worker) { if ($context.Handle -and -not $context.Handle.IsCompleted) { $context.Worker.Stop() }; $context.Worker.Dispose() }
-        $window.Dispose()
+    }.GetNewClosure())
+    if ($Embedded) {
+        $Owner.UsageHost.Controls.Add($window)
+        & $start
+        return
     }
+    $window.Add_Shown($start)
+    try { [void]$window.ShowDialog($Owner) } finally { $window.Dispose() }
     if ($TestMode) { return $context.Error }
 }
