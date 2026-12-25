@@ -24,7 +24,11 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
     Thread thread;
     TokcatRadialSurface native;
     IntPtr handle;
-    Bitmap pendingImage;
+    // Only swap buffers while holding the gate. The producer can immediately
+    // reuse its bitmap and the native thread never uploads a mutable frame.
+    int[] pendingPixels, sparePixels;
+    Size pendingSize;
+    static readonly HitRegion[] NoRegions = new HitRegion[0];
     HitRegion[] pendingRegions, displayedRegions = new HitRegion[0];
     float pendingScale = 1, displayedScale = 1;
     double pendingExtent, displayedExtent;
@@ -103,7 +107,7 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
         finally
         {
             if (native != null) native.Dispose();
-            lock (gate) { if (pendingImage != null) { pendingImage.Dispose(); pendingImage = null; } handle = IntPtr.Zero; }
+            lock (gate) { pendingPixels = sparePixels = null; handle = IntPtr.Zero; }
         }
     }
     public void SetFollowing(bool value)
@@ -149,57 +153,81 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
     public void Update(Bitmap image, Point point, IntPtr launcher)
     { Update(image, point, launcher, new HitRegion[0], 1, image.Width / 2.0); }
     public void Update(Bitmap image, Point point, IntPtr launcher, HitRegion[] regions, float scale, double extent, bool clickThrough = false)
-    { QueueBitmap(image, point, regions, scale, extent, clickThrough, false); }
-
-    // A burst replaces the wheel on its existing layered HWND. Keep the
-    // previous pixels onscreen until UpdateLayeredWindow has the next frame.
-    internal void PresentTransition(Bitmap image, Point point)
-    { QueueBitmap(image, point, new HitRegion[0], 1, 0, true, true); }
-
-    void QueueBitmap(Bitmap image, Point point, HitRegion[] regions, float scale, double extent, bool clickThrough, bool transition)
     {
         EnsureStarted();
-        var copy = (Bitmap)image.Clone();
+        var size = image.Size;
+        var data = image.LockBits(new Rectangle(Point.Empty, size), System.Drawing.Imaging.ImageLockMode.ReadOnly,
+            System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try
+        {
+            lock (gate)
+            {
+                if (disposed) return;
+                int[] frame = PrepareFrame(size, point, regions, scale, extent, clickThrough, false);
+                if (data.Stride == size.Width * 4) Marshal.Copy(data.Scan0, frame, 0, size.Width * size.Height);
+                else for (int y = 0; y < size.Height; y++)
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), frame, y * size.Width, size.Width);
+            }
+        }
+        finally { image.UnlockBits(data); }
+        PostFrame();
+    }
+
+    // Keep the wheel's HWND live as the particles replace it. The burst
+    // already contains premultiplied pixels, so it needs no GDI+ bitmap.
+    internal void PresentTransition(int[] pixels, Size size, Point point)
+    {
+        EnsureStarted();
         lock (gate)
         {
-            if (disposed) { copy.Dispose(); return; }
-            if (pendingImage != null) pendingImage.Dispose();
-            pendingImage = copy; pendingOrigin = point; pendingGeneration = generation;
-            shownRequested = true;
-            pendingRegions = regions; pendingScale = scale; pendingExtent = extent;
-            pendingClickThrough = clickThrough; pendingTransition = transition;
+            if (disposed) return;
+            Array.Copy(pixels, PrepareFrame(size, point, NoRegions, 1, 0, true, true), size.Width * size.Height);
         }
+        PostFrame();
+    }
+
+    int[] PrepareFrame(Size size, Point point, HitRegion[] regions, float scale, double extent, bool clickThrough, bool transition)
+    {
+        if (pendingPixels == null) { pendingPixels = sparePixels; sparePixels = null; }
+        int length = size.Width * size.Height;
+        if (pendingPixels == null || pendingPixels.Length < length) pendingPixels = new int[length];
+        pendingOrigin = point; pendingSize = size; pendingGeneration = generation;
+        shownRequested = true;
+        pendingRegions = regions; pendingScale = scale; pendingExtent = extent;
+        pendingClickThrough = clickThrough; pendingTransition = transition;
+        return pendingPixels;
+    }
+    void PostFrame()
+    {
         if (Interlocked.Exchange(ref presentQueued, 1) == 0) PostMessage(handle, PresentMessage, IntPtr.Zero, IntPtr.Zero);
     }
     internal void PresentOnNativeThread()
     {
         Interlocked.Exchange(ref presentQueued, 0);
-        Bitmap image; Point origin; int version; HitRegion[] regions; float scale; double extent;
+        int[] pixels; Size size; Point origin; int version; HitRegion[] regions; float scale; double extent;
         bool clickThrough, transition;
         lock (gate)
         {
-            image = pendingImage; pendingImage = null; origin = pendingOrigin; version = pendingGeneration;
+            if (pendingPixels == null || disposed || pendingGeneration != generation) return;
+            pixels = pendingPixels; pendingPixels = null; origin = pendingOrigin; size = pendingSize; version = pendingGeneration;
             regions = pendingRegions; scale = pendingScale; extent = pendingExtent;
             clickThrough = pendingClickThrough; transition = pendingTransition;
         }
-        if (image == null) return;
-        using (image)
+        try
         {
-            lock (gate) if (disposed || version != generation) return;
-            // GetCursorPos is read on this independent thread, never from a
-            // dashboard timer that may be hundreds of milliseconds behind.
-            if (following && !transition) origin = Place(Cursor.Position, image.Size);
+            if (following && !transition) origin = Place(Cursor.Position, size);
             native.SetClickThrough(transition || (clickThrough && following));
-            native.Update(image, origin, IntPtr.Zero);
+            native.PresentPixels(pixels, size, origin);
             long presentedAt = Stopwatch.GetTimestamp();
             Interlocked.Exchange(ref lastPresentTimestamp, presentedAt); Interlocked.Increment(ref nativePresents);
             lock (gate) { presentationTimes.Enqueue(presentedAt); while (presentationTimes.Count > 256) presentationTimes.Dequeue(); }
             displayedRegions = regions; displayedScale = scale; displayedExtent = extent;
             // The larger transition canvas must never be mistaken for the
             // wheel's origin by pointer tracking or editor synchronization.
-            lock (gate) bounds = transition || version != generation ? Rectangle.Empty : new Rectangle(origin, image.Size);
+            lock (gate) bounds = transition || version != generation ? Rectangle.Empty : new Rectangle(origin, size);
             native.ConfigurePointer(following && !transition);
         }
+        finally { lock (gate) if (!disposed && version == generation) sparePixels = pixels; }
     }
     string HitTest(Point point)
     {
@@ -229,7 +257,7 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
         lock (gate)
         {
             generation++; shownRequested = false; bounds = Rectangle.Empty;
-            if (pendingImage != null) { pendingImage.Dispose(); pendingImage = null; }
+            pendingPixels = sparePixels = null;
         }
         if (handle != IntPtr.Zero) PostMessage(handle, HideMessage, IntPtr.Zero, IntPtr.Zero);
     }
@@ -237,14 +265,14 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
     {
         // A rapid reversal may have queued a new frame before this old hide.
         lock (gate) if (shownRequested) return;
-        native.ConfigurePointer(false); native.Hide();
+        native.ConfigurePointer(false); native.Hide(); native.ReleasePixels();
     }
     public void Dispose()
     {
         lock (gate)
         {
             if (disposed) return; disposed = true; generation++;
-            if (pendingImage != null) { pendingImage.Dispose(); pendingImage = null; }
+            pendingPixels = sparePixels = null;
         }
         if (handle != IntPtr.Zero) PostMessage(handle, CloseMessage, IntPtr.Zero, IntPtr.Zero);
         else if (thread == null) ready.Dispose();

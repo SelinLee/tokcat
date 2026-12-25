@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 
 // A transition owns one wheel snapshot and one deterministic cloud. Time
 // is an absolute phase, so reversing Tab never respawns or skips particles.
-internal sealed class TokcatLauncherBurst : IDisposable
+internal sealed class TokcatLauncherBurst
 {
     const int InputCount = 1856, ResultCount = 3072;
     const double First = .115, Last = .290, Rate = 1.18;
@@ -19,16 +19,22 @@ internal sealed class TokcatLauncherBurst : IDisposable
     }
 
     readonly Grain[] grains;
+    System.Threading.Tasks.Task preparation;
     readonly int side;
     readonly float scale;
     readonly Color left, right, glint, core;
     readonly int[] wheel;
+    readonly TokcatRadialMotion.Entry[] settledEntries;
+    readonly TokcatLauncherFilm palette;
+    readonly bool light;
+    readonly double pressure;
     readonly byte[] cells;
     readonly double[] threshold = new double[256];
     readonly int[] coverage = new int[256];
     int[] pixels;
     int width, height;
-    public Bitmap Frame { get; private set; }
+    public Size Size { get { return new Size(width, height); } }
+    public int[] Pixels { get { return pixels; } }
     public int Count { get { return grains.Length; } }
     public int Side { get { return side; } }
     public Point Location { get; private set; }
@@ -44,27 +50,37 @@ internal sealed class TokcatLauncherBurst : IDisposable
         return x * x * (3 - 2 * x);
     }
 
-    public TokcatLauncherBurst(Bitmap image, TokcatLauncherWindow window)
+    public TokcatLauncherBurst(int width, TokcatLauncherWindow window)
     {
         var radial = window.Radial;
         var style = window.Appearance;
         var film = style.Film;
+        if (!radial.Motion.IsAnimating) settledEntries = radial.Motion.Entries;
+        palette = film; light = style.IsLight; pressure = radial.Pressure;
         double mix = style.IsLight ? .32 : .14;
         left = film == null ? style.Accent : Mix(film.Left, style.Foreground, mix);
         right = film == null ? style.SecondaryAccent : Mix(film.Right, style.Foreground, mix);
         glint = film == null ? style.Secondary : style.Accent;
         core = film == null ? Color.FromArgb(232, 255, 245) : film.Light;
-        side = image.Width;
+        side = width;
         scale = radial.Scale;
         wheel = new int[side * side];
-        var data = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
-        try { Marshal.Copy(data.Scan0, wheel, 0, wheel.Length); }
-        finally { image.UnlockBits(data); }
+        cells = new byte[wheel.Length];
+        var visible = radial.Motion.Entries.Where(e => e.Pose.Opacity > .015).ToArray();
+        grains = new Grain[InputCount + (visible.Length == 0 ? 0 : ResultCount)];
+        var items = radial.AccessibleItems;
+        var rows = visible.Select(e => Array.FindIndex(items, item => item.Key == e.Id)).ToArray();
+        var arcs = visible.Select(e => new TokcatRadialMotion.Entry { Pose = e.Pose.Copy(), Departing = e.Departing }).ToArray();
+        // The worker only needs the captured geometry. Never read a control,
+        // editor, or live animation pose from the thread pool.
+        preparation = System.Threading.Tasks.Task.Run(() => BuildCloud(arcs, rows));
+    }
 
+    void BuildCloud(TokcatRadialMotion.Entry[] visible, int[] rows)
+    {
         // The grain and the glass beneath it use the same threshold. The
         // crown breaks up first, progressing outwards over the visible arcs.
         for (int i = 0; i < 256; i++) threshold[i] = First + i * (Last - First) / 255;
-        cells = new byte[wheel.Length];
         int size = (int)Math.Ceiling(side / (1.55 * scale));
         var levels = new byte[size * size];
         var random = new Random(0x31ac);
@@ -80,26 +96,26 @@ internal sealed class TokcatLauncherBurst : IDisposable
         for (int y = 0; y < side; y++)
             for (int x = 0; x < side; x++) cells[y * side + x] = levels[(y * size / side) * size + x * size / side];
 
-        var visible = radial.Motion.Entries.Where(e => e.Pose.Opacity > .015).ToArray();
-        grains = new Grain[InputCount + (visible.Length == 0 ? 0 : ResultCount)];
         random = new Random(0x292bd);
         for (int i = 0; i < grains.Length; i++)
         {
             bool input = i < InputCount;
-            var entry = input ? null : visible[(i - InputCount) * visible.Length / ResultCount];
+            int sector = input ? -1 : (i - InputCount) * visible.Length / ResultCount;
+            var entry = input ? null : visible[sector];
             double angle = input ? -Math.PI / 2 : entry.Pose.Angle;
-            double radius = input ? 76 * (1 + .054 * radial.Pressure) : entry.Pose.Radius;
+            double radius = input ? 76 * (1 + .054 * pressure) : entry.Pose.Radius;
             double span = input ? Math.PI : Math.Max(.04, entry.Pose.Span * (1 - entry.Pose.Compression * .12) - .044);
             double u = i * .61803398875 % 1, sign = (i & 1) == 0 ? 1 : -1, inset = random.NextDouble();
             double a = angle + (u - .5) * span * (Math.Sin(angle) > 0 ? -1 : 1);
             double r = (radius + sign * TokcatRadialLayout.Thickness * .48 * inset) * scale;
-            double x = side * .5 + Math.Cos(a) * r, y = side * .5 + Math.Sin(a) * r;
+            double cos = Math.Cos(a), sin = Math.Sin(a);
+            double x = side * .5 + cos * r, y = side * .5 + sin * r;
             double radialFade = 1 - Ease((inset - .38) / .62), endFade = Ease(Math.Min(u, 1 - u) / .08);
             double tint = random.NextDouble();
             grains[i] = new Grain {
-                Row = input ? -1 : Array.FindIndex(radial.AccessibleItems, item => item.Key == entry.Id),
+                Row = input ? -1 : rows[sector],
                 U = u, V = sign * inset * (y > side / 2 ? 1 : -1),
-                X = x, Y = y, TangentX = -sign * Math.Sin(a), TangentY = sign * Math.Cos(a),
+                X = x, Y = y, TangentX = -sign * sin, TangentY = sign * cos,
                 Cell = cells[Math.Max(0, Math.Min(side - 1, (int)y)) * side + Math.Max(0, Math.Min(side - 1, (int)x))],
                 From = (input ? 1 : Math.Min(1, entry.Pose.Opacity)) * (.04 + .96 * radialFade * endFade),
                 To = !input && entry.Departing ? 0 : .85 - .64 * Ease((inset - .68) / .32),
@@ -110,22 +126,40 @@ internal sealed class TokcatLauncherBurst : IDisposable
         }
     }
 
+    public void ReadWheel(Bitmap image)
+    {
+        var data = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        try { Marshal.Copy(data.Scan0, wheel, 0, wheel.Length); }
+        finally { image.UnlockBits(data); }
+    }
+
+    // While the same settled slots are visible their particle seeds and
+    // dissolve map are identical. Refresh the text, caret and fog pixels.
+    public bool Matches(int width, TokcatLauncherWindow window)
+    {
+        var radial = window.Radial;
+        return width == side && radial.Scale == scale && radial.Pressure == pressure &&
+            window.Appearance.Film == palette && window.Appearance.IsLight == light &&
+            !radial.Motion.IsAnimating && settledEntries == radial.Motion.Entries;
+    }
+
     // The list stays live for editing and native selection. Use its real
     // layer opacity for arrival, so a grain never fades out twice.
     public void Render(TokcatLauncherWindow window, Point origin, Point pointer, double phase)
     {
+        if (preparation != null)
+        {
+            preparation.GetAwaiter().GetResult();
+            preparation = null;
+        }
         Rectangle list = window.Bounds;
         Rectangle bounds = Rectangle.Inflate(Rectangle.Union(new Rectangle(origin, new Size(side, side)), list),
             (int)(50 * scale), (int)(50 * scale));
         Location = bounds.Location;
-        if (Frame == null || Frame.Size != bounds.Size)
-        {
-            if (Frame != null) Frame.Dispose();
-            width = bounds.Width; height = bounds.Height;
-            Frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
-            pixels = new int[width * height];
-        }
-        else Array.Clear(pixels, 0, pixels.Length);
+        width = bounds.Width; height = bounds.Height;
+        int area = width * height;
+        if (pixels == null || pixels.Length < area) pixels = new int[area];
+        else Array.Clear(pixels, 0, area);
         double progress = Math.Min(phase, 1 - phase) * Rate;
         ListOpacity = phase > .5 ? 1 - Ease((progress - .08) / .24) : 0;
         int ox = origin.X - bounds.X, oy = origin.Y - bounds.Y;
@@ -196,9 +230,6 @@ internal sealed class TokcatLauncherBurst : IDisposable
         }
         double beacon = Ease((Math.Min(phase, 1 - phase) - .01) / .26) * (.94 + .06 * Math.Sin(phase * 21));
         Beacon(pointer.X - bounds.X, pointer.Y - bounds.Y, 29 * scale, beacon);
-        var frame = Frame.LockBits(new Rectangle(Point.Empty, Frame.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
-        try { Marshal.Copy(pixels, 0, frame.Scan0, pixels.Length); }
-        finally { Frame.UnlockBits(frame); }
     }
 
     // Composite the entire cloud in premultiplied BGRA. Small sparks are
@@ -252,6 +283,4 @@ internal sealed class TokcatLauncherBurst : IDisposable
             }
         Glow(x, y, radius * .45, glint, alpha);
     }
-
-    public void Dispose() { if (Frame != null) Frame.Dispose(); }
 }

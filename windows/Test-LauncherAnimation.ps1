@@ -148,22 +148,37 @@ try {
         Write-Output ('Native continuous-input frame interval median: '+[Math]::Round($median,2)+' ms; p95: '+[Math]::Round($p95,2)+' ms. Input update maximum: '+[Math]::Round($inputMax,2)+' ms.')
         $probe=[TokcatHandoffProbe]::new($window.Handle,$surface.Handle)
         $before=$surface.NativePresentCount
+        $burstIntervals=[Collections.Generic.List[double]]::new()
         try {
             foreach ($delay in @(720,720,160,650)) {
+                $start=[Diagnostics.Stopwatch]::GetTimestamp()
                 $window.Radial.ToggleList()
                 $clock.Restart()
                 while ($clock.ElapsedMilliseconds -lt $delay) {
                     [Windows.Forms.Application]::DoEvents()
                     Start-Sleep -Milliseconds 2
                 }
+                # Compare consecutive native frames from one transition only.
+                # Include startup/settling gaps, exclude the pauses between keys.
+                $times=@($surface.PresentationTimestamps | Where-Object {$_ -ge $start})
+                for ($i=1; $i -lt $times.Count; $i++) {
+                    $burstIntervals.Add(($times[$i]-$times[$i-1])*1000.0/[Diagnostics.Stopwatch]::Frequency)
+                }
             }
         } finally { $probe.Dispose() }
         Assert-Animation ($probe.Samples -gt 0 -and $probe.Gaps -eq 0) "The wheel and list were both hidden for $($probe.Gaps) samples."
         Assert-Animation ($surface.NativePresentCount -gt $before+20) 'The existing wheel surface must present the particle frames.'
         Assert-Animation ($window.Visible -and -not $window.Radial.IsList -and $surface.Bounds.Size -eq $window.ClientSize) 'Reversing restores wheel-sized hit bounds and the native input.'
+        $ordered=@($burstIntervals | Sort-Object)
+        $p95=$ordered[[int][Math]::Floor($ordered.Count*.95)]
+        Assert-Animation ($p95 -lt 50) "Slow particle presentation: p95 $p95 ms."
+        Write-Output ('Native particle intervals: median {0:N2} ms, p95 {1:N2} ms' -f $ordered[[int]($ordered.Count/2)],$p95)
         Write-Output "Native switches and reversal: $($probe.Samples) samples, $($probe.Gaps) blank."
     }
     $window.Hide()
+    $private=[Reflection.BindingFlags]'Instance,NonPublic'
+    Assert-Animation (-not $window.Radial.GetType().GetField('animating',$private).GetValue($window.Radial)) 'Hiding the launcher must pause the compositor clock.'
+    Assert-Animation ($null -eq $window.Radial.GetType().GetField('cachedBurst',$private).GetValue($window.Radial)) 'Closing the launcher must release the particle cloud.'
     Assert-Animation ($window.Radial.CachedSpriteCount -eq 0) 'Closing the wheel must release cached glyph paths and icons.'
     Assert-Animation (-not $window.Radial.GetType().GetField('preciseTimer',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($window.Radial)) 'Closing the wheel must release its timer-resolution request.'
     Write-Output 'Windows continuous reflow checks passed.'

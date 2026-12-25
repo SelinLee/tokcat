@@ -323,7 +323,11 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
             if (index >= 0) { window.Results.SelectedIndex = index; window.SubmitRadial(); }
             else if (OverInput(LocalPoint(surface.PointToScreen(e.Location)))) window.Results.SelectedIndex = TokcatRadialLayout.InputIndex;
         };
-        timer = new System.Threading.Timer(delegate { QueueFrame(); }, null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+        timer = new System.Threading.Timer(delegate {
+            // Only take over from the compositor if refresh signals stall.
+            if (!animating || Stopwatch.GetTimestamp() - System.Threading.Interlocked.Read(ref lastRefresh) > Stopwatch.Frequency / 25)
+                QueueFrame();
+        }, null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
         window.VisibleChanged += delegate { if (!window.Visible) Stop(); };
         // The fog carries only an overall color, so moving a settled wheel is
         // a compositor translation, independent of sampling or rasterization.
@@ -373,6 +377,49 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
         if (window.Visible && !window.IsPreview) QueueFrame();
         if (window.IsPreview && FrameChanged != null) FrameChanged(this, EventArgs.Empty);
     }
+    // The Framework timer can round a 7 ms interval up to a 15.6 ms tick.
+    // Wait for the compositor on a separate thread so the input and mouse
+    // pumps never have to wait for v-sync. Stay on the ordinary timer at rest.
+    [DllImport("dwmapi.dll")] static extern int DwmFlush();
+    readonly System.Threading.ManualResetEvent animationReady = new System.Threading.ManualResetEvent(false);
+    System.Threading.Thread frameClock;
+    volatile bool clockClosing;
+    volatile bool animating;
+    long lastPointerMove, lastRefresh;
+    void PaceFrames(bool active)
+    {
+        if (animating == active) return;
+        animating = active;
+        if (active)
+        {
+            if (frameClock == null)
+            {
+                frameClock = new System.Threading.Thread(WaitForRefresh) { IsBackground = true, Name = "tokcat animation clock" };
+                frameClock.Start();
+            }
+            animationReady.Set();
+        }
+        else animationReady.Reset();
+        if (filtering) timer.Change(active ? 50 : 15, active ? 50 : 15);
+    }
+    void WaitForRefresh()
+    {
+        try
+        {
+            while (animationReady.WaitOne() && !clockClosing)
+            {
+                long start = Stopwatch.GetTimestamp();
+                if (DwmFlush() != 0 || Stopwatch.GetTimestamp() - start < Stopwatch.Frequency / 500)
+                    System.Threading.Thread.Sleep(7);
+                if (!clockClosing && animating)
+                {
+                    System.Threading.Interlocked.Exchange(ref lastRefresh, Stopwatch.GetTimestamp());
+                    QueueFrame();
+                }
+            }
+        }
+        finally { animationReady.Dispose(); }
+    }
     public void Present()
     {
         if (!Active || window.IsPreview) return;
@@ -382,8 +429,8 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
         surface.SetFollowing(!IsList && Following);
         if (!preciseTimer) preciseTimer = timeBeginPeriod(1) == 0;
         System.Threading.Interlocked.Exchange(ref frameWindow, window.Handle);
-        // Stay below the legacy ~15.6 ms timer tick. A native posted message
-        // yields to queued keyboard input even when a frame takes too long.
+        // The idle timer handles the first input and starts the compositor
+        // clock only when a frame needs continuous animation.
         timer.Change(15, 15); dirty = true; Tick();
         ShowDictionary();
     }
@@ -552,6 +599,11 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
         if (!control && Aiming) { ReleaseAim(); if (!window.Visible) return; ignoreControl = false; }
         if (!control) ignoreControl = false;
         Point pointer = Cursor.Position;
+        long now = Stopwatch.GetTimestamp();
+        if (pointer != previousPointer) lastPointerMove = now;
+        bool moving = now - lastPointerMove < Stopwatch.Frequency / 8;
+        PaceFrames(SwitchingLayout || Motion.IsAnimating || historyRoll.IsRunning ||
+            (moving && (IsList || Aiming)));
         if (IsList)
         {
             TickList(pointer, control);
@@ -613,6 +665,11 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
                 Following && window.Query.DisplayText.Length == 0);
             renderedIconRevision = revision; dirty = revision != System.Threading.Volatile.Read(ref iconRevision); ShowDictionary();
             LastRenderMilliseconds = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+            // Prepare once after reflow settles, off the editor thread. Only
+            // the actual transition reads the current text and selection.
+            if (!Motion.IsAnimating && !Aiming && Pressure == 0 &&
+                (cachedBurst == null || !cachedBurst.Matches(size.Width, window)) && !TokcatRadialMotion.ReducedMotion)
+                cachedBurst = new TokcatLauncherBurst(size.Width, window);
         }
         finally { rendering = false; }
     }
@@ -621,10 +678,12 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
     {
         EndHistoryRoll();
         System.Threading.Interlocked.Exchange(ref frameWindow, IntPtr.Zero);
+        PaceFrames(false);
         if (!disposed) timer.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
         CancelAim(); Motion.Finish(); surface.Hide(); dictionaryWindow.Hide();
         listOverride = null; listPin = null; measuredQuery = null; Pressure = 0;
         if (IsList || SwitchingLayout) FinishLayout(false);
+        cachedBurst = null;
         if (preciseTimer) { timeEndPeriod(1); preciseTimer = false; }
         if (contentLayer != null) { contentLayer.Dispose(); contentLayer = null; }
         if (presentation != null) { presentation.Dispose(); presentation = null; }
@@ -1238,7 +1297,10 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
     public void Dispose()
     {
         if (disposed) return;
-        Stop(); disposed = true; overlay.Dispose(); timer.Dispose(); surface.Dispose(); dictionaryWindow.Dispose();
+        Stop(); disposed = true;
+        clockClosing = true;
+        if (frameClock != null) animationReady.Set(); else animationReady.Dispose();
+        overlay.Dispose(); timer.Dispose(); surface.Dispose(); dictionaryWindow.Dispose();
     }
 }
 
@@ -1410,7 +1472,11 @@ sealed class TokcatRadialSurface : Form
         }
         base.WndProc(ref message);
     }
-    protected override void Dispose(bool disposing) { if (disposing) { ConfigurePointer(false); fallback.Dispose(); } base.Dispose(disposing); }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { ConfigurePointer(false); fallback.Dispose(); ReleasePixels(); }
+        base.Dispose(disposing);
+    }
     protected override AccessibleObject CreateAccessibilityInstance() { return new WheelAccessibility(this); }
     sealed class WheelAccessibility : ControlAccessibleObject
     {
@@ -1457,6 +1523,47 @@ sealed class TokcatRadialSurface : Form
             }
         }
         public override void DoDefaultAction() { radial.PerformAccessibleItem(id); }
+    }
+    // The presentation thread owns a top-down 32-bit DIB. Reuse the bitmap
+    // and DC across frames rather than allocating and converting an HBITMAP
+    // on every refresh. The one-off aim overlay uses its own Update path.
+    [StructLayout(LayoutKind.Sequential)]
+    struct BitmapHeader
+    {
+        public int Size, Width, Height;
+        public ushort Planes, Depth;
+        public int Compression, Bytes, XResolution, YResolution, Colors, Important;
+    }
+    [DllImport("gdi32.dll", SetLastError = true)]
+    static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapHeader header, uint usage, out IntPtr bits, IntPtr section, uint offset);
+    IntPtr pixelDC, dib, previousBitmap, bits;
+    Size pixelSize;
+    public void ReleasePixels()
+    {
+        if (previousBitmap != IntPtr.Zero) SelectObject(pixelDC, previousBitmap);
+        if (dib != IntPtr.Zero) DeleteObject(dib);
+        if (pixelDC != IntPtr.Zero) DeleteDC(pixelDC);
+        previousBitmap = dib = pixelDC = bits = IntPtr.Zero; pixelSize = Size.Empty;
+    }
+    public void PresentPixels(int[] pixels, Size size, Point point)
+    {
+        if (size != pixelSize)
+        {
+            ReleasePixels();
+            var header = new BitmapHeader { Size = Marshal.SizeOf(typeof(BitmapHeader)), Width = size.Width,
+                Height = -size.Height, Planes = 1, Depth = 32 };
+            pixelDC = CreateCompatibleDC(IntPtr.Zero);
+            dib = CreateDIBSection(pixelDC, ref header, 0, out bits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero || bits == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
+            previousBitmap = SelectObject(pixelDC, dib);
+            pixelSize = size;
+        }
+        Marshal.Copy(pixels, 0, bits, size.Width * size.Height);
+        Point origin = Point.Empty;
+        var blend = new Blend { Alpha = 255, Format = 1 };
+        if (!UpdateLayeredWindow(Handle, IntPtr.Zero, ref point, ref size, pixelDC, ref origin, 0, ref blend, 2))
+            throw new System.ComponentModel.Win32Exception();
+        if (!Visible) { Show(); SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0010 | 0x0001 | 0x0002); }
     }
     public void MoveTo(Point point) { if (Visible) SetWindowPos(Handle, IntPtr.Zero, point.X, point.Y, 0, 0, 0x0010 | 0x0001 | 0x0004 | 0x0200 | 0x0400); }
     public void HideOverlay()

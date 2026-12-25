@@ -30,6 +30,27 @@ public sealed partial class TokcatLauncherWindow
         };
     }
 
+    // Keep the edit handle and its selection live, but avoid a cascading
+    // layout and layered repaint for each child while the host is invisible.
+    internal void ArrangeRadialControls(bool list)
+    {
+        bool redraw = Visible;
+        SuspendLayout(); input.SuspendLayout();
+        if (redraw) SendMessage(Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW
+        try
+        {
+            SetListControls(list);
+            if (list) FitRadialList(Cursor.Position, true);
+            else LayoutRadialEditor();
+        }
+        finally
+        {
+            input.ResumeLayout(false); ResumeLayout(false);
+            if (redraw) SendMessage(Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
+        }
+        Invalidate(true);
+    }
+
     void RestoreListControls()
     {
         wheelButton.Visible = false;
@@ -93,6 +114,7 @@ public sealed partial class TokcatLauncherWindow
         int x = Math.Max(area.Left, Math.Min(pointer.X - width / 2, area.Right - width));
         int y = pointer.Y + gap;
         if (input.Width != width) input.Width = width;
+        Query.Width = Math.Max(1, width - Pixels(132));
         int lines = SendMessage(Query.Handle, 0x00BA, IntPtr.Zero, IntPtr.Zero).ToInt32(); // EM_GETLINECOUNT
         // The native EDIT line pitch includes font fallback and can exceed
         // Font.Height (notably with CJK characters). Measure actual line starts.
@@ -122,6 +144,11 @@ public sealed partial class TokcatLauncherWindow
         int height = fixedHeight + rows * row + body;
         y = Math.Max(area.Top, Math.Min(y, area.Bottom - height));
         bool resized = Width != width || Height != height;
+        if (!resized && !revealSelection)
+        {
+            Location = new Point(x, y);
+            return;
+        }
         Bounds = new Rectangle(x, y, width, height);
         input.SetBounds(0, 0, width, inputHeight);
         PositionListEditor();
@@ -171,7 +198,7 @@ public sealed partial class TokcatLauncherRadial
     // Form.TopMost activates the window when creating its handle on this thread.
     // Instead, the overlay is raised with SWP_NOACTIVATE when presented.
     readonly TokcatRadialSurface overlay = new TokcatRadialSurface { TopMost = false };
-    TokcatLauncherBurst burst;
+    TokcatLauncherBurst burst, cachedBurst;
     Point? frozenWheel;
     public int ParticleCount { get { return burst == null ? 0 : burst.Count; } }
 
@@ -251,13 +278,16 @@ public sealed partial class TokcatLauncherRadial
             Scale = WheelScale();
         }
         int side = (int)Math.Ceiling(Motion.Extent * 2 * Scale);
+        if (cachedBurst == null || !cachedBurst.Matches(side, window))
+            cachedBurst = new TokcatLauncherBurst(side, window);
+        burst = cachedBurst;
         using (var snapshot = new Bitmap(side, side, PixelFormat.Format32bppPArgb))
         {
             RenderInto(snapshot);
-            burst = new TokcatLauncherBurst(snapshot, window);
+            burst.ReadWheel(snapshot);
         }
         ListProgress = IsList ? 1 : 0;
-        transition.Restart();
+        transition.Restart(); PaceFrames(true);
         if (!IsList)
         {
             window.Opacity = 0;
@@ -276,23 +306,20 @@ public sealed partial class TokcatLauncherRadial
         {
             surface.SetFollowing(false);
             dictionaryWindow.Hide();
-            window.SetListControls(true);
-            window.FitRadialList(Cursor.Position, true);
         }
         else
         {
-            window.SetListControls(false);
             Following = true;
-            Motion.Finish(); ResizeCanvas(); window.LayoutRadialEditor();
+            Motion.Finish(); ResizeCanvas();
         }
-        window.Invalidate(true);
+        window.ArrangeRadialControls(list);
         dirty = true;
     }
 
     void FinishLayout(bool list)
     {
         transition.Reset();
-        if (burst != null) { burst.Dispose(); burst = null; }
+        burst = null;
         ListProgress = list ? 1 : 0;
         if (Active && IsList != list)
         {
@@ -328,8 +355,10 @@ public sealed partial class TokcatLauncherRadial
         double dt = Math.Min(1.0 / 30, transition.Elapsed.TotalSeconds) * (60.0 / 32);
         transition.Restart();
         ListProgress = Math.Max(0, Math.Min(1, ListProgress + (destinationList ? dt : -dt)));
+        // Show the exact wheel endpoint before fitting the hidden controls.
+        // It remains visible until the interactive surface takes over.
+        if (ListProgress < 1) DrawTransition(pointer);
         if (ListProgress == (destinationList ? 1 : 0)) FinishLayout(destinationList);
-        else DrawTransition(pointer);
     }
 
     static void Spark(Graphics g, float x, float y, float radius, Color color)
@@ -353,7 +382,7 @@ public sealed partial class TokcatLauncherRadial
             Math.Max(area.Left, Math.Min(pointer.X - side / 2, area.Right - side)),
             Math.Max(area.Top, Math.Min(pointer.Y - side / 2, area.Bottom - side)));
         burst.Render(window, location, pointer, ListProgress);
-        surface.PresentTransition(burst.Frame, burst.Location);
+        surface.PresentTransition(burst.Pixels, burst.Size, burst.Location);
         if (window.Opacity != burst.ListOpacity) window.Opacity = burst.ListOpacity;
     }
 
