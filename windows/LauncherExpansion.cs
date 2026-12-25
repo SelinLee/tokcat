@@ -275,7 +275,7 @@ public sealed partial class TokcatLauncherRadial
         if (list)
         {
             surface.SetFollowing(false);
-            surface.Hide(); dictionaryWindow.Hide();
+            dictionaryWindow.Hide();
             window.SetListControls(true);
             window.FitRadialList(Cursor.Position, true);
         }
@@ -291,12 +291,20 @@ public sealed partial class TokcatLauncherRadial
 
     void FinishLayout(bool list)
     {
-        transition.Reset(); overlay.HideOverlay();
+        transition.Reset();
         if (burst != null) { burst.Dispose(); burst = null; }
         ListProgress = list ? 1 : 0;
-        if (Active) SetList(list);
-        else IsList = false;
+        if (Active && IsList != list)
+        {
+            // Paint the new child-control layout before exposing the host.
+            // Otherwise the previous list can flash at the wheel's size.
+            if (window.Visible) window.Opacity = 0;
+            SetList(list);
+            if (window.Visible) window.Refresh();
+        }
+        if (!Active) IsList = false;
         window.Opacity = 1;
+        if (list) surface.Hide();
     }
 
     void PinList(bool pin)
@@ -311,9 +319,13 @@ public sealed partial class TokcatLauncherRadial
         if (!control) PinList(false);
         if (!listPin.HasValue && pointer != previousPointer) window.FitRadialList(pointer, false);
         previousPointer = pointer;
-        if (window.Appearance.PollRadialBackground()) window.RefreshListSurface();
-        if (!SwitchingLayout) return;
-        double dt = transition.Elapsed.TotalSeconds * (60.0 / 32);
+        if (!SwitchingLayout)
+        {
+            if (window.Appearance.PollRadialBackground()) window.RefreshListSurface();
+            return;
+        }
+        // Keep the palette fixed in flight and limit jumps after a slow paint.
+        double dt = Math.Min(1.0 / 30, transition.Elapsed.TotalSeconds) * (60.0 / 32);
         transition.Restart();
         ListProgress = Math.Max(0, Math.Min(1, ListProgress + (destinationList ? dt : -dt)));
         if (ListProgress == (destinationList ? 1 : 0)) FinishLayout(destinationList);
@@ -341,9 +353,8 @@ public sealed partial class TokcatLauncherRadial
             Math.Max(area.Left, Math.Min(pointer.X - side / 2, area.Right - side)),
             Math.Max(area.Top, Math.Min(pointer.Y - side / 2, area.Bottom - side)));
         burst.Render(window, location, pointer, ListProgress);
-        window.Opacity = burst.ListOpacity;
-        overlay.SetClickThrough(true);
-        overlay.Update(burst.Frame, burst.Location, window.Handle);
+        surface.PresentTransition(burst.Frame, burst.Location);
+        if (window.Opacity != burst.ListOpacity) window.Opacity = burst.ListOpacity;
     }
 
     void DrawPressure(Graphics g)

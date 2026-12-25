@@ -34,7 +34,7 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
     volatile bool following = true, disposed;
     bool shownRequested;
     int moveQueued, presentQueued, generation, pendingGeneration;
-    bool pendingClickThrough;
+    bool pendingClickThrough, pendingTransition;
     long pointerSentAt, lastMoveLatency;
     int nativeMoves;
     int nativePresents;
@@ -149,6 +149,14 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
     public void Update(Bitmap image, Point point, IntPtr launcher)
     { Update(image, point, launcher, new HitRegion[0], 1, image.Width / 2.0); }
     public void Update(Bitmap image, Point point, IntPtr launcher, HitRegion[] regions, float scale, double extent, bool clickThrough = false)
+    { QueueBitmap(image, point, regions, scale, extent, clickThrough, false); }
+
+    // A burst replaces the wheel on its existing layered HWND. Keep the
+    // previous pixels onscreen until UpdateLayeredWindow has the next frame.
+    internal void PresentTransition(Bitmap image, Point point)
+    { QueueBitmap(image, point, new HitRegion[0], 1, 0, true, true); }
+
+    void QueueBitmap(Bitmap image, Point point, HitRegion[] regions, float scale, double extent, bool clickThrough, bool transition)
     {
         EnsureStarted();
         var copy = (Bitmap)image.Clone();
@@ -159,7 +167,7 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
             pendingImage = copy; pendingOrigin = point; pendingGeneration = generation;
             shownRequested = true;
             pendingRegions = regions; pendingScale = scale; pendingExtent = extent;
-            pendingClickThrough = clickThrough;
+            pendingClickThrough = clickThrough; pendingTransition = transition;
         }
         if (Interlocked.Exchange(ref presentQueued, 1) == 0) PostMessage(handle, PresentMessage, IntPtr.Zero, IntPtr.Zero);
     }
@@ -167,23 +175,30 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
     {
         Interlocked.Exchange(ref presentQueued, 0);
         Bitmap image; Point origin; int version; HitRegion[] regions; float scale; double extent;
-        bool clickThrough;
-        lock (gate) { image = pendingImage; pendingImage = null; origin = pendingOrigin; version = pendingGeneration; regions = pendingRegions; scale = pendingScale; extent = pendingExtent; clickThrough = pendingClickThrough; }
+        bool clickThrough, transition;
+        lock (gate)
+        {
+            image = pendingImage; pendingImage = null; origin = pendingOrigin; version = pendingGeneration;
+            regions = pendingRegions; scale = pendingScale; extent = pendingExtent;
+            clickThrough = pendingClickThrough; transition = pendingTransition;
+        }
         if (image == null) return;
         using (image)
         {
             lock (gate) if (disposed || version != generation) return;
             // GetCursorPos is read on this independent thread, never from a
             // dashboard timer that may be hundreds of milliseconds behind.
-            if (following) origin = Place(Cursor.Position, image.Size);
-            native.SetClickThrough(clickThrough && following);
+            if (following && !transition) origin = Place(Cursor.Position, image.Size);
+            native.SetClickThrough(transition || (clickThrough && following));
             native.Update(image, origin, IntPtr.Zero);
             long presentedAt = Stopwatch.GetTimestamp();
             Interlocked.Exchange(ref lastPresentTimestamp, presentedAt); Interlocked.Increment(ref nativePresents);
             lock (gate) { presentationTimes.Enqueue(presentedAt); while (presentationTimes.Count > 256) presentationTimes.Dequeue(); }
             displayedRegions = regions; displayedScale = scale; displayedExtent = extent;
-            lock (gate) bounds = new Rectangle(origin, image.Size);
-            native.ConfigurePointer(following);
+            // The larger transition canvas must never be mistaken for the
+            // wheel's origin by pointer tracking or editor synchronization.
+            lock (gate) bounds = transition || version != generation ? Rectangle.Empty : new Rectangle(origin, image.Size);
+            native.ConfigurePointer(following && !transition);
         }
     }
     string HitTest(Point point)
@@ -199,8 +214,14 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
         native.ConfigurePointer(following);
         if (!following && native.Visible)
         {
-            Point origin; lock (gate) origin = pendingOrigin;
-            native.MoveTo(origin); lock (gate) bounds = new Rectangle(origin, bounds.Size);
+            Point origin;
+            lock (gate)
+            {
+                if (!shownRequested || pendingTransition || bounds.IsEmpty) return;
+                origin = pendingOrigin;
+            }
+            native.MoveTo(origin);
+            lock (gate) if (shownRequested && !bounds.IsEmpty) bounds = new Rectangle(origin, bounds.Size);
         }
     }
     public void Hide()
@@ -212,7 +233,12 @@ public sealed class TokcatLauncherPointerFollower : IDisposable
         }
         if (handle != IntPtr.Zero) PostMessage(handle, HideMessage, IntPtr.Zero, IntPtr.Zero);
     }
-    internal void HideOnNativeThread() { native.ConfigurePointer(false); native.Hide(); }
+    internal void HideOnNativeThread()
+    {
+        // A rapid reversal may have queued a new frame before this old hide.
+        lock (gate) if (shownRequested) return;
+        native.ConfigurePointer(false); native.Hide();
+    }
     public void Dispose()
     {
         lock (gate)

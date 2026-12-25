@@ -403,7 +403,8 @@ public sealed partial class TokcatLauncherWindow : Form
     public void SetResults(IEnumerable<TokcatLauncherResult> results, string hint)
     {
         activeDefinition = null; RadialError = false;
-        dictionaryPanel.Visible = false; Results.Visible = !Appearance.IsRadial;
+        dictionaryPanel.Visible = false;
+        if (!Radial.IsList) Results.Visible = !Appearance.IsRadial;
         var selected = Results.SelectedItem as TokcatLauncherResult;
         string selectedKey = displayedQuery == Query.DisplayText && selected != null ? selected.Key : null;
         displayedQuery = Query.DisplayText;

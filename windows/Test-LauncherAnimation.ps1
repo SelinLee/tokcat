@@ -26,6 +26,34 @@ function Measure-SettleChange($before,$after) {
     }
     return 100.0*$changed/[Math]::Max(1,$samples)
 }
+# Sample independently of the UI thread: a gap between hiding the wheel
+# and preparing the first burst occurs inside a single ToggleList call.
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+public sealed class TokcatHandoffProbe : IDisposable {
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr handle);
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr handle, out uint key, out byte alpha, out uint flags);
+    readonly Thread sampler;
+    volatile bool done;
+    public int Samples, Gaps;
+    public TokcatHandoffProbe(IntPtr host, IntPtr wheel) {
+        sampler = new Thread(delegate() {
+            while (!done) {
+                uint key, flags; byte opacity;
+                if (!IsWindowVisible(wheel) && GetLayeredWindowAttributes(host, out key, out opacity, out flags)
+                    && (flags & 2) != 0 && opacity == 0 && !IsWindowVisible(wheel)) Gaps++;
+                Samples++;
+                Thread.Sleep(1);
+            }
+        });
+        sampler.IsBackground = true;
+        sampler.Start();
+    }
+    public void Dispose() { done = true; sampler.Join(); }
+}
+"@
 $palette=[Drawing.Color[]]@([Drawing.Color]::Black,[Drawing.Color]::FromArgb(32,35,40),[Drawing.Color]::White,[Drawing.Color]::Silver,[Drawing.Color]::DarkCyan)
 $window=[TokcatLauncherWindow]::new($palette);$window.IsPreview=$true
 try {
@@ -118,6 +146,22 @@ try {
         $inputMax=($inputTimes | Measure-Object -Maximum).Maximum
         Assert-Animation ($inputMax -lt 35) 'Typing must update the current results without waiting for the animation.'
         Write-Output ('Native continuous-input frame interval median: '+[Math]::Round($median,2)+' ms; p95: '+[Math]::Round($p95,2)+' ms. Input update maximum: '+[Math]::Round($inputMax,2)+' ms.')
+        $probe=[TokcatHandoffProbe]::new($window.Handle,$surface.Handle)
+        $before=$surface.NativePresentCount
+        try {
+            foreach ($delay in @(720,720,160,650)) {
+                $window.Radial.ToggleList()
+                $clock.Restart()
+                while ($clock.ElapsedMilliseconds -lt $delay) {
+                    [Windows.Forms.Application]::DoEvents()
+                    Start-Sleep -Milliseconds 2
+                }
+            }
+        } finally { $probe.Dispose() }
+        Assert-Animation ($probe.Samples -gt 0 -and $probe.Gaps -eq 0) "The wheel and list were both hidden for $($probe.Gaps) samples."
+        Assert-Animation ($surface.NativePresentCount -gt $before+20) 'The existing wheel surface must present the particle frames.'
+        Assert-Animation ($window.Visible -and -not $window.Radial.IsList -and $surface.Bounds.Size -eq $window.ClientSize) 'Reversing restores wheel-sized hit bounds and the native input.'
+        Write-Output "Native switches and reversal: $($probe.Samples) samples, $($probe.Gaps) blank."
     }
     $window.Hide()
     Assert-Animation ($window.Radial.CachedSpriteCount -eq 0) 'Closing the wheel must release cached glyph paths and icons.'
