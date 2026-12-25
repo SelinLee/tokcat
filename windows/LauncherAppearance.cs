@@ -614,6 +614,9 @@ public sealed class TokcatLauncherTextBox : TextBox
     {
         EndCandidateComposition();
         base.OnTextChanged(e);
+        // EDIT draws incrementally in transparent mode. Erased glyphs and
+        // selection highlights need the pattern brush behind them repainted.
+        if (backgroundBrush != IntPtr.Zero && Visible) Invalidate();
     }
 
     protected override void OnLostFocus(EventArgs e)

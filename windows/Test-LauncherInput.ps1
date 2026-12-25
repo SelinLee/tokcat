@@ -116,6 +116,29 @@ try {
             $keyboardWindow.IsPreview=$false
             [void][TokcatImeInputTest]::SendMessage($keyboardWindow.Query.Handle,0x0102,[IntPtr]120,[IntPtr]::Zero)
             Assert-Input ($keyEvents.Characters -eq 1 -and $keyboardWindow.Query.Text.Contains('x')) 'Ordinary character input must still reach the editor.'
+            if ($skin -eq 'radial') {
+                # A transparent EDIT can return the correct Text while deleted
+                # glyphs remain on the screen. Require a local repaint as well.
+                $editor=$keyboardWindow.Query
+                $editor.Text='中文abc'
+                $keyboardWindow.Radial.ToggleList()
+                $editor.Select($editor.TextLength,0)
+                $keyboardWindow.Refresh()
+                $repaints=@{Editor=0;Window=0}
+                $editor.add_Invalidated({ $repaints.Editor++ }.GetNewClosure())
+                $keyboardWindow.add_Invalidated({ $repaints.Window++ }.GetNewClosure())
+                foreach ($expected in @('中文ab','中文a','中文','中')) {
+                    $repaints.Editor=0
+                    [void][TokcatImeInputTest]::SendMessage($editor.Handle,0x0102,[IntPtr]8,[IntPtr]1)
+                    $editor.Update()
+                    Assert-Input ($editor.Text -eq $expected -and $repaints.Editor -gt 0) 'Backspace must remove and repaint each character in the expanded editor.'
+                }
+                $editor.SelectedText='文abc'
+                $editor.Select(1,3)
+                $repaints.Editor=0
+                [void][TokcatImeInputTest]::SendMessage($editor.Handle,0x0100,[IntPtr]46,[IntPtr]0x01530001)
+                Assert-Input ($editor.Text -eq '中c' -and $repaints.Editor -gt 0 -and $repaints.Window -eq 0) 'Deleting a selection clears the editor without invalidating the whole list.'
+            }
         } finally { $keyboardWindow.Dispose() }
     }
     Write-Output 'Native Enter, keypad Enter, Ctrl+Enter and IME routing passed for all three skins.'
