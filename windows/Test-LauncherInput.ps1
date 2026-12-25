@@ -252,6 +252,36 @@ try {
     [void][TokcatImeInputTest]::SendMessage($editor.Handle,0x010E,[IntPtr]::Zero,[IntPtr]::Zero)
     Assert-Input (-not $editor.Composing -and $window.Results.Items.Count -eq 0) 'Cancelling IME input must restore the committed-query results.'
 
+    # Long readings expand before the IME commits anything. A partial
+    # commit may temporarily clear the preedit while keeping the IME active.
+    $handle=$editor.Handle
+    $reading='zhegeshiyigeceshizifuchuankankan'*6
+    $preview=$window.GetType().GetField('placeholder',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($window)
+    [void][TokcatImeInputTest]::SendMessage($handle,0x010D,[IntPtr]::Zero,[IntPtr]::Zero)
+    [void]$previewMethod.Invoke($editor,[object[]]@($reading,$reading.Length))
+    Pump-Input 720
+    Assert-Input ($window.Radial.IsList -and $preview.Visible -and $editor.Focused -and $editor.TextLength -eq 0 -and $editor.DisplayText -eq $reading) 'Long preedit should expand into the list without committing or replacing the native editor.'
+    Assert-Input ($editor.Height -ge $editor.Font.Height*3 -and $editor.Height -lt $editor.Font.Height*5) 'Wrapped preedit should stay within four lines.'
+    $enter=[Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Enter)
+    [void]$keydown.Invoke($window,[object[]]@($editor,$enter))
+    Assert-Input (-not $enter.Handled -and $window.Visible -and $editor.Composing) 'Enter in the expanded list belongs to the IME.'
+    [void]$previewMethod.Invoke($editor,[object[]]@('',0))
+    Assert-Input ($window.Radial.IsList -and -not $window.Radial.SwitchingLayout) 'A transient empty reading should not collapse the list mid-commit.'
+    $editor.SelectedText='长段落的中文输入测试输入还没有结束'
+    [void]$previewMethod.Invoke($editor,[object[]]@('yige',4))
+    Assert-Input ($editor.DisplayText.Contains('yige') -and $window.Results.Items.Count -gt 0) 'Partial commits with a long mixed-script reading remain searchable.'
+    [void][TokcatImeInputTest]::SendMessage($handle,0x010E,[IntPtr]::Zero,[IntPtr]::Zero)
+    Assert-Input ($window.Radial.IsList -and -not $preview.Visible -and $editor.Handle -eq $handle -and $editor.Text -eq '长段落的中文输入测试输入还没有结束') 'Commit must restore the native editor and drop the provisional spelling.'
+    $editor.Clear(); Pump-Input 720
+    [void][TokcatImeInputTest]::SendMessage($handle,0x0282,[IntPtr]5,[IntPtr]1)
+    foreach($letter in 'ZHEGESHIYIGECESHIZIFUCHUAN'.ToCharArray()) {
+        [void][TokcatImeInputTest]::SendMessage($handle,0x0101,[IntPtr][int]$letter,[IntPtr]::Zero)
+    }
+    Assert-Input ($window.Radial.IsList -and $editor.Composing -and $editor.TextLength -eq 0) 'Candidate-only input should also expand during preedit.'
+    [void][TokcatImeInputTest]::SendMessage($handle,0x0282,[IntPtr]4,[IntPtr]1)
+    Pump-Input 720
+    Assert-Input (-not $window.Radial.IsList -and -not $editor.Composing -and $editor.TextLength -eq 0 -and $editor.Focused) 'Cancelling uncommitted input restores the empty wheel and focus.'
+
     $editor.Text='Visual old';$editor.Select(7,3)
     Assert-Input ([TokcatRadialMotion]::ReducedMotion -or $window.Radial.Motion.IsAnimating) 'Committed typing must retain the reflow animation.'
     [void][TokcatImeInputTest]::SendMessage($editor.Handle,0x010D,[IntPtr]::Zero,[IntPtr]::Zero)

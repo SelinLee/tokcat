@@ -441,9 +441,17 @@ public static class TokcatLauncherResolver
         if (!Uri.TryCreate(explicitScheme ? input : "https://" + input, UriKind.Absolute, out url) ||
             (url.Scheme != "https" && url.Scheme != "http") || string.IsNullOrEmpty(url.Host) || !string.IsNullOrEmpty(url.UserInfo)) return null;
         string originalHost = input.Split('/', '?', '#')[0].Split(':')[0];
-        bool ipv4 = Regex.IsMatch(originalHost, @"^\d{1,3}(?:\.\d{1,3}){3}$") && originalHost.Split('.').All(p => int.Parse(p) <= 255);
-        if (!explicitScheme && url.Host != "localhost" && !ipv4 &&
-            !Regex.IsMatch(url.IdnHost, @"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$", RegexOptions.IgnoreCase)) return null;
+        bool ipv4 = Regex.IsMatch(originalHost, @"^[0-9]{1,3}(?:\.[0-9]{1,3}){3}$") && originalHost.Split('.').All(p => int.Parse(p) <= 255);
+        if (!explicitScheme && url.Host != "localhost" && !ipv4)
+        {
+            // TryCreate defers IDN conversion. A long mixed-script query
+            // can be a valid URI string but an invalid DNS label.
+            if (url.Host.IndexOfAny(new[] { '.', '。', '．', '｡' }) < 0) return null;
+            string host;
+            try { host = url.IdnHost; }
+            catch (UriFormatException) { return null; }
+            if (!Regex.IsMatch(host, @"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$", RegexOptions.IgnoreCase)) return null;
+        }
         return url;
     }
 

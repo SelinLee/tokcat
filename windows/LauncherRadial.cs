@@ -334,7 +334,15 @@ public sealed partial class TokcatLauncherRadial : IDisposable, IMessageFilter
         window.LocationChanged += delegate { if (Active && !IsList && window.Visible && !window.IsPreview) surface.MoveTo(window.Location); };
         window.Results.SelectedIndexChanged += delegate { accessibleSelected = window.Results.SelectedIndex; dirty = true; };
         window.Query.TextChanged += delegate { CancelAim(); dirty = true; };
-        window.Query.CompositionChanged += delegate { CancelAim(); if (Active && !window.Query.Composing) UpdateExpansion(); dirty = true; };
+        window.Query.CompositionChanged += delegate
+        {
+            CancelAim(); dirty = true;
+            if (!Active || window.Query.Composing) return;
+            // Committing the reading verbatim need not change search results,
+            // but the native editor must take back wrapping and caret scrolling.
+            UpdateExpansion();
+            if (IsList) window.FitRadialList(listPin ?? Cursor.Position, true);
+        };
         icons.Changed += delegate { System.Threading.Interlocked.Increment(ref iconRevision); dirty = true; };
         dictionaryWindow.Initialize(readingText, window);
         dictionaryWindow.AccessibleName = "词典释义"; readingText.AccessibleName = "词典释义，可滚动阅读";

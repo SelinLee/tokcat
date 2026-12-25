@@ -56,6 +56,12 @@ try {
     foreach($text in @('1.2','0.1+0.2','2^3','example..com','javascript:alert(1)','file:///C:/test','https://user:pass@example.com','http://example.com:99999')) {
         Assert-Launcher ($null -eq [TokcatLauncherResolver]::HttpUrl($text,$true)) ('Invalid bare website '+$text)
     }
+    $mixed='长段落的中文输入测试输入还没有结束yige'
+    foreach($query in @($mixed,($mixed+'.cn'))) {
+        Assert-Launcher ($null -eq [TokcatLauncherResolver]::HttpUrl($query,$true)) 'An invalid IDN label must fall back to search without throwing.'
+    }
+    Assert-Launcher ($null -eq [TokcatLauncherResolver]::HttpUrl('１.２.３.４',$true)) 'Full-width digits from an IME must not be parsed as IPv4 octets.'
+    Assert-Launcher ($null -ne [TokcatLauncherResolver]::HttpUrl('例子.测试',$true)) 'Valid internationalized domains remain available.'
     Assert-Launcher ([TokcatLauncherResolver]::HttpUrl('example.com',$true).AbsoluteUri -eq 'https://example.com/') 'Bare domains open using HTTPS.'
     $settings=New-Object TokcatLauncherSettings
     Assert-Launcher ([TokcatLauncherResolver]::Website('baidu 中文 & 计算',$settings.Websites).AbsoluteUri -eq 'https://www.baidu.com/s?wd=%E4%B8%AD%E6%96%87%20%26%20%E8%AE%A1%E7%AE%97') 'Search text must be URL encoded.'

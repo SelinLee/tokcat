@@ -526,9 +526,10 @@ public sealed class TokcatLauncherTextBox : TextBox
     {
         get
         {
-            if (!Composing || string.IsNullOrEmpty(CompositionText)) return Text;
-            int start = Math.Min(TextLength, CompositionStart);
-            return Text.Substring(0, start) + CompositionText + Text.Substring(Math.Min(TextLength, start + compositionSelection));
+            string committed = Text;
+            if (!Composing || string.IsNullOrEmpty(CompositionText)) return committed;
+            int start = Math.Min(committed.Length, CompositionStart);
+            return committed.Substring(0, start) + CompositionText + committed.Substring(Math.Min(committed.Length, start + compositionSelection));
         }
     }
     public event EventHandler CompositionChanged;
@@ -724,8 +725,29 @@ public sealed class TokcatLauncherTextBox : TextBox
 
 sealed class TokcatLauncherPlaceholder : Label
 {
+    // Some IMEs only expose their reading in the candidate window. Draw
+    // that reading over EDIT without committing it or moving native focus.
+    internal TokcatLauncherTextBox Preedit;
+    const TextFormatFlags Wrap = TextFormatFlags.TextBoxControl | TextFormatFlags.WordBreak |
+        TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+    internal int PreeditHeight(int width)
+    {
+        var limit = new Size(width, int.MaxValue);
+        int line = TextRenderer.MeasureText("A", Font, limit, Wrap).Height;
+        return Math.Min(line * 4, TextRenderer.MeasureText(Preedit.DisplayText, Font, limit, Wrap).Height);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
+        if (Preedit != null)
+        {
+            string text = Preedit.DisplayText;
+            int caret = Math.Min(text.Length, Preedit.CompositionStart + Preedit.CompositionCaret);
+            int throughCaret = TextRenderer.MeasureText(text.Substring(0, caret), Font, new Size(Width, int.MaxValue), Wrap).Height;
+            int top = Math.Min(0, PreeditHeight(Width) - throughCaret);
+            TextRenderer.DrawText(e.Graphics, text, Font, new Rectangle(0, top, Width, Height - top), Preedit.ForeColor, Wrap);
+            return;
+        }
         TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
     }

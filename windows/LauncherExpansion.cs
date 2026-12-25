@@ -120,6 +120,11 @@ public sealed partial class TokcatLauncherWindow
     {
         if (input.Width != width) input.Width = width;
         Query.Width = Math.Max(1, width - Pixels(132));
+        if (placeholder.Preedit != null)
+        {
+            lines = 0;
+            return Math.Max(Pixels(54), Pixels(24) + placeholder.PreeditHeight(Query.Width));
+        }
         lines = SendMessage(Query.Handle, 0x00BA, IntPtr.Zero, IntPtr.Zero).ToInt32(); // EM_GETLINECOUNT
         // The native EDIT line pitch includes font fallback and can exceed
         // Font.Height (notably with CJK characters). Measure actual line starts.
@@ -266,14 +271,16 @@ public sealed partial class TokcatLauncherRadial
 
     void UpdateExpansion()
     {
-        string query = window.Query.Text;
+        string query = window.Query.DisplayText;
         if (measuredQuery != query)
         {
             measuredQuery = query;
-            if (query.Length == 0) listOverride = null;
+            if (query.Length == 0 && !window.Query.Composing) listOverride = null;
             fill = InputFill(query);
         }
-        if (window.Query.Composing || window.IsPreview) return;
+        // Expand on preedit overflow. During a partial commit the IME may
+        // briefly clear the reading before delivering its replacement.
+        if (window.IsPreview || (window.Query.Composing && fill <= 1)) return;
         ChangeLayout(listOverride ?? (AutoExpand && fill > 1));
     }
 

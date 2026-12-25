@@ -104,7 +104,7 @@ public sealed partial class TokcatLauncherWindow : Form
         Query.SetBounds(48, 0, 492, Query.PreferredHeight); Query.Anchor = AnchorStyles.Left | AnchorStyles.Top;
         placeholder.Text = "搜索应用、文件、算式、网站或命令"; placeholder.Font = Query.Font;
         placeholder.Cursor = Cursors.IBeam; placeholder.AccessibleName = placeholder.Text;
-        placeholder.MouseDown += delegate { Query.Focus(); Query.SelectionStart = 0; };
+        placeholder.MouseDown += delegate { Query.Focus(); if (!Query.Composing) Query.SelectionStart = 0; };
         input.Layout += delegate
         {
             if (Appearance != null && Appearance.IsRadial) { LayoutRadialEditor(); return; }
@@ -239,7 +239,14 @@ public sealed partial class TokcatLauncherWindow : Form
         if (previous != null && previous != Region) previous.Dispose();
     }
 
-    void UpdatePlaceholder() { placeholder.Visible = (Appearance == null || !Appearance.IsRadial || Radial.IsList) && Query.TextLength == 0 && !Query.Composing; }
+    void UpdatePlaceholder()
+    {
+        bool radial = Appearance != null && Appearance.IsRadial;
+        bool preedit = radial && Radial.IsList && Query.Composing && !string.IsNullOrEmpty(Query.CompositionText);
+        placeholder.Preedit = preedit ? Query : null;
+        placeholder.Visible = preedit || ((!radial || Radial.IsList) && Query.TextLength == 0 && !Query.Composing);
+        if (preedit) placeholder.Invalidate();
+    }
 
     public void LayoutRadialEditor()
     {
