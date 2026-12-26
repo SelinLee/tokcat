@@ -3,7 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: &windows_only
+      - 'windows/**'
+      - '.github/workflows/windows-monitor.yml'
+      - '.github/releases/windows-*.md'
+      - 'scripts/docs_screenshots/Preview-WindowsTaskbar.ps1'
   pull_request:
+    paths-ignore: *windows_only
 
 jobs:
   build-and-test:
