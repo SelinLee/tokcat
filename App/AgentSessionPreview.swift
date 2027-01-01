@@ -137,6 +137,7 @@ enum AgentSessionPreview {
                 // Use the same self-sizing host as a real menu window, not ImageRenderer.
                 let panelURL = directory.appendingPathComponent("menu-panel-\(count)-\(name).png")
                 try snapshotPanel(panel, to: panelURL) { view in
+                    if count == 2 { try verifyDisclosures(in: view) }
                     if !dark && count == 4 {
                         try verifyMarkAllRead(in: view, model: model, tasks: tasks, now: now)
                     }
@@ -258,10 +259,58 @@ enum AgentSessionPreview {
         }
     }
 
+    /// The mixed preview has two active tasks followed by recent results and their details.
+    private static func verifyDisclosures(in view: NSView) throws {
+        guard let window = view.window, let scroll = descendants(NSScrollView.self, in: view).first,
+              let list = descendants(MenuBarScrollContentProbe.View.self, in: view).first else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        let initialFrame = window.frame
+        let initialSize = list.bounds.size
+        let initialOffset = scroll.contentView.bounds.origin
+        func toggle(_ index: Int, x: CGFloat, expanding: Bool) throws {
+            let rows = descendants(MenuBarDisclosureProbe.View.self, in: view)
+                .map { $0.convert($0.bounds, to: nil) }.sorted { $0.midY > $1.midY }
+            guard rows.indices.contains(index), rows[index].width == initialSize.width else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+            let row = rows[index]
+            let previous = list.bounds.height
+            try click(in: window, at: NSPoint(x: row.minX + x, y: row.midY))
+            // The window and list must change together, even across the scrolling threshold.
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            guard list.bounds.width == initialSize.width, window.frame.maxY == initialFrame.maxY,
+                  expanding ? list.bounds.height > previous : list.bounds.height < previous else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+        }
+        try toggle(0, x: 34, expanding: true)    // 详情
+        try toggle(0, x: 150, expanding: false)  // blank space
+        try toggle(1, x: 305, expanding: true)   // tok/s
+        try toggle(1, x: 14, expanding: false)   // chevron
+        try toggle(2, x: 34, expanding: true)    // 最近结束
+        try toggle(3, x: 34, expanding: true)
+        try toggle(3, x: 305, expanding: false)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 80))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        guard scroll.contentView.bounds.origin != initialOffset else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        try toggle(2, x: 305, expanding: false)
+        guard scroll.contentView.bounds.origin == initialOffset else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        try toggle(2, x: 5, expanding: true)
+        try toggle(2, x: 150, expanding: false)
+        guard window.frame == initialFrame, list.bounds.size == initialSize else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        print("Disclosures: full rows toggle independently and restore the original panel geometry")
+    }
+
     /// Click only in the isolated preview window. No events are posted to the user's desktop.
-    private static func verifyMarkAllRead(in view: NSView, model: AppModel, tasks: [AgentSession], now: Date) throws {
-        guard let window = view.window else { throw CocoaError(.validationMissingMandatoryProperty) }
-        let point = NSPoint(x: view.bounds.width - 45, y: view.bounds.height - 23)
+    private static func click(in window: NSWindow, at point: NSPoint) throws {
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             guard let click = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -270,6 +319,11 @@ enum AgentSessionPreview {
             }
             window.sendEvent(click)
         }
+    }
+
+    private static func verifyMarkAllRead(in view: NSView, model: AppModel, tasks: [AgentSession], now: Date) throws {
+        guard let window = view.window else { throw CocoaError(.validationMissingMandatoryProperty) }
+        try click(in: window, at: NSPoint(x: view.bounds.width - 45, y: view.bounds.height - 23))
         let deadline = Date().addingTimeInterval(2)
         while model.liveMetrics.agentSessions.contains(where: \.unread) && Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
@@ -286,9 +340,9 @@ enum AgentSessionPreview {
         print("Mark all read: both results cleared, running and waiting cards preserved")
     }
 
-    private static func descendant<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
-        if let match = view as? T { return match }
-        return view.subviews.lazy.compactMap { descendant(type, in: $0) }.first
+    private static func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        if let match = view as? T { return [match] }
+        return view.subviews.flatMap { descendants(type, in: $0) }
     }
 
     private static func snapshotPanel<V: View>(_ content: V, to url: URL,
@@ -312,8 +366,8 @@ enum AgentSessionPreview {
         }
         hosting.layoutSubtreeIfNeeded()
         if let style = scrollerStyle {
-            guard let scroll = descendant(NSScrollView.self, in: hosting),
-                  let contentProbe = descendant(MenuBarScrollContentProbe.View.self, in: hosting) else {
+            guard let scroll = descendants(NSScrollView.self, in: hosting).first,
+                  let contentProbe = descendants(MenuBarScrollContentProbe.View.self, in: hosting).first else {
                 throw CocoaError(.validationMissingMandatoryProperty)
             }
             scroll.scrollerStyle = style
@@ -339,6 +393,12 @@ enum AgentSessionPreview {
         try check?(hosting)
     }
 
+}
+
+struct MenuBarDisclosureProbe: NSViewRepresentable {
+    final class View: NSView {}
+    func makeNSView(context: Context) -> View { View() }
+    func updateNSView(_ view: View, context: Context) {}
 }
 
 struct MenuBarScrollContentProbe: NSViewRepresentable {

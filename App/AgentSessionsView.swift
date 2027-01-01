@@ -47,6 +47,49 @@ enum SessionPresentation {
     }
 }
 
+/// Only animate the chevron. The menu window resizes immediately, so animating
+/// the list height separately would clip rows on collapse and leave a gap on open.
+struct MenuBarDisclosure<Content: View, Label: View>: View {
+    var horizontalInset: CGFloat = 0
+    @ViewBuilder var content: () -> Content
+    @ViewBuilder var label: () -> Label
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expanded = false
+    @State private var hovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 10)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: expanded)
+                        .accessibilityHidden(true)
+                    label()
+                }
+                .frame(maxWidth: .infinity, minHeight: 25, alignment: .leading)
+                .padding(.horizontal, horizontalInset)
+                .contentShape(Rectangle())
+                .background(Color.primary.opacity(hovered ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
+            #if DEBUG
+            .background(MenuBarDisclosureProbe())
+            #endif
+            if expanded {
+                content().padding(.horizontal, horizontalInset)
+            }
+        }
+    }
+}
+
 struct AgentSessionList: View {
     let sessions: [AgentSession]
     let markRead: (AgentSession) -> Void
@@ -135,7 +178,7 @@ private struct AgentSessionRow: View {
                         .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
                 }
                 details(state: state, now: now)
-                    .padding(.horizontal, 9).padding(.bottom, 9)
+                    .padding(.bottom, 5)
             }
             .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
         }
@@ -198,7 +241,7 @@ private struct AgentSessionRow: View {
     }
 
     private func details(state: AgentSessionState, now: Date) -> some View {
-        DisclosureGroup {
+        MenuBarDisclosure(horizontalInset: 9) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("最近活动：" + SessionPresentation.duration(now.timeIntervalSince(session.lastActivityAt)) + "前")
                 if let start = session.startedAt { Text("开始：\(start.formatted(date: .omitted, time: .standard))") }

@@ -28,9 +28,11 @@ struct MenuBarContentView: View {
                     AgentSessionList(sessions: active, markRead: model.markCardRead, tasks: monitor.tasks)
                 }
                 if !recent.isEmpty {
-                    DisclosureGroup("最近结束 · \(recent.count)") {
+                    MenuBarDisclosure {
                         AgentSessionList(sessions: recent, markRead: model.markCardRead, tasks: monitor.tasks)
                             .padding(.top, 6)
+                    } label: {
+                        Text("最近结束 · \(recent.count)")
                     }.font(.caption)
                 }
                 if showsAnySystemMetric { systemMetricsGrid }
@@ -405,14 +407,15 @@ struct MenuBarPanelLayout<Header: View, Content: View, Footer: View>: View {
     @ViewBuilder var header: Header
     @ViewBuilder var content: Content
     @ViewBuilder var footer: Footer
-    @State private var contentHeight: CGFloat = 240
-    // Reserve space for the overlay scroller only when the list overflows.
+    @State private var viewportHeight: CGFloat = 240
     private let maximumHeight: CGFloat = 500
-    private var scrollerGutter: CGFloat { contentHeight > maximumHeight ? 20 : 0 }
+    // Put the scroller in the panel margin so crossing the height limit
+    // doesn't reflow every task and metric card.
+    private let horizontalInset: CGFloat = 20
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            header
+            header.padding(.horizontal, horizontalInset)
             ScrollView {
                 content
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -420,20 +423,22 @@ struct MenuBarPanelLayout<Header: View, Content: View, Footer: View>: View {
                     #if DEBUG
                     .background(MenuBarScrollContentProbe())
                     #endif
-                    .padding(.trailing, scrollerGutter)
+                    .padding(.horizontal, horizontalInset)
                     .padding(.vertical, 2)
                     .background(GeometryReader { geometry in
                         Color.clear.preference(key: MenuBarContentHeightKey.self, value: geometry.size.height)
                     })
             }
-            .frame(height: min(maximumHeight, max(1, contentHeight)))
+            .frame(height: viewportHeight)
             .onPreferenceChange(MenuBarContentHeightKey.self) { height in
-                if height.isFinite && height > 0 { contentHeight = ceil(height) }
+                guard height.isFinite, height > 0 else { return }
+                let next = min(maximumHeight, ceil(height))
+                if next != viewportHeight { viewportHeight = next }
             }
-            Divider().opacity(0.55)
-            footer
+            Divider().opacity(0.55).padding(.horizontal, horizontalInset)
+            footer.padding(.horizontal, horizontalInset)
         }
-        .padding(12)
+        .padding(.vertical, 12)
         .frame(width: 380)
         .background(MenuBarWindowSizing())
     }
