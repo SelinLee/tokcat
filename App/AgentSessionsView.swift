@@ -40,6 +40,11 @@ enum SessionPresentation {
         }
     }
 
+    /// The dropdown uses static dots, so waiting needs a distinct color from running.
+    static func menuDotColor(_ state: AgentSessionState) -> Color {
+        state.isWaiting ? .orange : color(state)
+    }
+
     static func duration(_ seconds: TimeInterval) -> String {
         let total = Int(max(0, seconds))
         if total >= 3600 { return "\(total / 3600)小时\((total % 3600) / 60)分" }
@@ -157,7 +162,7 @@ private struct AgentSessionRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Button(action: openConversation) {
                     summary(state: state, now: now)
-                        .padding(.horizontal, 9).padding(.top, 9)
+                        .padding(.horizontal, MenuBarCard.inset).padding(.top, 9)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -169,31 +174,35 @@ private struct AgentSessionRow: View {
                             Text("标为已读").font(.caption).foregroundStyle(.tint)
                                 .padding(6).contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain).padding(3)
+                        .buttonStyle(.plain).padding(.trailing, 4).padding(.top, 3.5)
                         .help("移除这条任务的菜单栏提醒")
                     }
                 }
                 if openFailed {
                     Text("暂时无法打开此会话，请确认客户端已安装或稍后重试。")
-                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
+                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, MenuBarCard.inset)
                 }
                 details(state: state, now: now)
                     .padding(.bottom, 5)
             }
-            .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+            .background(MenuBarCard())
         }
     }
 
     private func summary(state: AgentSessionState, now: Date) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                if state.isTerminal && !session.unread {
-                    Image(systemName: state == .failed ? "xmark.circle" : "checkmark.circle")
-                        .font(.caption2).foregroundStyle(.secondary)
-                } else {
-                    Image(systemName: state == .unknown || state == .interrupted || state == .stalled ? "circle" : "circle.fill")
-                        .font(.system(size: 7)).foregroundStyle(SessionPresentation.color(state))
+            HStack(spacing: 5) {
+                Group {
+                    if state.isTerminal && !session.unread {
+                        Image(systemName: state == .failed ? "xmark.circle" : "checkmark.circle")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Image(systemName: state == .unknown || state == .interrupted || state == .stalled ? "circle" : "circle.fill")
+                            .font(.system(size: 7)).foregroundStyle(SessionPresentation.menuDotColor(state))
+                    }
                 }
+                .frame(width: 10)
+                .accessibilityHidden(true)
                 Text(task?.displayTitle ?? session.projectName)
                     .font(.subheadline.weight(.semibold)).lineLimit(2)
                     .help(task?.displayTitle ?? session.projectName)
@@ -241,7 +250,7 @@ private struct AgentSessionRow: View {
     }
 
     private func details(state: AgentSessionState, now: Date) -> some View {
-        MenuBarDisclosure(horizontalInset: 9) {
+        MenuBarDisclosure(horizontalInset: MenuBarCard.inset) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("最近活动：" + SessionPresentation.duration(now.timeIntervalSince(session.lastActivityAt)) + "前")
                 if let start = session.startedAt { Text("开始：\(start.formatted(date: .omitted, time: .standard))") }

@@ -6,6 +6,11 @@ import TokcatKit
 /// Native visual QA using isolated settings, synthetic sessions and no live polling.
 @MainActor
 enum AgentSessionPreview {
+    // Keep the existing numbered screenshot names for the original fixtures.
+    private enum MenuPanel: String {
+        case idle = "0", running, unread = "1", mixed = "2", alerts = "4", overflow = "20"
+    }
+
     static func render(to directory: URL) throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
@@ -105,18 +110,14 @@ enum AgentSessionPreview {
             let icon = MenuBarStatusRenderer.image(settings: settings,
                 metrics: SystemMetrics(cpuPercent: 24, networkInBytesPerSecond: 1_250_000, networkOutBytesPerSecond: 32_768),
                 tokensPerSecond: 42, usdPerSecond: 0.001)
-            for count in [0, 1, 2, 4, 20] {
-                let sessions: [AgentSession]
-                switch count {
-                case 0: sessions = recent
-                case 1: sessions = [tasks[2]]
-                case 2: sessions = [tasks[0], tasks[1]] + recent
-                default:
-                    sessions = (0..<count).map { index in
-                        if index < tasks.count { return tasks[index] }
-                        return session("demo-\(index)", "演示项目 \(index + 1)", .codexCLI, .activity, 30)
-                    }
-                }
+            let overflow = tasks + (tasks.count..<20).map { index in
+                session("demo-\(index)", "演示项目 \(index + 1)", .codexCLI, .activity, 30)
+            }
+            let panels: [(MenuPanel, [AgentSession])] = [
+                (.idle, recent), (.running, [tasks[1]] + recent), (.unread, [tasks[2]]),
+                (.mixed, [tasks[0], tasks[1]] + recent), (.alerts, tasks), (.overflow, overflow)
+            ]
+            for (scenario, sessions) in panels {
                 let records = sessions.map {
                     AgentTaskRecord(session: $0, title: "优化" + $0.projectName + "的布局与内容",
                         modelName: $0.source == .codexCLI ? "gpt-6.1-sol" : "anthropic/claude-sonnet-5")
@@ -125,9 +126,10 @@ enum AgentSessionPreview {
                 model.taskMonitor.update(sessions: sessions, tasks: records, enabled: model.settings.enabledAgents)
                 let summary = AgentSessionSummary(sessions: sessions, now: now)
                 model.liveMetrics.setMenuBarActivity(.init(mode: summary.mode, intensity: 0, phase: 0, completionProgress: 0))
-                model.liveMetrics.setRates(tokensPerSecond: count >= 2 ? 42 : 0, usdPerSecond: count >= 2 ? 0.001 : 0)
+                let running = sessions.contains { $0.state == .running }
+                model.liveMetrics.setRates(tokensPerSecond: running ? 42 : 0, usdPerSecond: running ? 0.001 : 0)
                 model.liveMetrics.setCodexUsage(CodexUsageSnapshot(
-                    fiveHour: count == 0 ? nil : .init(kind: .fiveHour, usedPercent: 18,
+                    fiveHour: scenario == .idle ? nil : .init(kind: .fiveHour, usedPercent: 18,
                         windowSeconds: 18_000, resetAfterSeconds: 12_100),
                     weekly: .init(kind: .weekly, usedPercent: 44, windowSeconds: 604_800, resetAfterSeconds: 584_000),
                     planType: "prolite", fetchedAt: Date(), source: .desktopUsagePage))
@@ -135,23 +137,23 @@ enum AgentSessionPreview {
                     .background(Color(nsColor: .windowBackgroundColor))
                     .environment(\.colorScheme, dark ? .dark : .light)
                 // Use the same self-sizing host as a real menu window, not ImageRenderer.
-                let panelURL = directory.appendingPathComponent("menu-panel-\(count)-\(name).png")
+                let panelURL = directory.appendingPathComponent("menu-panel-\(scenario.rawValue)-\(name).png")
                 try snapshotPanel(panel, to: panelURL) { view in
-                    if count == 2 { try verifyDisclosures(in: view) }
-                    if !dark && count == 4 {
+                    if scenario == .mixed { try verifyDisclosures(in: view) }
+                    if !dark && scenario == .alerts {
                         try verifyMarkAllRead(in: view, model: model, tasks: tasks, now: now)
                     }
                 }
-                if count == 1 {
+                if scenario == .unread {
                     // Without a quota card the aggregate must fit beside the unread action.
                     model.liveMetrics.setCodexUsage(nil)
                     model.liveMetrics.setRates(tokensPerSecond: 1234, usdPerSecond: 0)
                     try snapshotPanel(panel, to: directory.appendingPathComponent("menu-rate-only-\(name).png"))
                 }
-                if count == 4 {
+                if scenario == .alerts {
                     try Data(contentsOf: panelURL).write(to: directory.appendingPathComponent("ai-monitor-\(name).png"))
                 }
-                if count == 20 {
+                if scenario == .overflow {
                     for (label, style) in [("overlay", NSScroller.Style.overlay), ("legacy", .legacy)] {
                         try snapshotPanel(panel, to: directory.appendingPathComponent("scrollbar-\(label)-\(name).png"),
                                           scrollerStyle: style)

@@ -56,8 +56,9 @@ struct MenuBarContentView: View {
         let summary = AgentSessionSummary(sessions: active, now: now)
         let fallback = unread.isEmpty ? "空闲" : "已中断"
         return HStack(spacing: 8) {
-            Text("tokcat").font(.headline)
-            activityChip(summary.label.isEmpty ? fallback : summary.label)
+            // The lowercase wordmark carries more ink below its geometric center.
+            Text("tokcat").font(.headline).fixedSize().offset(y: -1)
+            activityChip(summary.label.isEmpty ? fallback : summary.label, color: activityColor(summary.mode, now: now))
             Spacer(minLength: 8)
             if model.settings.showTokenSummary, visibleCodexUsage == nil {
                 totalOutputRate
@@ -73,9 +74,7 @@ struct MenuBarContentView: View {
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.tint)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.1), in: Capsule())
+                    .menuBadge(Color.accentColor.opacity(0.1))
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -87,19 +86,29 @@ struct MenuBarContentView: View {
         }
     }
 
-    private func activityChip(_ activityLabel: String) -> some View {
+    private func activityColor(_ mode: MenuBarAgentMode, now: Date) -> Color {
+        switch mode {
+        case .sleeping: return .secondary
+        case .working: return SessionPresentation.menuDotColor(.running)
+        case .completed: return SessionPresentation.menuDotColor(.completed)
+        case .waiting: return SessionPresentation.menuDotColor(.waitingForInput)
+        case .failed: return SessionPresentation.menuDotColor(.failed)
+        case .unknown:
+            return live.agentSessions.contains { $0.displayState(at: now) == .stalled } ? .red : .secondary
+        }
+    }
+
+    private func activityChip(_ activityLabel: String, color: Color) -> some View {
         HStack(spacing: 4) {
             Circle()
-                .fill(menuBarActivityColor)
+                .fill(color)
                 .frame(width: 6, height: 6)
             Text(activityLabel)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.primary)
                 .monospacedDigit()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(menuBarActivityColor.opacity(0.12), in: Capsule())
+        .menuBadge(color.opacity(0.12))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("状态")
         .accessibilityValue(activityLabel)
@@ -118,7 +127,8 @@ struct MenuBarContentView: View {
                 .fontWeight(.semibold).monospacedDigit()
         }
         .font(.caption)
-        .fixedSize()
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
         .accessibilityElement(children: .combine)
         .help("所有已启用 Agent 的总输出速率")
     }
@@ -190,7 +200,8 @@ struct MenuBarContentView: View {
                     .accessibilityLabel("Codex 用量不可用")
             }
         }
-        .menuMetricCard()
+        .padding(MenuBarCard.inset)
+        .background(MenuBarCard())
     }
 
     private func codexWindowRow(kind: CodexUsageWindowKind, usage: CodexUsageSnapshot) -> some View {
@@ -235,9 +246,7 @@ struct MenuBarContentView: View {
                 model.applicationLauncher.show()
             } label: {
                 Image(systemName: "magnifyingglass")
-                    .frame(width: 28, height: 26)
             }
-            .buttonStyle(.bordered)
             .help("搜索并打开应用")
             .accessibilityLabel("应用启动器")
 
@@ -245,17 +254,15 @@ struct MenuBarContentView: View {
                 model.updateSettings { $0.showDesktopPet.toggle() }
             } label: {
                 Image(systemName: model.settings.showDesktopPet ? "cat.fill" : "cat")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 28, height: 26)
             }
-            .buttonStyle(.bordered)
             .help(model.settings.showDesktopPet ? "隐藏桌边挂件" : "显示桌边挂件")
             .accessibilityLabel(model.settings.showDesktopPet ? "隐藏桌边挂件" : "显示桌边挂件")
 
-            Button("主界面") {
+            Button {
                 MainWindowController.show(model: model, tab: .tasks)
+            } label: {
+                Text("主界面").font(.caption.weight(.medium)).padding(.horizontal, 10)
             }
-            .buttonStyle(.bordered)
             .keyboardShortcut("o", modifiers: .command)
             .help("打开主界面")
 
@@ -263,10 +270,7 @@ struct MenuBarContentView: View {
                 MainWindowController.show(model: model, tab: .settings)
             } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 28, height: 26)
             }
-            .buttonStyle(.bordered)
             .keyboardShortcut(",", modifiers: .command)
             .help("设置")
             .accessibilityLabel("设置")
@@ -277,32 +281,21 @@ struct MenuBarContentView: View {
                 NSApplication.shared.terminate(nil)
             } label: {
                 Image(systemName: "power")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 28, height: 26)
+                    .offset(y: -0.5)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .keyboardShortcut("q", modifiers: .command)
             .help("退出 tokcat")
             .accessibilityLabel("退出 tokcat")
         }
-        .controlSize(.small)
-        .labelStyle(.titleOnly)
+        .font(.system(size: 12, weight: .medium))
+        .buttonStyle(MenuBarActionStyle())
     }
 
     // MARK: - System metrics
-
-    private var menuBarActivityColor: Color {
-        switch live.menuBarActivity.mode {
-        case .sleeping: return .secondary
-        case .working: return .orange
-        case .completed: return .green
-        case .waiting: return Color(nsColor: SessionPresentation.attentionColor)
-        case .failed: return .red
-        case .unknown:
-            return live.agentSessions.contains { $0.displayState(at: Date()) == .stalled } ? .red : .secondary
-        }
-    }
 
     private var showsAnySystemMetric: Bool {
         let s = model.settings
@@ -312,9 +305,10 @@ struct MenuBarContentView: View {
     private var systemMetricsGrid: some View {
         let settings = model.settings
         let metrics = live.systemMetrics
+        let columnSpacing: CGFloat = 14
         return VStack(spacing: 9) {
             if settings.showCPU || settings.showGPU || settings.showMemory {
-                HStack(spacing: 14) {
+                HStack(spacing: columnSpacing) {
                     if settings.showCPU {
                         meter("CPU", percent: metrics.cpuPercent, color: MonitorTheme.token)
                     }
@@ -328,20 +322,19 @@ struct MenuBarContentView: View {
                 }
             }
             if settings.showNetwork || settings.showThermal {
-                HStack(spacing: 8) {
+                HStack(spacing: columnSpacing) {
                     if settings.showNetwork {
                         speed("下载", symbol: "arrow.down", rate: metrics.networkInBytesPerSecond, color: MonitorTheme.token)
-                        Spacer(minLength: 0)
                         speed("上传", symbol: "arrow.up", rate: metrics.networkOutBytesPerSecond, color: MonitorTheme.accent)
                     }
                     if settings.showThermal {
-                        if settings.showNetwork { Spacer(minLength: 0) }
                         HStack(spacing: 4) {
                             Image(systemName: "thermometer.medium")
                                 .foregroundStyle(metrics.thermalState == .nominal ? Color.secondary : .orange)
                             Text("温度").foregroundStyle(.secondary)
                             Text(metrics.thermalState.displayName)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityElement(children: .combine)
                     }
                 }
@@ -350,7 +343,8 @@ struct MenuBarContentView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .menuMetricCard()
+        .padding(MenuBarCard.inset)
+        .background(MenuBarCard())
     }
 
     private func meter(_ title: String, percent: Double, color: Color, detail: String? = nil) -> some View {
@@ -376,6 +370,7 @@ struct MenuBarContentView: View {
             Text(title).foregroundStyle(.secondary)
             Text(TrafficFormat.rate(rate))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 
@@ -393,10 +388,33 @@ struct MenuBarContentView: View {
     }
 }
 
+private struct MenuBarActionStyle: ButtonStyle {
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(minWidth: 36, minHeight: 24)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.16 : hovered ? 0.1 : 0.05),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+    }
+}
+
+struct MenuBarCard: View {
+    static let inset: CGFloat = 10
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.secondary.opacity(0.08))
+    }
+}
+
 private extension View {
-    func menuMetricCard() -> some View {
-        padding(10)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    func menuBadge(_ color: Color) -> some View {
+        fixedSize()
+            .padding(.horizontal, 8)
+            .frame(minHeight: 22)
+            .background(color, in: Capsule())
     }
 }
 
