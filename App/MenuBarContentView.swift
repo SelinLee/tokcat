@@ -28,14 +28,13 @@ struct MenuBarContentView: View {
                     AgentSessionList(sessions: active, markRead: model.markCardRead, tasks: monitor.tasks)
                 }
                 if showsAnySystemMetric { systemMetricsGrid }
-                if model.settings.showCodexUsageSummary, let usage = live.codexUsage {
+                if let usage = visibleCodexUsage {
                     codexUsageBlock(usage)
                 }
                 if let message = model.usageWriteError {
                     Label(message, systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-                if model.settings.showTokenSummary { tokenSummaryRow }
                 if !recent.isEmpty {
                     DisclosureGroup("最近结束 · \(recent.count)") {
                         AgentSessionList(sessions: recent, markRead: model.markCardRead, tasks: monitor.tasks)
@@ -63,6 +62,9 @@ struct MenuBarContentView: View {
             Text("tokcat").font(.headline)
             activityChip(summary.label.isEmpty ? fallback : summary.label)
             Spacer(minLength: 8)
+            if model.settings.showTokenSummary, visibleCodexUsage == nil {
+                totalOutputRate
+            }
             if !unread.isEmpty {
                 Button {
                     model.markCardsRead(unread)
@@ -106,66 +108,36 @@ struct MenuBarContentView: View {
         .accessibilityValue(activityLabel)
     }
 
-    // MARK: - Token summary (compact grid)
+    // MARK: - Aggregate output and Codex quota
 
-    private var tokenSummaryRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                if let modelName = model.latestModel {
-                    Text(sourcePrefix(for: model.latestSource) + shortModelName(modelName))
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(modelName)
-                } else {
-                    Text("Agent").font(.caption.weight(.semibold))
-                }
-                Spacer(minLength: 0)
-                if let totals = model.todayTotals {
-                    Text("今日 \(compactTokenCount(totals.tokens)) tokens")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .help("输入 \(totals.input) · 输出 \(totals.output) · 缓存读 \(totals.cacheRead) · 缓存写 \(totals.cacheWrite)")
-                }
-            }
-
-            HStack(spacing: 6) {
-                compactMetric(title: "总输出速率", value: MetricsFormatting.tokenRateLine(live.tokensPerSecond))
-                compactMetric(title: "费用速率", value: MetricsFormatting.costRateLine(live.usdPerSecond))
-                compactMetric(title: "今日费用", value: model.todayTotals.map { formatUSD($0.cost) } ?? "—")
-                compactMetric(title: "累计费用", value: formatUSD(model.totalCostUSD))
-            }
-        }
-        .menuMetricCard()
+    private var visibleCodexUsage: CodexUsageSnapshot? {
+        model.settings.showCodexUsageSummary ? live.codexUsage : nil
     }
 
-    private func compactMetric(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+    private var totalOutputRate: some View {
+        HStack(spacing: 5) {
+            Text("总输出").foregroundStyle(.secondary)
+            Text(MetricsFormatting.tokenRateLine(live.tokensPerSecond))
+                .fontWeight(.semibold).monospacedDigit()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.caption)
+        .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(title)
-        .accessibilityValue(value)
+        .help("所有已启用 Agent 的总输出速率")
     }
-
-    // MARK: - Codex usage (5h / weekly remaining)
 
     /// Mirrors the Codex usage readout: remaining percent per window plus the
     /// reset countdown. Falls back to the last error instead of showing 0%.
     private func codexUsageBlock(_ usage: CodexUsageSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let record = CodexUsageFormatting.localRecordLine(usage)
+        let status = model.isCodexClientRunning ? record : record + " · 客户端已关闭，暂停更新"
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("Codex 剩余额度")
                     .font(.caption.weight(.semibold))
                     .fixedSize()
+                    .help(status)
+                    .accessibilityHint(status)
 
                 if let plan = usage.planType, !plan.isEmpty {
                     Text(plan.uppercased())
@@ -177,15 +149,16 @@ struct MenuBarContentView: View {
                         .background(Color.secondary.opacity(0.14), in: Capsule())
                 }
 
-                Spacer(minLength: 0)
-
-                if usage.fetchedAt != nil {
-                    let record = CodexUsageFormatting.localRecordLine(usage)
-                    let status = model.isCodexClientRunning ? record : record + " · 已暂停"
-                    Text(status)
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .lineLimit(1).minimumScaleFactor(0.85)
-                        .help(model.isCodexClientRunning ? record : record + " · 客户端已关闭，暂停更新")
+                if !model.settings.showTokenSummary {
+                    Spacer(minLength: 0)
+                    if usage.fetchedAt != nil {
+                        Text(record)
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                    }
+                }
+                if !model.isCodexClientRunning {
+                    Text("已暂停").font(.caption2).foregroundStyle(.secondary).fixedSize()
                 }
 
                 Button {
@@ -197,8 +170,13 @@ struct MenuBarContentView: View {
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
                 .disabled(!model.isCodexClientRunning)
-                .help("刷新 Codex 用量")
+                .help("刷新 Codex 用量\n" + status)
                 .accessibilityLabel("刷新 Codex 用量")
+
+                if model.settings.showTokenSummary {
+                    Spacer(minLength: 0)
+                    totalOutputRate
+                }
             }
 
             if usage.hasUsage {
@@ -464,11 +442,6 @@ struct MenuBarContentView: View {
 
     // MARK: - Formatters
 
-    private func sourcePrefix(for source: AgentSource?) -> String {
-        guard let source else { return "" }
-        return source.displayName + " · "
-    }
-
     private func shortSourceName(_ source: AgentSource) -> String {
         switch source {
         case .claudeCode: return "Claude"
@@ -505,10 +478,6 @@ struct MenuBarContentView: View {
 
     private func shortModelName(_ model: String) -> String {
         ModelNameFormatting.shortDisplayName(model)
-    }
-
-    private func formatUSD(_ value: Double) -> String {
-        value.formatted(.currency(code: "USD"))
     }
 
     private func compactTokenCount(_ value: Int) -> String {

@@ -138,7 +138,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Vertical offset for menu-bar content in points. Positive moves up.
     public var menuBarVerticalOffset: Double
 
-    /// Token/cost summary for agent usage (not process CPU for tools).
+    /// Aggregate output rate in the dropdown. Keep the existing summary preference key.
     public var showTokenSummary: Bool
     public var showRecentTokenEvents: Bool
 

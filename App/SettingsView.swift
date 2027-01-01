@@ -163,12 +163,12 @@ struct SettingsView: View {
             }
 
             Section {
-                Toggle("显示 Token / 成本摘要", isOn: binding(\.showTokenSummary))
+                Toggle("显示总输出速率（tok/s）", isOn: binding(\.showTokenSummary))
                 Toggle("显示最近 Token 事件", isOn: binding(\.showRecentTokenEvents))
             } header: {
                 Text("下拉菜单 · Agent")
             } footer: {
-                Text("仅展示 token 与成本相关内容，不混入工具进程 CPU。")
+                Text("总输出速率汇总所有已启用的 Agent。用量和费用可在主界面的「用量统计」中查看。")
             }
 
             codexUsageSection

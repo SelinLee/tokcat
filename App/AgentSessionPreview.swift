@@ -140,6 +140,12 @@ enum AgentSessionPreview {
                         try verifyMarkAllRead(in: view, model: model, tasks: tasks, now: now)
                     }
                 }
+                if count == 1 {
+                    // Without a quota card the aggregate must fit beside the unread action.
+                    model.liveMetrics.setCodexUsage(nil)
+                    model.liveMetrics.setRates(tokensPerSecond: 1234, usdPerSecond: 0)
+                    try snapshotPanel(panel, to: directory.appendingPathComponent("menu-rate-only-\(name).png"))
+                }
                 if count == 4 {
                     try Data(contentsOf: panelURL).write(to: directory.appendingPathComponent("ai-monitor-\(name).png"))
                 }
