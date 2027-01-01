@@ -140,7 +140,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     /// Aggregate output rate in the dropdown. Keep the existing summary preference key.
     public var showTokenSummary: Bool
-    public var showRecentTokenEvents: Bool
 
 
     /// Floating desktop companion window.
@@ -222,7 +221,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         menuBarTextScale: Double = AppSettings.defaultTextScale,
         menuBarVerticalOffset: Double = AppSettings.defaultVerticalOffset,
         showTokenSummary: Bool = true,
-        showRecentTokenEvents: Bool = true,
         showCodexUsageSummary: Bool = true,
         showDesktopPet: Bool = true,
         applicationLauncherEnabled: Bool = true,
@@ -257,7 +255,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.menuBarTextScale = menuBarTextScale
         self.menuBarVerticalOffset = menuBarVerticalOffset
         self.showTokenSummary = showTokenSummary
-        self.showRecentTokenEvents = showRecentTokenEvents
         self.showCodexUsageSummary = showCodexUsageSummary
         self.showDesktopPet = showDesktopPet
         self.applicationLauncherEnabled = applicationLauncherEnabled
@@ -398,7 +395,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case menuBarShowCPU, menuBarShowMemory, menuBarShowNetwork, menuBarShowTokenRate, menuBarShowThermal, menuBarShowGPU
         case menuBarShowCodexUsage
         case menuBarShowCatIcon, menuBarCatIconScale, menuBarCatIconScaleVersion, menuBarIconStyle, menuBarTextScale, menuBarVerticalOffset
-        case showTokenSummary, showRecentTokenEvents, showCodexUsageSummary, showDesktopPet, desktopPetDockPosition, desktopCompanionAppearance, desktopCompanionHeadDisplay, desktopPetWindowX, desktopPetWindowY
+        case showTokenSummary, showCodexUsageSummary, showDesktopPet, desktopPetDockPosition, desktopCompanionAppearance, desktopCompanionHeadDisplay, desktopPetWindowX, desktopPetWindowY
         case pollIntervalSeconds, menuBarRefreshIntervalSeconds
         case enabledAgentSources, pricingEntries, fallbackPricing
         case menuBarAccessory // legacy
@@ -415,7 +412,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         showThermal = try container.decodeIfPresent(Bool.self, forKey: .showThermal) ?? true
         showGPU = try container.decodeIfPresent(Bool.self, forKey: .showGPU) ?? true
         showTokenSummary = try container.decodeIfPresent(Bool.self, forKey: .showTokenSummary) ?? true
-        showRecentTokenEvents = try container.decodeIfPresent(Bool.self, forKey: .showRecentTokenEvents) ?? true
         showCodexUsageSummary = try container.decodeIfPresent(Bool.self, forKey: .showCodexUsageSummary) ?? true
         showDesktopPet = try container.decodeIfPresent(Bool.self, forKey: .showDesktopPet) ?? true
         applicationLauncherEnabled = try container.decodeIfPresent(Bool.self, forKey: .applicationLauncherEnabled) ?? true
@@ -521,7 +517,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         try container.encode(menuBarTextScale, forKey: .menuBarTextScale)
         try container.encode(menuBarVerticalOffset, forKey: .menuBarVerticalOffset)
         try container.encode(showTokenSummary, forKey: .showTokenSummary)
-        try container.encode(showRecentTokenEvents, forKey: .showRecentTokenEvents)
         try container.encode(showCodexUsageSummary, forKey: .showCodexUsageSummary)
         try container.encode(showDesktopPet, forKey: .showDesktopPet)
         try container.encode(applicationLauncherEnabled, forKey: .applicationLauncherEnabled)

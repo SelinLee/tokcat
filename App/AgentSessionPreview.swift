@@ -36,6 +36,11 @@ enum AgentSessionPreview {
             session("c", "文档整理", .claudeCode, .completed, 138),
             session("d", "数据导入", .codexCLI, .failed, 90)
         ]
+        let recent = [tasks[2], tasks[3], session("history", "客户端", .codexCLI, .completed, 240)].map { session in
+            var read = session
+            read.unread = false
+            return read
+        }
         var unknown = session("e", "长任务", .codexCLI, .activity, 600)
         unknown.lastActivityAt = now.addingTimeInterval(-125)
         unknown.outputRate = nil
@@ -103,13 +108,9 @@ enum AgentSessionPreview {
             for count in [0, 1, 2, 4, 20] {
                 let sessions: [AgentSession]
                 switch count {
-                case 0:
-                    sessions = tasks.suffix(2).map { session in
-                        var read = session
-                        read.unread = false
-                        return read
-                    }
+                case 0: sessions = recent
                 case 1: sessions = [tasks[2]]
+                case 2: sessions = [tasks[0], tasks[1]] + recent
                 default:
                     sessions = (0..<count).map { index in
                         if index < tasks.count { return tasks[index] }

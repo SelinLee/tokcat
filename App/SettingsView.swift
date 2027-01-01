@@ -164,7 +164,6 @@ struct SettingsView: View {
 
             Section {
                 Toggle("显示总输出速率（tok/s）", isOn: binding(\.showTokenSummary))
-                Toggle("显示最近 Token 事件", isOn: binding(\.showRecentTokenEvents))
             } header: {
                 Text("下拉菜单 · Agent")
             } footer: {

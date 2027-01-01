@@ -256,7 +256,7 @@ On macOS, click a dropdown task card to open its conversation in Codex, ChatGPT 
 
 ### Click for context
 
-The macOS dropdown puts tasks and unread reminders first. Click **Mark all as read** in the top right to clear the completion, failure, and interruption reminders in the menu. Running tasks and requests for input or approval stay visible. Enabled system metrics appear directly below the tasks, or at the top when idle. The combined output rate (`tok/s`) for all enabled agents appears beside the Codex quota or in the menu header when the quota is hidden.
+The macOS dropdown puts tasks and unread reminders first. Click **Mark all as read** in the top right to clear the completion, failure, and interruption reminders in the menu. Running tasks and requests for input or approval stay visible. The collapsed **Recently finished** section sits above the system metrics and shows up to three tasks you’ve already read. The combined output rate (`tok/s`) for all enabled agents appears beside the Codex quota or in the menu header when the quota is hidden.
 
 Task cards show conversation titles, source agents, current states, elapsed time, and waiting time. Below elapsed time, each task shows estimated output tok/s over the last 60 seconds (including reasoning output, excluding input and cache; `—` means insufficient data). After 30 seconds without activity, it shows the silent interval; after 2 minutes, a red inactivity warning appears. Long tools and network waits can trigger this warning without the task having failed. Expand a task, open its conversation or project, mark a completion as read, or jump to the main window.
 

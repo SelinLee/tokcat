@@ -27,6 +27,12 @@ struct MenuBarContentView: View {
                 if !active.isEmpty {
                     AgentSessionList(sessions: active, markRead: model.markCardRead, tasks: monitor.tasks)
                 }
+                if !recent.isEmpty {
+                    DisclosureGroup("最近结束 · \(recent.count)") {
+                        AgentSessionList(sessions: recent, markRead: model.markCardRead, tasks: monitor.tasks)
+                            .padding(.top, 6)
+                    }.font(.caption)
+                }
                 if showsAnySystemMetric { systemMetricsGrid }
                 if let usage = visibleCodexUsage {
                     codexUsageBlock(usage)
@@ -34,17 +40,6 @@ struct MenuBarContentView: View {
                 if let message = model.usageWriteError {
                     Label(message, systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                }
-                if !recent.isEmpty {
-                    DisclosureGroup("最近结束 · \(recent.count)") {
-                        AgentSessionList(sessions: recent, markRead: model.markCardRead, tasks: monitor.tasks)
-                            .padding(.top, 6)
-                    }.font(.caption)
-                }
-                if model.settings.showRecentTokenEvents, !model.recentEvents.isEmpty {
-                    DisclosureGroup("最近 Token 事件") {
-                        recentEventsBlock.padding(.top, 6)
-                    }.font(.caption)
                 }
             }
         } footer: {
@@ -230,51 +225,6 @@ struct MenuBarContentView: View {
         return .green
     }
 
-    // MARK: - Recent events (2 rows)
-
-    private var recentEventsBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // Source · model · tokens · time — equal-width columns across the panel.
-            ForEach(Array(model.recentEvents.suffix(2).reversed().enumerated()), id: \.offset) { _, event in
-                recentEventColumns(
-                    source: shortSourceName(event.source),
-                    model: shortModelName(event.model),
-                    tokens: compactTokenCount(event.inputTokens + event.outputTokens),
-                    time: compactEventTime(event.timestamp)
-                )
-            }
-        }
-    }
-
-    private func recentEventColumns(
-        source: String,
-        model: String,
-        tokens: String,
-        time: String
-    ) -> some View {
-        HStack(spacing: 6) {
-            Text(source)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(model)
-                .font(.caption2)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(tokens)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            Text(time)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-    }
-
     // MARK: - Actions
 
     private var actionBar: some View {
@@ -438,62 +388,6 @@ struct MenuBarContentView: View {
                 }
             }
             .accessibilityHidden(true)
-    }
-
-    // MARK: - Formatters
-
-    private func shortSourceName(_ source: AgentSource) -> String {
-        switch source {
-        case .claudeCode: return "Claude"
-        case .codexCLI: return "Codex"
-        case .openClaw: return "OpenClaw"
-        case .workBuddy: return "WorkBuddy"
-        case .workBuddyAI: return "WorkBuddy AI"
-        case .kimi: return "Kimi"
-        case .cursor: return "Cursor"
-        case .geminiCLI: return "Gemini"
-        case .deepseekHarness: return "DSH"
-        case .ccSwitch: return "CC Switch"
-        }
-    }
-
-    private func compactEventTime(_ date: Date) -> String {
-        let now = Date()
-        let seconds = now.timeIntervalSince(date)
-        if seconds < 45 {
-            return "刚刚"
-        }
-        if seconds < 3_600 {
-            let minutes = max(1, Int(seconds / 60))
-            return "\(minutes)分前"
-        }
-        if Calendar.current.isDateInToday(date) {
-            return date.formatted(date: .omitted, time: .shortened)
-        }
-        if Calendar.current.isDateInYesterday(date) {
-            return "昨天"
-        }
-        return date.formatted(.dateTime.month(.defaultDigits).day())
-    }
-
-    private func shortModelName(_ model: String) -> String {
-        ModelNameFormatting.shortDisplayName(model)
-    }
-
-    private func compactTokenCount(_ value: Int) -> String {
-        if value >= 1_000_000_000 {
-            return String(format: "%.2fB", Double(value) / 1_000_000_000)
-        }
-        if value >= 1_000_000 {
-            return String(format: "%.1fM", Double(value) / 1_000_000)
-        }
-        if value >= 10_000 {
-            return String(format: "%.1fk", Double(value) / 1_000)
-        }
-        if value >= 1_000 {
-            return String(format: "%.2fk", Double(value) / 1_000)
-        }
-        return "\(value)"
     }
 }
 

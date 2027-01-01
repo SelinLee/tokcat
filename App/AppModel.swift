@@ -9,7 +9,6 @@ import AppKit
 @MainActor
 final class AppModel: ObservableObject {
     let applicationLauncher = ApplicationLauncherController()
-    @Published private(set) var recentEvents: [TokenEvent] = []
     @Published private(set) var totalCostUSD: Double = 0
     @Published private(set) var todayTotals: UsageStore.Totals?
     @Published private(set) var usageWriteError: String?
@@ -647,7 +646,6 @@ final class AppModel: ObservableObject {
     private func applyUsageSnapshot(_ snapshot: UsageIngestion.Snapshot) {
         setIfChanged(\.totalCostUSD, snapshot.allTimeCost)
         setIfChanged(\.todayTotals, snapshot.totals)
-        setIfChanged(\.recentEvents, snapshot.recent)
         setIfChanged(\.latestModel, snapshot.recent.last?.model)
         setIfChanged(\.latestSource, snapshot.recent.last?.source)
         let now = Date()
