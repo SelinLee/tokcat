@@ -1,37 +1,52 @@
 import SwiftUI
 import TokcatKit
 
-/// AI sessions first; usage and quotas follow, with auxiliary metrics collapsed.
+/// Keep live tasks and unread results ahead of the always-visible monitors.
 struct MenuBarContentView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var live: LiveMetricsStore
+    @ObservedObject private var monitor: TaskMonitorStore
 
     init(model: AppModel) {
         self.model = model
         self.live = model.liveMetrics
+        self.monitor = model.taskMonitor
     }
 
     var body: some View {
+        let now = Date()
+        let active = SessionPresentation.visibleTasks(live.agentSessions).filter { $0.showsMenuBarDot(at: now) }
+        let recent = Array(live.agentSessions.lazy.filter {
+            $0.state.isTerminal && !$0.unread && $0.menuBarUncertaintyAge(at: now) == nil
+        }.prefix(3))
+
         MenuBarPanelLayout {
-            header
+            header(active: active, now: now)
         } content: {
-            VStack(alignment: .leading, spacing: 12) {
-                AgentSessionsPanel(model: model, live: live)
-                if model.settings.showCodexUsageSummary, live.codexUsage != nil {
-                    codexUsageBlock
+            VStack(alignment: .leading, spacing: 10) {
+                if !active.isEmpty {
+                    AgentSessionList(sessions: active, markRead: model.markCardRead, tasks: monitor.tasks)
+                }
+                if showsAnySystemMetric { systemMetricsGrid }
+                if model.settings.showCodexUsageSummary, let usage = live.codexUsage {
+                    codexUsageBlock(usage)
                 }
                 if let message = model.usageWriteError {
                     Label(message, systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
                 if model.settings.showTokenSummary { tokenSummaryRow }
-                DisclosureGroup("更多监控信息") {
-                    VStack(spacing: 10) {
-                        if showsAnySystemMetric { systemMetricsGrid }
-                        if model.settings.showRecentTokenEvents, !model.recentEvents.isEmpty { recentEventsBlock }
-                    }
+                if !recent.isEmpty {
+                    DisclosureGroup("最近结束 · \(recent.count)") {
+                        AgentSessionList(sessions: recent, markRead: model.markCardRead, tasks: monitor.tasks)
+                            .padding(.top, 6)
+                    }.font(.caption)
                 }
-                .font(.caption)
+                if model.settings.showRecentTokenEvents, !model.recentEvents.isEmpty {
+                    DisclosureGroup("最近 Token 事件") {
+                        recentEventsBlock.padding(.top, 6)
+                    }.font(.caption)
+                }
             }
         } footer: {
             actionBar
@@ -40,31 +55,47 @@ struct MenuBarContentView: View {
 
     // MARK: - Header
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("tokcat")
-                    .font(.headline.weight(.semibold))
-                Text("多 Agent 状态监控")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
-
+    private func header(active: [AgentSession], now: Date) -> some View {
+        let unread = active.filter(\.hasUnreadResult)
+        let summary = AgentSessionSummary(sessions: active, now: now)
+        let fallback = unread.isEmpty ? "空闲" : "已中断"
+        return HStack(spacing: 8) {
+            Text("tokcat").font(.headline)
+            activityChip(summary.label.isEmpty ? fallback : summary.label)
             Spacer(minLength: 8)
-
-            activityChip
+            if !unread.isEmpty {
+                Button {
+                    model.markCardsRead(unread)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle")
+                        Text("全部已读")
+                        Text("(\(unread.count))").monospacedDigit()
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.tint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.1), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("menu.markAllRead")
+                .accessibilityLabel("全部已读")
+                .accessibilityValue("\(unread.count) 条未读提醒")
+                .help("将菜单中的 \(unread.count) 条任务提醒标为已读，保留运行和等待中的任务")
+            }
         }
     }
 
-    private var activityChip: some View {
+    private func activityChip(_ activityLabel: String) -> some View {
         HStack(spacing: 4) {
             Circle()
                 .fill(menuBarActivityColor)
                 .frame(width: 6, height: 6)
             Text(activityLabel)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(menuBarActivityColor)
+                .foregroundStyle(.primary)
                 .monospacedDigit()
         }
         .padding(.horizontal, 8)
@@ -75,60 +106,47 @@ struct MenuBarContentView: View {
         .accessibilityValue(activityLabel)
     }
 
-    private var activityLabel: String {
-        let summary = AgentSessionSummary(sessions: live.agentSessions)
-        return summary.label.isEmpty ? "空闲" : summary.label
-    }
-
     // MARK: - Token summary (compact grid)
 
     private var tokenSummaryRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("Agent")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
                 if let modelName = model.latestModel {
                     Text(sourcePrefix(for: model.latestSource) + shortModelName(modelName))
-                        .font(.caption)
+                        .font(.caption.weight(.semibold))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .truncationMode(.middle)
+                        .help(modelName)
                 } else {
-                    Text("暂无模型")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("Agent").font(.caption.weight(.semibold))
                 }
                 Spacer(minLength: 0)
+                if let totals = model.todayTotals {
+                    Text("今日 \(compactTokenCount(totals.tokens)) tokens")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .help("输入 \(totals.input) · 输出 \(totals.output) · 缓存读 \(totals.cacheRead) · 缓存写 \(totals.cacheWrite)")
+                }
             }
 
             HStack(spacing: 6) {
                 compactMetric(title: "总输出速率", value: MetricsFormatting.tokenRateLine(live.tokensPerSecond))
-                compactMetric(title: "费用/分", value: formatUSDPerMinute(live.usdPerSecond))
-                compactMetric(
-                    title: "今日",
-                    value: compactTodayLine
-                ).help(model.todayTotals.map {
-                    "输入 \($0.input) · 输出 \($0.output) · 缓存读 \($0.cacheRead) · 缓存写 \($0.cacheWrite)"
-                } ?? "正在读取今日用量")
-                compactMetric(title: "累计", value: formatUSD(model.totalCostUSD))
+                compactMetric(title: "费用速率", value: MetricsFormatting.costRateLine(live.usdPerSecond))
+                compactMetric(title: "今日费用", value: model.todayTotals.map { formatUSD($0.cost) } ?? "—")
+                compactMetric(title: "累计费用", value: formatUSD(model.totalCostUSD))
             }
         }
-        .padding(8)
-        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private var compactTodayLine: String {
-        guard let tokens = model.todayTotals?.tokens else { return "—" }
-        return "\(compactTokenCount(tokens)) · \(formatUSD(model.todayCostUSD))"
+        .menuMetricCard()
     }
 
     private func compactMetric(title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 9, weight: .semibold))
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .font(.caption.weight(.semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
@@ -142,15 +160,16 @@ struct MenuBarContentView: View {
 
     /// Mirrors the Codex usage readout: remaining percent per window plus the
     /// reset countdown. Falls back to the last error instead of showing 0%.
-    private var codexUsageBlock: some View {
+    private func codexUsageBlock(_ usage: CodexUsageSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("Codex 用量")
+                Text("Codex 剩余额度")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .fixedSize()
 
-                if let plan = live.codexUsage?.planType, !plan.isEmpty {
+                if let plan = usage.planType, !plan.isEmpty {
                     Text(plan.uppercased())
+                        .lineLimit(1)
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
@@ -159,6 +178,15 @@ struct MenuBarContentView: View {
                 }
 
                 Spacer(minLength: 0)
+
+                if usage.fetchedAt != nil {
+                    let record = CodexUsageFormatting.localRecordLine(usage)
+                    let status = model.isCodexClientRunning ? record : record + " · 已暂停"
+                    Text(status)
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.85)
+                        .help(model.isCodexClientRunning ? record : record + " · 客户端已关闭，暂停更新")
+                }
 
                 Button {
                     model.refreshCodexUsageNow()
@@ -173,67 +201,47 @@ struct MenuBarContentView: View {
                 .accessibilityLabel("刷新 Codex 用量")
             }
 
-            if let usage = live.codexUsage, usage.fetchedAt != nil {
-                Text(CodexUsageFormatting.localRecordLine(usage) + (model.isCodexClientRunning ? "" : " · 客户端已关闭，暂停更新"))
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-            if let usage = live.codexUsage, usage.hasUsage {
+            if usage.hasUsage {
                 if let message = usage.errorMessage {
                     Text(message).font(.caption2).foregroundStyle(.secondary)
                 }
-                VStack(spacing: 5) {
-                    codexWindowRow(kind: .fiveHour, usage: usage)
-                    codexWindowRow(kind: .weekly, usage: usage)
-                }
+                codexWindowRow(kind: .fiveHour, usage: usage)
+                codexWindowRow(kind: .weekly, usage: usage)
             } else {
-                Text(live.codexUsage?.errorMessage ?? "暂无 Codex 用量数据")
+                Text(usage.errorMessage ?? "暂无 Codex 用量数据")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Codex 用量不可用")
             }
         }
-        .padding(8)
-        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .menuMetricCard()
     }
 
-    /// One window: label · remaining bar · percent, with the reset countdown below.
     private func codexWindowRow(kind: CodexUsageWindowKind, usage: CodexUsageSnapshot) -> some View {
-        let window = usage.window(kind)
-        let remaining = window?.remainingPercent ?? 0
-        let tint = codexRemainingTint(remaining)
-        let detail = window == nil
-            ? "当前读数无该窗口"
-            : CodexUsageFormatting.resetLine(usage, kind: kind)
-
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(kind.title)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, alignment: .leading)
-
-                ProgressView(value: Double(remaining) / 100)
-                    .progressViewStyle(.linear)
-                    .tint(tint)
-                    .frame(height: 4)
-
-                Text(window == nil ? "--" : "\(remaining)%")
-                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                    .foregroundStyle(tint)
-                    .frame(width: 34, alignment: .trailing)
-            }
-
+        let remaining = usage.window(kind)?.remainingPercent
+        let tint = remaining.map(codexRemainingTint) ?? Color.secondary
+        let detail = remaining == nil ? "暂无数据" : CodexUsageFormatting.resetLine(usage, kind: kind)
+        return HStack(spacing: 6) {
+            Text(kind.title)
+                .foregroundStyle(.secondary)
+                .frame(width: 40, alignment: .leading)
+            bar(percent: Double(remaining ?? 0), color: tint)
+            Text(remaining.map { "\($0)%" } ?? "—")
+                .fontWeight(.semibold).monospacedDigit()
+                .foregroundStyle(tint)
+                .frame(width: 34, alignment: .trailing)
             Text(detail)
-                .font(.system(size: 9))
+                .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .padding(.leading, 50)
+                .frame(width: 102, alignment: .trailing)
         }
+        .font(.caption)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Codex \(kind.title)剩余")
-        .accessibilityValue(window == nil ? "无数据" : "\(remaining)%，\(detail)")
+        .accessibilityValue(remaining.map { "\($0)%，\(detail)" } ?? detail)
     }
 
     /// Remaining-percent severity. This is a quota, not a price, so it uses a
@@ -248,10 +256,6 @@ struct MenuBarContentView: View {
 
     private var recentEventsBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("最近事件")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-
             // Source · model · tokens · time — equal-width columns across the panel.
             ForEach(Array(model.recentEvents.suffix(2).reversed().enumerated()), id: \.offset) { _, event in
                 recentEventColumns(
@@ -363,7 +367,7 @@ struct MenuBarContentView: View {
         case .sleeping: return .secondary
         case .working: return .orange
         case .completed: return .green
-        case .waiting: return .yellow
+        case .waiting: return Color(nsColor: SessionPresentation.attentionColor)
         case .failed: return .red
         case .unknown:
             return live.agentSessions.contains { $0.displayState(at: Date()) == .stalled } ? .red : .secondary
@@ -376,109 +380,86 @@ struct MenuBarContentView: View {
     }
 
     private var systemMetricsGrid: some View {
-        let items = visibleSystemMetrics
-        return HStack(spacing: 0) {
-            ForEach(items) { item in
-                VStack(spacing: 2) {
-                    Image(systemName: item.icon)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(height: 12)
-                        .help(item.title)
-                        .accessibilityHidden(true)
-                    Text(item.primary)
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    if let secondary = item.secondary {
-                        Text(secondary)
-                            .font(.system(size: 9).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.65)
+        let settings = model.settings
+        let metrics = live.systemMetrics
+        return VStack(spacing: 9) {
+            if settings.showCPU || settings.showGPU || settings.showMemory {
+                HStack(spacing: 14) {
+                    if settings.showCPU {
+                        meter("CPU", percent: metrics.cpuPercent, color: MonitorTheme.token)
+                    }
+                    if settings.showGPU {
+                        meter("GPU", percent: metrics.gpuPercent, color: .teal)
+                    }
+                    if settings.showMemory {
+                        meter("内存", percent: metrics.memoryUsedPercent, color: MonitorTheme.violet,
+                              detail: MetricsFormatting.bytes(metrics.memoryUsedBytes))
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(item.title)
-                .accessibilityValue(
-                    item.secondary.map { "\(item.primary), \($0)" } ?? item.primary
-                )
+            }
+            if settings.showNetwork || settings.showThermal {
+                HStack(spacing: 8) {
+                    if settings.showNetwork {
+                        speed("下载", symbol: "arrow.down", rate: metrics.networkInBytesPerSecond, color: MonitorTheme.token)
+                        Spacer(minLength: 0)
+                        speed("上传", symbol: "arrow.up", rate: metrics.networkOutBytesPerSecond, color: MonitorTheme.accent)
+                    }
+                    if settings.showThermal {
+                        if settings.showNetwork { Spacer(minLength: 0) }
+                        HStack(spacing: 4) {
+                            Image(systemName: "thermometer.medium")
+                                .foregroundStyle(metrics.thermalState == .nominal ? Color.secondary : .orange)
+                            Text("温度").foregroundStyle(.secondary)
+                            Text(metrics.thermalState.displayName)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .font(.caption.weight(.medium).monospacedDigit())
+                .lineLimit(1).minimumScaleFactor(0.85)
             }
         }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 2)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .menuMetricCard()
     }
 
-    private struct SystemMetricItem: Identifiable {
-        let id: String
-        let title: String
-        let icon: String
-        let primary: String
-        let secondary: String?
+    private func meter(_ title: String, percent: Double, color: Color, detail: String? = nil) -> some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 3) {
+                Text(title).foregroundStyle(.secondary)
+                if let detail {
+                    Text(detail).font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Text(MetricsFormatting.percent(percent)).monospacedDigit()
+            }
+            .font(.caption.weight(.semibold))
+            .lineLimit(1).minimumScaleFactor(0.8)
+            bar(percent: percent, color: color)
+        }
+        .accessibilityElement(children: .combine)
     }
 
-    private var visibleSystemMetrics: [SystemMetricItem] {
-        var items: [SystemMetricItem] = []
-        let metrics = live.systemMetrics
-        if model.settings.showCPU {
-            items.append(
-                SystemMetricItem(
-                    id: "cpu",
-                    title: "CPU",
-                    icon: "cpu",
-                    primary: MetricsFormatting.percent(metrics.cpuPercent),
-                    secondary: nil
-                )
-            )
+    private func speed(_ title: String, symbol: String, rate: Double, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).fontWeight(.bold).foregroundStyle(color)
+            Text(title).foregroundStyle(.secondary)
+            Text(TrafficFormat.rate(rate))
         }
-        if model.settings.showGPU {
-            items.append(
-                SystemMetricItem(
-                    id: "gpu",
-                    title: "GPU",
-                    icon: "square.grid.3x3.fill",
-                    primary: MetricsFormatting.percent(metrics.gpuPercent),
-                    secondary: nil
-                )
-            )
-        }
-        if model.settings.showMemory {
-            items.append(
-                SystemMetricItem(
-                    id: "memory",
-                    title: "内存",
-                    icon: "memorychip",
-                    primary: MetricsFormatting.percent(metrics.memoryUsedPercent),
-                    secondary: MetricsFormatting.bytes(metrics.memoryUsedBytes)
-                )
-            )
-        }
-        if model.settings.showNetwork {
-            items.append(
-                SystemMetricItem(
-                    id: "network",
-                    title: "网速",
-                    icon: "arrow.up.arrow.down",
-                    primary: MetricsFormatting.uploadLine(metrics.networkOutBytesPerSecond),
-                    secondary: MetricsFormatting.downloadLine(metrics.networkInBytesPerSecond)
-                )
-            )
-        }
-        if model.settings.showThermal {
-            items.append(
-                SystemMetricItem(
-                    id: "thermal",
-                    title: "温度",
-                    icon: "thermometer.medium",
-                    primary: metrics.thermalState.displayName,
-                    secondary: nil
-                )
-            )
-        }
-        return items
+        .accessibilityElement(children: .combine)
+    }
+
+    private func bar(percent: Double, color: Color) -> some View {
+        Capsule()
+            .fill(Color.secondary.opacity(0.15))
+            .frame(height: 4)
+            .overlay {
+                GeometryReader { geometry in
+                    Capsule().fill(color)
+                        .frame(width: geometry.size.width * min(1, max(0, percent / 100)))
+                }
+            }
+            .accessibilityHidden(true)
     }
 
     // MARK: - Formatters
@@ -526,15 +507,14 @@ struct MenuBarContentView: View {
         ModelNameFormatting.shortDisplayName(model)
     }
 
-    private func formatUSDPerMinute(_ usdPerSecond: Double) -> String {
-        MetricsFormatting.costRateLine(usdPerSecond)
-    }
-
     private func formatUSD(_ value: Double) -> String {
         value.formatted(.currency(code: "USD"))
     }
 
     private func compactTokenCount(_ value: Int) -> String {
+        if value >= 1_000_000_000 {
+            return String(format: "%.2fB", Double(value) / 1_000_000_000)
+        }
         if value >= 1_000_000 {
             return String(format: "%.1fM", Double(value) / 1_000_000)
         }
@@ -548,6 +528,13 @@ struct MenuBarContentView: View {
     }
 }
 
+private extension View {
+    func menuMetricCard() -> some View {
+        padding(10)
+            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
 /// MenuBarExtra asks for the panel's intrinsic size. A ScrollView with only a
 /// maximum height can report zero, leaving just the header and action bar.
 /// Measure the unbounded content and give the viewport an explicit bounded height.
@@ -556,9 +543,9 @@ struct MenuBarPanelLayout<Header: View, Content: View, Footer: View>: View {
     @ViewBuilder var content: Content
     @ViewBuilder var footer: Footer
     @State private var contentHeight: CGFloat = 240
-    // macOS overlay scrollers paint inside the viewport. Keep their track out
-    // of the cards; the wider panel preserves the cards' original content width.
-    private let scrollerGutter: CGFloat = 20
+    // Reserve space for the overlay scroller only when the list overflows.
+    private let maximumHeight: CGFloat = 500
+    private var scrollerGutter: CGFloat { contentHeight > maximumHeight ? 20 : 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -567,13 +554,16 @@ struct MenuBarPanelLayout<Header: View, Content: View, Footer: View>: View {
                 content
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    #if DEBUG
+                    .background(MenuBarScrollContentProbe())
+                    #endif
                     .padding(.trailing, scrollerGutter)
                     .padding(.vertical, 2)
                     .background(GeometryReader { geometry in
                         Color.clear.preference(key: MenuBarContentHeightKey.self, value: geometry.size.height)
                     })
             }
-            .frame(height: min(500, max(1, contentHeight)))
+            .frame(height: min(maximumHeight, max(1, contentHeight)))
             .onPreferenceChange(MenuBarContentHeightKey.self) { height in
                 if height.isFinite && height > 0 { contentHeight = ceil(height) }
             }

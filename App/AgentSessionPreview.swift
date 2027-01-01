@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 import TokcatKit
 
-/// Native visual QA, using synthetic sessions and no AppModel, user preferences, or live logs.
+/// Native visual QA using isolated settings, synthetic sessions and no live polling.
 @MainActor
 enum AgentSessionPreview {
     static func render(to directory: URL) throws {
@@ -41,6 +41,29 @@ enum AgentSessionPreview {
         unknown.outputRate = nil
         let all = tasks + [unknown, session("f", "客户端", .codexCLI, .activity, 20),
                            session("g", "接口", .codexCLI, .activity, 30)]
+        let suite = "tokcat.menu-preview.\(UUID().uuidString)"
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: scratch)
+        }
+        let database = scratch.appendingPathComponent("usage.sqlite")
+        let store = try UsageStore(fileURL: database)
+        try store.appendTokenEvent(.init(timestamp: Date().addingTimeInterval(-86_400), source: .codexCLI,
+            model: "gpt-6", inputTokens: 500, outputTokens: 200, costUSD: 13_666.49))
+        try store.appendTokenEvent(.init(timestamp: Date(), source: .codexCLI, model: "gpt-6.3-astra",
+            inputTokens: 1_980_200_000, outputTokens: 0, costUSD: 66.90))
+        try JSONEncoder().encode(tasks).write(to: scratch.appendingPathComponent("agent-sessions.json"))
+        let monitor = AgentSessionMonitor(codexDirectory: scratch, supportDirectory: scratch, now: now, recentRoots: [],
+            workBuddyDatabase: nil, workBuddyAIDatabase: nil, deepSeekHarnessDirectories: [], claudeSessionsDirectory: nil)
+        let model = AppModel(settingsStore: AppSettingsStore(defaults: defaults), usageStoreURL: database,
+                             sessionMonitor: monitor)
+        model.liveMetrics.setSystemMetrics(SystemMetrics(cpuPercent: 24, gpuPercent: 12,
+            memoryUsedBytes: 17_800_000_000, memoryTotalBytes: 24 * 1_073_741_824,
+            networkInBytesPerSecond: 1_250_000, networkOutBytesPerSecond: 32_768))
+        try model.loadMenuPreviewUsage()
         for dark in [false, true] {
             let name = dark ? "dark" : "light"
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
@@ -60,7 +83,7 @@ enum AgentSessionPreview {
                         Spacer()
                         Text(summary.label.isEmpty ? "空闲" : summary.label).font(.caption)
                     }
-                    AgentSessionList(sessions: [value], markRead: { _ in }, tasks: [
+                    AgentSessionList(sessions: [value].filter { $0.showsMenuBarDot(at: now) }, markRead: { _ in }, tasks: [
                         AgentTaskRecord(session: value, title: "规划AI动画脚本")
                     ])
                 }
@@ -77,67 +100,46 @@ enum AgentSessionPreview {
             let icon = MenuBarStatusRenderer.image(settings: settings,
                 metrics: SystemMetrics(cpuPercent: 24, networkInBytesPerSecond: 1_250_000, networkOutBytesPerSecond: 32_768),
                 tokensPerSecond: 42, usdPerSecond: 0.001)
-            for count in [0, 1, 4, 20] {
-                let previewTasks = count == 1 ? [tasks[2]] : (0..<count).map { index -> AgentSession in
-                    var value = tasks[index % tasks.count]
-                    // AgentSession IDs derive from session/source. Rebuild additional rows.
-                    if index >= tasks.count {
-                        value = session("demo-\(index)", "演示项目 \(index + 1)", .codexCLI, .activity, 30)
+            for count in [0, 1, 2, 4, 20] {
+                let sessions: [AgentSession]
+                switch count {
+                case 0:
+                    sessions = tasks.suffix(2).map { session in
+                        var read = session
+                        read.unread = false
+                        return read
                     }
-                    return value
-                }
-                var strip = icon
-                appearance.performAsCurrentDrawingAppearance {
-                    strip = SessionMenuBarRenderer.image(icon: icon, sessions: previewTasks, phase: 1,
-                        reduceMotion: true, now: now,
-                        textBounds: MenuBarStatusRenderer.textVerticalBounds(in: icon, settings: settings))
-                }
-                let panel = MenuBarPanelLayout {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("菜单栏").font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Image(nsImage: strip).renderingMode(.original)
-                        }
-                        Divider()
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("tokcat").font(.headline)
-                                Text("AI 工作监控").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(count == 1 ? "完成 1" : "任务 \(count)").font(.caption.weight(.medium))
-                        }
-                    }
-                } content: {
-                    VStack(alignment: .leading, spacing: 12) {
-                        AgentSessionList(sessions: previewTasks, markRead: { _ in }, tasks: previewTasks.map {
-                            AgentTaskRecord(session: $0, title: "优化" + $0.projectName + "的布局与内容",
-                                modelName: $0.source == .codexCLI ? "gpt-6.1-sol" : "anthropic/claude-sonnet-5")
-                        })
-                        HStack {
-                            Text("Codex 额度").font(.caption)
-                            Spacer()
-                            Text("剩余 24%").font(.caption)
-                        }
-                        DisclosureGroup("更多监控信息") { Text("系统与用量监控") }.font(.caption)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(MenuBarScrollContentProbe())
-                } footer: {
-                    HStack {
-                        Button("主界面") { }
-                        Button("宠物") { }
-                        Button("设置") { }
-                        Spacer()
-                        Button("退出") { }
+                case 1: sessions = [tasks[2]]
+                default:
+                    sessions = (0..<count).map { index in
+                        if index < tasks.count { return tasks[index] }
+                        return session("demo-\(index)", "演示项目 \(index + 1)", .codexCLI, .activity, 30)
                     }
                 }
-                .background(Color(nsColor: .windowBackgroundColor))
-                .environment(\.colorScheme, dark ? .dark : .light)
+                let records = sessions.map {
+                    AgentTaskRecord(session: $0, title: "优化" + $0.projectName + "的布局与内容",
+                        modelName: $0.source == .codexCLI ? "gpt-6.1-sol" : "anthropic/claude-sonnet-5")
+                }
+                model.liveMetrics.setAgentSessions(sessions)
+                model.taskMonitor.update(sessions: sessions, tasks: records, enabled: model.settings.enabledAgents)
+                let summary = AgentSessionSummary(sessions: sessions, now: now)
+                model.liveMetrics.setMenuBarActivity(.init(mode: summary.mode, intensity: 0, phase: 0, completionProgress: 0))
+                model.liveMetrics.setRates(tokensPerSecond: count >= 2 ? 42 : 0, usdPerSecond: count >= 2 ? 0.001 : 0)
+                model.liveMetrics.setCodexUsage(CodexUsageSnapshot(
+                    fiveHour: count == 0 ? nil : .init(kind: .fiveHour, usedPercent: 18,
+                        windowSeconds: 18_000, resetAfterSeconds: 12_100),
+                    weekly: .init(kind: .weekly, usedPercent: 44, windowSeconds: 604_800, resetAfterSeconds: 584_000),
+                    planType: "prolite", fetchedAt: Date(), source: .desktopUsagePage))
+                let panel = MenuBarContentView(model: model)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .environment(\.colorScheme, dark ? .dark : .light)
                 // Use the same self-sizing host as a real menu window, not ImageRenderer.
                 let panelURL = directory.appendingPathComponent("menu-panel-\(count)-\(name).png")
-                try snapshotPanel(panel, to: panelURL)
+                try snapshotPanel(panel, to: panelURL) { view in
+                    if !dark && count == 4 {
+                        try verifyMarkAllRead(in: view, model: model, tasks: tasks, now: now)
+                    }
+                }
                 if count == 4 {
                     try Data(contentsOf: panelURL).write(to: directory.appendingPathComponent("ai-monitor-\(name).png"))
                 }
@@ -248,13 +250,43 @@ enum AgentSessionPreview {
             try png.write(to: directory.appendingPathComponent("reminder-dot-\(name).png"))
         }
     }
+
+    /// Click only in the isolated preview window. No events are posted to the user's desktop.
+    private static func verifyMarkAllRead(in view: NSView, model: AppModel, tasks: [AgentSession], now: Date) throws {
+        guard let window = view.window else { throw CocoaError(.validationMissingMandatoryProperty) }
+        let point = NSPoint(x: view.bounds.width - 45, y: view.bounds.height - 23)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let click = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+            window.sendEvent(click)
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while model.liveMetrics.agentSessions.contains(where: \.unread) && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let updated = model.liveMetrics.agentSessions
+        let remaining = updated.filter { $0.showsMenuBarDot(at: now) }
+        let activeIDs = Set(tasks.filter { !$0.state.isTerminal }.map(\.id))
+        guard updated.count == tasks.count, !updated.contains(where: \.unread),
+              Set(remaining.map(\.id)) == activeIDs,
+              model.taskMonitor.sessions == updated,
+              !model.taskMonitor.tasks.contains(where: { $0.session.unread }) else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        print("Mark all read: both results cleared, running and waiting cards preserved")
+    }
+
     private static func descendant<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
         if let match = view as? T { return match }
         return view.subviews.lazy.compactMap { descendant(type, in: $0) }.first
     }
 
     private static func snapshotPanel<V: View>(_ content: V, to url: URL,
-                                               scrollerStyle: NSScroller.Style? = nil) throws {
+                                               scrollerStyle: NSScroller.Style? = nil,
+                                               check: ((NSView) throws -> Void)? = nil) throws {
         let hosting = NSHostingView(rootView: content)
         // Regression check: a menu asks for the intrinsic size without a height proposal.
         let initial = hosting.fittingSize
@@ -263,6 +295,7 @@ enum AgentSessionPreview {
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
+        window.setFrameOrigin(NSPoint(x: -10_000, y: 0))
         window.orderBack(nil)
         defer { window.close() }
         for _ in 0..<3 {
@@ -296,11 +329,12 @@ enum AgentSessionPreview {
         hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
         guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
         try png.write(to: url)
+        try check?(hosting)
     }
 
 }
 
-private struct MenuBarScrollContentProbe: NSViewRepresentable {
+struct MenuBarScrollContentProbe: NSViewRepresentable {
     final class View: NSView {}
     func makeNSView(context: Context) -> View { View() }
     func updateNSView(_ view: View, context: Context) {}

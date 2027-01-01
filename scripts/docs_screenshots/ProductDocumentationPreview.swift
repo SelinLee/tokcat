@@ -51,10 +51,10 @@ enum ProductDocumentationPreview {
         let monitor = AgentSessionMonitor(codexDirectory: dataDirectory, supportDirectory: dataDirectory,
             recentRoots: [], workBuddyDatabase: nil, workBuddyAIDatabase: nil, deepSeekHarnessDirectories: [])
         let model = AppModel(settingsStore: settingsStore, usageStoreURL: database, sessionMonitor: monitor)
-        model.refreshUsageStats(period: .week, groupBy: .agent, date: now)
+        model.usageDashboard.show(period: .week, groupBy: .agent, date: now)
         let deadline = Date().addingTimeInterval(3)
-        while model.isUsageStatsLoading && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
-        guard model.usageSnapshot(period: .week, groupBy: .agent, date: now).eventCount > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        while model.usageDashboard.isLoading && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        guard let snapshot = model.usageDashboard.snapshot, snapshot.eventCount > 0 else { throw CocoaError(.fileReadCorruptFile) }
 
         for dark in [false, true] {
             let theme = dark ? "dark" : "light"

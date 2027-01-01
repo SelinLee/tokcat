@@ -636,6 +636,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    #if DEBUG
+    /// For isolated menu snapshots only, before any polling starts.
+    func loadMenuPreviewUsage() throws {
+        if let snapshot = try ingestion?.snapshot().snapshot { applyUsageSnapshot(snapshot) }
+        isCodexClientRunning = true
+    }
+    #endif
+
     private func applyUsageSnapshot(_ snapshot: UsageIngestion.Snapshot) {
         setIfChanged(\.totalCostUSD, snapshot.allTimeCost)
         setIfChanged(\.todayTotals, snapshot.totals)
@@ -745,8 +753,15 @@ final class AppModel: ObservableObject {
     /// Opening another app is asynchronous. Only acknowledge the result on the
     /// clicked card, even if a new turn has ended before Launch Services replies.
     func markCardRead(_ session: AgentSession) {
-        guard let reminder = AgentViewingTracker.Reminder(session, includingInterrupted: true) else { return }
-        acknowledgeReminders([reminder])
+        markCardsRead([session])
+    }
+
+    /// Capture the displayed turns before queuing the batch. The monitor
+    /// rechecks each result against the current turn and saves only once.
+    func markCardsRead(_ sessions: [AgentSession]) {
+        acknowledgeReminders(sessions.compactMap {
+            AgentViewingTracker.Reminder($0, includingInterrupted: true)
+        })
     }
 
     private func agentActivated(bundleIdentifier: String?, now: Date) {

@@ -2,6 +2,10 @@ import SwiftUI
 import AppKit
 import TokcatKit
 
+extension AgentSession {
+    var hasUnreadResult: Bool { state.isTerminal && unread }
+}
+
 enum SessionPresentation {
     /// System yellow washes out at menu-bar dot sizes; use a deeper gold on light surfaces.
     static let attentionColor = NSColor(name: nil) { appearance in
@@ -43,50 +47,15 @@ enum SessionPresentation {
     }
 }
 
-struct AgentSessionsPanel: View {
-    let model: AppModel
-    @ObservedObject var live: LiveMetricsStore
-    @ObservedObject var monitor: TaskMonitorStore
-
-    init(model: AppModel, live: LiveMetricsStore) {
-        self.model = model; self.live = live; self.monitor = model.taskMonitor
-    }
-
-    var body: some View {
-        AgentSessionList(sessions: live.agentSessions, markRead: model.markCardRead, tasks: monitor.tasks)
-    }
-}
-
 struct AgentSessionList: View {
     let sessions: [AgentSession]
     let markRead: (AgentSession) -> Void
     var tasks: [AgentTaskRecord] = []
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let now = context.date
-            let tasks = SessionPresentation.visibleTasks(sessions).filter { $0.showsMenuBarDot(at: now) }
-            let recent = sessions.filter {
-                $0.state.isTerminal && !$0.unread && $0.menuBarUncertaintyAge(at: now) == nil
-            }.prefix(3)
-            VStack(alignment: .leading, spacing: 10) {
-                if tasks.isEmpty {
-                    Text("暂无进行中的任务").font(.subheadline.weight(.medium))
-                    Text("Claude Code、Codex、WorkBuddy、WorkBuddy AI 与 DeepSeek Harness 自动读取本地状态；Claude 详细事件可在设置 → Agent 中启用 hooks。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(tasks) { session in
-                    row(session)
-                }
-                if !recent.isEmpty {
-                    DisclosureGroup("最近结束 · \(recent.count)") {
-                        VStack(spacing: 10) {
-                            ForEach(recent) { session in
-                                row(session)
-                            }
-                        }.padding(.top, 6)
-                    }.font(.caption)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(sessions) { session in
+                row(session)
             }
         }
     }
@@ -142,7 +111,7 @@ private struct AgentSessionRow: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let now = context.date
             let state = session.displayState(at: now)
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 3) {
                 Button(action: openConversation) {
                     summary(state: state, now: now)
                         .padding(.horizontal, 9).padding(.top, 9)
@@ -152,7 +121,7 @@ private struct AgentSessionRow: View {
                 .help(openLabel)
                 .accessibilityHint(openLabel)
                 .overlay(alignment: .topTrailing) {
-                    if session.unread {
+                    if session.hasUnreadResult {
                         Button(action: markRead) {
                             Text("标为已读").font(.caption).foregroundStyle(.tint)
                                 .padding(6).contentShape(Rectangle())
@@ -173,7 +142,7 @@ private struct AgentSessionRow: View {
     }
 
     private func summary(state: AgentSessionState, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 if state.isTerminal && !session.unread {
                     Image(systemName: state == .failed ? "xmark.circle" : "checkmark.circle")
@@ -188,7 +157,7 @@ private struct AgentSessionRow: View {
                 Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 Spacer(minLength: 0)
-                if session.unread {
+                if session.hasUnreadResult {
                     // Reserve space for the independent button above the card.
                     Text("标为已读").font(.caption).fixedSize().hidden()
                 }
@@ -220,24 +189,6 @@ private struct AgentSessionRow: View {
                 Text("已发现 Work 会话，客户端暂未提供实时状态。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if session.state == .running && session.activitySilence(at: now) >= 30 {
-                    Text("已 " + SessionPresentation.duration(session.activitySilence(at: now)) + " 无新活动")
-                        .foregroundStyle(.secondary)
-                        .help("最近阶段：" + (session.phase ?? "未记录") + "。日志没有更新，可能仍在思考、执行工具或等待网络。")
-                } else if state == .running, let phase = session.phase {
-                    Text(phase).foregroundStyle(.secondary).lineLimit(2)
-                }
-                Spacer(minLength: 4)
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(session.outputTokensPerSecond(at: now).map { String(format: "%.1f tok/s", $0) } ?? "— tok/s")
-                        .font(.caption.weight(.medium)).monospacedDigit()
-                    Text(session.state.isTerminal ? "输出 · 结束时" : "输出 · 近60秒")
-                        .font(.system(size: 9)).foregroundStyle(.secondary)
-                }
-                .fixedSize()
-                .help("按本会话最近60秒日志上报的输出 token 估算，包含推理输出，不含输入和缓存；短于60秒按已观测时长计算。用量分批更新，并非逐字实时速度。— 表示样本不足；结束后保留结束时读数。")
-            }.font(.caption2)
             if session.state == .running, let lastOutput = session.outputRate?.lastOutputAt,
                now.timeIntervalSince(lastOutput) >= 60 {
                 Text("已 " + SessionPresentation.duration(now.timeIntervalSince(lastOutput)) + " 未上报新输出")
@@ -247,7 +198,7 @@ private struct AgentSessionRow: View {
     }
 
     private func details(state: AgentSessionState, now: Date) -> some View {
-        DisclosureGroup("详情") {
+        DisclosureGroup {
             VStack(alignment: .leading, spacing: 5) {
                 Text("最近活动：" + SessionPresentation.duration(now.timeIntervalSince(session.lastActivityAt)) + "前")
                 if let start = session.startedAt { Text("开始：\(start.formatted(date: .omitted, time: .standard))") }
@@ -277,6 +228,25 @@ private struct AgentSessionRow: View {
                         .buttonStyle(.borderless)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("详情").fixedSize()
+                if session.state == .running && session.activitySilence(at: now) >= 30 {
+                    Text("已 " + SessionPresentation.duration(session.activitySilence(at: now)) + " 无新活动")
+                        .foregroundStyle(.secondary)
+                        .help("最近阶段：" + (session.phase ?? "未记录") + "。日志没有更新，可能仍在思考、执行工具或等待网络。")
+                } else if state == .running, let phase = session.phase {
+                    Text(phase).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                HStack(spacing: 5) {
+                    Text(session.state.isTerminal ? "输出 · 结束时" : "输出 · 近60秒")
+                    Text(session.outputTokensPerSecond(at: now).map { String(format: "%.1f tok/s", $0) } ?? "— tok/s")
+                        .font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.primary)
+                }
+                .fixedSize()
+                .help("按本会话最近60秒日志上报的输出 token 估算，包含推理输出，不含输入和缓存；短于60秒按已观测时长计算。用量分批更新，并非逐字实时速度。— 表示样本不足；结束后保留结束时读数。")
+            }
         }.font(.caption2).foregroundStyle(.secondary)
     }
 

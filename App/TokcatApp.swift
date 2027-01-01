@@ -68,7 +68,7 @@ struct TokcatLauncher {
         if let index = CommandLine.arguments.firstIndex(of: "--preview-session-monitor"),
            CommandLine.arguments.count > index + 1 {
             do { try AgentSessionPreview.render(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])) }
-            catch { FileHandle.standardError.write(Data("\(error)\n".utf8)) }
+            catch { FileHandle.standardError.write(Data("\(error)\n".utf8)); exit(1) }
             return
         }
         #endif
